@@ -2496,8 +2496,10 @@ static int xhci_alloc_streams(
         return TENDRIL_ERR_UNSUPPORTED;
     }
     // A linear primary array of 2^(MaxPStreams + 1) entries, stream 0
-    // reserved.
-    unsigned int order = 1;
+    // reserved. The smallest has four, as MaxPStreams 0 says the endpoint has
+    // no streams and its TR Dequeue Pointer names a transfer ring (xHCI 1.2,
+    // 6.2.3).
+    unsigned int order = 2;
     while (((uint32_t)1 << order) < streams + 1) {
         order++;
     }
