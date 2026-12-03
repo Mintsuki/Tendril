@@ -1673,9 +1673,15 @@ static int xhci_start(struct tendril_hc *hc) {
 
     x->num_scratch = ((hcs2 >> 27) & 0x1f) | (((hcs2 >> 21) & 0x1f) << 5);
     if (x->num_scratch != 0) {
-        x->scratch_array = tendril_dma_alloc(
-            hc, x->num_scratch * sizeof(uint64_t), 64, &x->scratch_array_dma
-        );
+        // The array crosses no page boundary (xHCI 1.2, Table 6-1), which
+        // aligning it to its size, rounded up to a power of two, makes sure of
+        // wherever it fits in a page.
+        size_t array_size = x->num_scratch * sizeof(uint64_t);
+        size_t array_align = 64;
+        while (array_align < array_size) {
+            array_align <<= 1;
+        }
+        x->scratch_array = tendril_dma_alloc(hc, array_size, array_align, &x->scratch_array_dma);
         x->scratch_bufs = tendril_zalloc(x->num_scratch * sizeof(void *));
         if (x->scratch_array == NULL || x->scratch_bufs == NULL) {
             free_all(hc);
