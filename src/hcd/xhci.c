@@ -1652,13 +1652,18 @@ static int xhci_start(struct tendril_hc *hc) {
         return st;
     }
 
+    // Bit n of PAGESIZE is a page of 2^(n + 12) bytes (xHCI 1.2, 5.4.3), the
+    // one a virtual function's physical function chose among them. The
+    // scratchpad buffers take the smallest; the DCBAA and the contexts are
+    // blocks of at most 4 KiB aligned to 4 KiB, crossing no larger page's
+    // boundary.
     uint32_t pagesize = op_read(hc, OP_PAGESIZE) & 0xffff;
-    if ((pagesize & 1) == 0) {
-        LOG_ERROR("xHCI: 4 KiB pages unsupported (PAGESIZE 0x%x)", pagesize);
+    if (pagesize == 0) {
+        LOG_ERROR("xHCI: no page size");
         free_all(hc);
         return TENDRIL_ERR_UNSUPPORTED;
     }
-    x->page_size = 4096;
+    x->page_size = (size_t)4096 << lowest_bit(pagesize);
 
     x->dcbaa = tendril_dma_alloc(hc, 2048, 4096, &x->dcbaa_dma);
     if (x->dcbaa == NULL) {
