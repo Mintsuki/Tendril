@@ -280,6 +280,8 @@
 // (USB 3.2 revision 1.1, 7.5).
 #define RECONNECT_MS 180
 #define MAX_TRB_LEN 65536
+// The extended capabilities a walk of their list reads at most.
+#define MAX_EXT_CAPS 64
 // BEGIN FreeBSD sys/dev/usb/controller/xhci_pci.c
 // As long as FreeBSD's sys/dev/usb/controller/xhci_pci.c (BSD-2-Clause,
 // xhci_pci_take_controller) waits.
@@ -1380,9 +1382,23 @@ static void cmd_timeout(struct tendril_work *work) {
 
 // Initialisation
 
+// The offset of the extended capability after the one at `off`, whose first
+// dword is `cap`, or 0 where the list ends: at the last capability, at one
+// that reads as all ones, as a removed controller's registers do, or after
+// MAX_EXT_CAPS, as each capability points further on and a list that never
+// ends would read past the registers.
+static uint32_t ext_cap_next(uint32_t off, uint32_t cap, size_t *seen) {
+    uint32_t next = (cap >> 8) & 0xff;
+    if (next == 0 || cap == 0xffffffff || ++*seen >= MAX_EXT_CAPS) {
+        return 0;
+    }
+    return off + (next << 2);
+}
+
 static void bios_handoff(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
     uint32_t off = HCC1_XECP(x->hcc1) << 2;
+    size_t seen = 0;
 
     while (off != 0) {
         uint32_t cap = hc_read32(hc, off);
@@ -1409,14 +1425,14 @@ static void bios_handoff(struct tendril_hc *hc) {
             hc_write32(hc, off + 4, ctl);
             return;
         }
-        uint32_t next = (cap >> 8) & 0xff;
-        off = next == 0 ? 0 : off + (next << 2);
+        off = ext_cap_next(off, cap, &seen);
     }
 }
 
 static void parse_protocols(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
     uint32_t off = HCC1_XECP(x->hcc1) << 2;
+    size_t seen = 0;
 
     while (off != 0) {
         uint32_t cap = hc_read32(hc, off);
@@ -1448,8 +1464,7 @@ static void parse_protocols(struct tendril_hc *hc) {
                 x->ports[p - 1].psi = psi;
             }
         }
-        uint32_t next = (cap >> 8) & 0xff;
-        off = next == 0 ? 0 : off + (next << 2);
+        off = ext_cap_next(off, cap, &seen);
     }
 }
 
