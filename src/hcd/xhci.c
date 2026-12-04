@@ -2753,8 +2753,13 @@ static int xhci_configure(
         if (op == NULL) {
             return TENDRIL_ERR_NO_MEMORY;
         }
-        memcpy(op->eps, drop, num_drop * sizeof(struct tendril_endpoint *));
-        memcpy(op->eps + num_drop, add, num_add * sizeof(struct tendril_endpoint *));
+        // Either list may be NULL where it is empty.
+        if (num_drop != 0) {
+            memcpy(op->eps, drop, num_drop * sizeof(struct tendril_endpoint *));
+        }
+        if (num_add != 0) {
+            memcpy(op->eps + num_drop, add, num_add * sizeof(struct tendril_endpoint *));
+        }
         op->num_drop = num_drop;
         op->num_eps = num_drop + num_add;
         return TENDRIL_OK;
