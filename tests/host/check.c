@@ -31,6 +31,7 @@
 #include <string.h>
 #include <host/check.h>
 #include <host/glue.h>
+#include <host/model.h>
 
 static size_t failures;
 
@@ -63,6 +64,7 @@ int check_main(int argc, char **argv, const struct check_case *cases, size_t cou
         }
         failures = 0;
         glue_reset();
+        model_rules_clear();
         cases[i].run();
         // Whatever the case allocated through the glue is given back.
         size_t left = glue_outstanding();

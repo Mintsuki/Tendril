@@ -188,6 +188,53 @@ static int get_descriptor(
     return delegate_control(model, setup, data, length, actual);
 }
 
+struct model_rule model_rules[MODEL_RULES];
+
+void model_rules_clear(void) {
+    memset(model_rules, 0, sizeof(model_rules));
+}
+
+static bool rule_matches(
+    const struct model_rule *r,
+    const struct model_device *model,
+    const struct model_setup *setup
+) {
+    return r->count != 0
+        && (r->model == NULL || r->model == model)
+        && r->type == setup->request_type
+        && r->request == setup->request
+        && (r->value < 0 || r->value == setup->value)
+        && (r->index < 0 || r->index == setup->index);
+}
+
+int model_rules_intercept(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    for (size_t i = 0; i < MODEL_RULES; i++) {
+        struct model_rule *r = &model_rules[i];
+        if (!rule_matches(r, model, setup)) {
+            continue;
+        }
+        if (r->skip != 0) {
+            r->skip--;
+            continue;
+        }
+        if (r->count != SIZE_MAX) {
+            r->count--;
+        }
+        r->seen++;
+        if (r->status == TENDRIL_OK && r->reply != NULL) {
+            *actual = give(data, length, r->reply, r->reply_size);
+        }
+        return r->status;
+    }
+    return MODEL_PASS;
+}
+
 static bool has_configuration(struct model_device *model, uint8_t value) {
     for (size_t i = 0; i < model->num_configs; i++) {
         if (model->configs[i][5] == value) {
@@ -220,6 +267,12 @@ int model_control(
     int st;
     *actual = 0;
     model->requests++;
+    if (model->intercept != NULL) {
+        st = model->intercept(model, setup, data, length, actual);
+        if (st != MODEL_PASS) {
+            return st;
+        }
+    }
     if ((setup->request_type & TENDRIL_TYPE_MASK) != TENDRIL_TYPE_STANDARD) {
         goto other;
     }

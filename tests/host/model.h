@@ -36,6 +36,8 @@
 
 // Answers a transfer with nothing yet, as a device that NAKs does.
 #define MODEL_PENDING (-10000)
+// From an intercept, leaves the request to the usual handling.
+#define MODEL_PASS (-10001)
 
 // A setup packet, in CPU byte order.
 struct model_setup {
@@ -120,10 +122,55 @@ struct model_device {
     size_t requests;
     // Set to record every answer a stream would give in the model's place.
     struct model_tape *tape;
+    // Set to see every control request first, standard ones included: a status
+    // or MODEL_PENDING answers it, MODEL_PASS leaves it to the rest.
+    int (*intercept)(
+        struct model_device *model,
+        const struct model_setup *setup,
+        uint8_t *data,
+        size_t length,
+        size_t *actual
+    );
 };
 
 // The total length of a configuration descriptor.
 size_t model_config_length(const uint8_t *config);
+
+// A canned answer that model_rules_intercept() gives: to the requests of
+// `model`, or of any model where NULL, of bmRequestType `type` and bRequest
+// `request`, and of wValue `value` and wIndex `index` unless -1, `skip` of
+// them let through first, then `count` of them, or all for SIZE_MAX, answered
+// with `status`: TENDRIL_OK gives `reply`, of `reply_size` bytes, and
+// MODEL_PENDING holds a request as long as the rule lasts, as the controller
+// asks again.
+struct model_rule {
+    struct model_device *model;
+    uint8_t type;
+    uint8_t request;
+    int value;
+    int index;
+    size_t skip;
+    size_t count;
+    int status;
+    const uint8_t *reply;
+    size_t reply_size;
+    // The requests the rule answered.
+    size_t seen;
+};
+
+#define MODEL_RULES 8
+
+extern struct model_rule model_rules[MODEL_RULES];
+
+void model_rules_clear(void);
+// An intercept (see model_device) that follows model_rules.
+int model_rules_intercept(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+);
 
 // A control transfer to the device; a status, or MODEL_PENDING.
 int model_control(
