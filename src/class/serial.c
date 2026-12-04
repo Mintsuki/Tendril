@@ -2791,10 +2791,30 @@ static bool data_endpoints(struct tendril_serial *port) {
     return port->in_ep != NULL && port->out_ep != NULL;
 }
 
-static void port_free(struct tendril_serial *port) {
+static void rx_free(struct tendril_serial *port) {
     for (size_t i = 0; i < RX_BUFS; i++) {
         tendril_free(port->rx_buf[i], port->rx_size);
+        port->rx_buf[i] = NULL;
     }
+}
+
+// Buffers of four packets of the bulk IN endpoint, or of 64 bytes where it is
+// not known yet.
+static bool rx_alloc(struct tendril_serial *port) {
+    size_t mps = port->in_ep != NULL ? port->in_ep->max_packet : 64;
+    rx_free(port);
+    port->rx_size = MAX(mps, (size_t)64) * 4;
+    for (size_t i = 0; i < RX_BUFS; i++) {
+        port->rx_buf[i] = tendril_zalloc(port->rx_size);
+        if (port->rx_buf[i] == NULL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void port_free(struct tendril_serial *port) {
+    rx_free(port);
     tendril_free(port, sizeof(struct tendril_serial));
 }
 
@@ -2804,6 +2824,11 @@ static void alt_done(void *ctx, int st) {
         if (st != TENDRIL_ERR_NO_DEVICE && !port->stopped) {
             LOG_WARN("serial: no data endpoints on interface %u", port->intf->number);
         }
+        port->stopped = true;
+        return;
+    }
+    // The buffers were sized before the setting gave the endpoint.
+    if (!rx_alloc(port)) {
         port->stopped = true;
         return;
     }
@@ -2939,15 +2964,10 @@ static bool serial_probe(struct tendril_interface *intf) {
     tendril_interface_set_data(intf, port);
 
     bool have = data_endpoints(port);
-    size_t mps = have ? port->in_ep->max_packet : 64;
-    port->rx_size = MAX(mps, (size_t)64) * 4;
-    for (size_t i = 0; i < RX_BUFS; i++) {
-        port->rx_buf[i] = tendril_zalloc(port->rx_size);
-        if (port->rx_buf[i] == NULL) {
-            tendril_interface_set_data(intf, NULL);
-            port_free(port);
-            return false;
-        }
+    if (!rx_alloc(port)) {
+        tendril_interface_set_data(intf, NULL);
+        port_free(port);
+        return false;
     }
     if (!have && kind == TENDRIL_SERIAL_ACM) {
         // CDC data interfaces may keep their endpoints in alternate setting 1.

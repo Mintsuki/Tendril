@@ -997,6 +997,25 @@ static void acm_alt_failure(void) {
     fake_hc_remove(hc);
 }
 
+static void acm_data_alt_high_speed(void) {
+    // The data endpoints are in alternate setting 1, of 512-byte packets:
+    // reads must take whole packets.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, F_ALT, HS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    static uint8_t data[1500];
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    fill_pattern(data, sizeof(data), 3);
+    model_serial_receive(&sm, 0, data, sizeof(data));
+    fake_hc_run(hc, 500);
+    CHECK(ps->rx_len == sizeof(data) && memcmp(ps->rx, data, sizeof(data)) == 0);
+    CHECK_MODEL();
+out:
+    stop(hc);
+}
+
 // FTDI
 
 struct ftdi_chip {
@@ -2913,6 +2932,7 @@ static const struct check_case cases[] = {
     { "acm_notifications", acm_notifications },
     { "acm_small_notifications", acm_small_notifications },
     { "acm_alt_failure", acm_alt_failure },
+    { "acm_data_alt_high_speed", acm_data_alt_high_speed },
     { "ftdi_attach", ftdi_attach },
     { "ftdi_chips", ftdi_chips },
     { "ftdi_multi_port", ftdi_multi_port },
