@@ -476,6 +476,8 @@ struct tendril_net {
     // unsolicited reads without one), and a transfer of it is in flight.
     bool ctrl_busy;
     bool ctrl_pending;
+    // ECM: the rest of a frame too long for the receive buffer is dropped.
+    bool rx_discarding;
     // Unasked messages left to read before unsolicited reading ends, and a
     // notification of one that came during an exchange, which is read after.
     size_t rndis_reads;
@@ -990,7 +992,10 @@ static bool alloc_buffers(struct tendril_net *net) {
         }
         net->num_rx = ECM_RX_XFERS;
         net->num_tx = ECM_TX_XFERS;
-        net->rx_buf_size = (len + packet - 1) / packet * packet;
+        // A packet more than the longest frame, which ends in a short packet
+        // (CDC ECM 1.2, 3.3.1), a zero-length one included, within it: a
+        // transfer that fills the buffer is part of a frame too long.
+        net->rx_buf_size = (len / packet + 1) * packet;
         net->tx_buf_size = 0;
         if (net->crc32) {
             net->tx_buf_size = net->max_frame + ETH_CRC_LEN;
@@ -1651,9 +1656,17 @@ static void intr_start(struct tendril_net *net) {
 }
 
 // One frame per transfer, without CRC unless the device adds one (CDC ECM 1.2,
-// 3.3.1 and 3.4). The buffer is whole packets, so a frame may fill it past the
-// largest the function supports (wMaxSegmentSize, 5.4), which none should be.
+// 3.3.1 and 3.4). The buffer is whole packets, so a frame may be longer than
+// the largest the function supports (wMaxSegmentSize, 5.4), which none should
+// be.
 static void ecm_receive(struct tendril_net *net, const uint8_t *frame, size_t len) {
+    // A frame too long for the buffer goes on in the transfers after it, up to
+    // one that ends in a short packet: all are dropped.
+    bool full = len == net->rx_buf_size;
+    if (full || net->rx_discarding) {
+        net->rx_discarding = full;
+        return;
+    }
     if (net->crc32) {
         if (len < ETH_HEADER_LEN + ETH_CRC_LEN) {
             return;
