@@ -342,7 +342,9 @@ static const uint8_t boot_mouse_desc[] = {
 #define STEP_GET_REPORT_DESC 1
 #define STEP_SET_REPORT_PROTOCOL 2
 #define STEP_SET_IDLE 3
-#define STEP_RUNNING 4
+#define STEP_GET_MODE 4
+#define STEP_SET_MODE 5
+#define STEP_RUNNING 6
 
 // HID Usage Tables 1.7, 16: digitiser usages.
 #define DIG_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_DIGITIZER, id)
@@ -362,8 +364,18 @@ static const uint8_t boot_mouse_desc[] = {
 #define DIG_WIDTH DIG_USAGE(0x48)
 #define DIG_HEIGHT DIG_USAGE(0x49)
 #define DIG_CONTACT_IDENTIFIER DIG_USAGE(0x51)
+#define DIG_DEVICE_MODE DIG_USAGE(0x52)
+#define DIG_DEVICE_IDENTIFIER DIG_USAGE(0x53)
 #define DIG_CONTACT_COUNT DIG_USAGE(0x54)
 #define DIG_SECONDARY_BARREL_SWITCH DIG_USAGE(0x5a)
+// HID Usage Tables 1.7, 16.7: Device Mode for a single input, such as a pen,
+// and for several, contacts told apart by their Contact Identifiers.
+#define MODE_SINGLE_INPUT 1
+#define MODE_MULTI_INPUT 2
+// Touch pads made for Windows' precision touch pad protocol report their
+// contacts through their touch pad application in Device Mode 3, which 16.7
+// leaves undefined.
+#define MODE_TOUCH_PAD 3
 // The digitiser applications of an interface whose last event is kept track
 // of.
 #define MAX_DIGITISERS 4
@@ -423,6 +435,12 @@ struct tendril_hid {
     size_t num_controls;
     // Digitiser interfaces only.
     struct digitiser *dig;
+    // The feature report that sets Device Mode, while it is read and written.
+    uint8_t *mode_buf;
+    size_t mode_len;
+    const struct tendril_hid_field *mode_field;
+    size_t mode_index;
+    int32_t mode;
     // The output report an LED update is sending.
     size_t led_report;
     bool led_busy;
@@ -1524,6 +1542,104 @@ static void set_idle(struct tendril_hid *hid) {
     );
 }
 
+// The Device Mode a digitiser callback asks for: multi-input where contacts
+// have Contact Identifiers, as HID Usage Tables 1.7, 16.7 has them for that
+// mode, the touch pad mode for a touch pad that has it, and single input
+// otherwise; or -1 where the field cannot take it.
+static int32_t digitiser_mode(
+    const struct tendril_hid_report_desc *rd,
+    const struct tendril_hid_field *f
+) {
+    bool touch_pad = false;
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        if (rd->fields[i].type == TENDRIL_HID_INPUT
+         && rd->fields[i].application == DIG_TOUCH_PAD) {
+            touch_pad = true;
+        }
+    }
+    int32_t mode = MODE_SINGLE_INPUT;
+    if (tendril_hid_find(rd, TENDRIL_HID_INPUT, DIG_CONTACT_IDENTIFIER, NULL) != NULL) {
+        mode = MODE_MULTI_INPUT;
+        if (touch_pad && f->logical_max >= MODE_TOUCH_PAD) {
+            mode = MODE_TOUCH_PAD;
+        }
+    }
+    if (mode < f->logical_min || mode > f->logical_max) {
+        return -1;
+    }
+    return mode;
+}
+
+// A digitiser reports through its mouse application until it is put in another
+// Device Mode (HID Usage Tables 1.7, 16.7), which it is for a digitiser
+// callback. The feature report holding Device Mode is read first, so that its
+// other fields keep their values.
+static void start_mode(struct tendril_hid *hid) {
+    const struct tendril_hid_report_desc *rd = hid->rd;
+    const struct tendril_hid_field *f = NULL;
+    size_t index = 0;
+    if (hid_callbacks->digitiser != NULL) {
+        f = tendril_hid_find(rd, TENDRIL_HID_FEATURE, DIG_DEVICE_MODE, &index);
+    }
+    size_t size = 0;
+    int32_t mode = -1;
+    if (f != NULL) {
+        size = tendril_hid_report_size(rd, TENDRIL_HID_FEATURE, f->report_id);
+        mode = digitiser_mode(rd, f);
+    }
+    size_t prefix = rd->numbered ? 1 : 0;
+    if (mode < 0 || size + prefix > 0xffff) {
+        hid_ready(hid);
+        return;
+    }
+    hid->mode_len = size + prefix;
+    hid->mode_buf = tendril_zalloc(hid->mode_len);
+    if (hid->mode_buf == NULL) {
+        hid_ready(hid);
+        return;
+    }
+    hid->mode_field = f;
+    hid->mode_index = index;
+    hid->mode = mode;
+    uint8_t request_type = TENDRIL_DIR_IN | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE;
+    uint16_t value = (uint16_t)(TENDRIL_HID_FEATURE << 8 | f->report_id);
+    ctrl(
+        hid, STEP_GET_MODE, request_type, TENDRIL_HID_REQ_GET_REPORT, value, hid->mode_buf,
+        hid->mode_len
+    );
+}
+
+static void set_mode(struct tendril_hid *hid, int st) {
+    const struct tendril_hid_report_desc *rd = hid->rd;
+    const struct tendril_hid_field *f = hid->mode_field;
+    uint8_t *buf = hid->mode_buf;
+    size_t prefix = rd->numbered ? 1 : 0;
+    // A report that could not be read, or one with another ID (HID 1.11
+    // 7.2.1), is built anew, its other fields 0.
+    if ((st != TENDRIL_OK && st != TENDRIL_ERR_SHORT)
+     || (prefix != 0 && buf[0] != f->report_id)) {
+        memset(buf, 0, hid->mode_len);
+    }
+    if (prefix != 0) {
+        buf[0] = f->report_id;
+    }
+    uint8_t *report = buf + prefix;
+    size_t size = hid->mode_len - prefix;
+    tendril_hid_field_set(f, report, size, hid->mode_index, hid->mode);
+    // HID Usage Tables 1.7, 16.7: Device Identifier 0 sets every digitiser of
+    // the device.
+    size_t index;
+    const struct tendril_hid_field *g = tendril_hid_find(
+        rd, TENDRIL_HID_FEATURE, DIG_DEVICE_IDENTIFIER, &index
+    );
+    if (g != NULL && g->report_id == f->report_id) {
+        tendril_hid_field_set(g, report, size, index, 0);
+    }
+    uint8_t request_type = TENDRIL_DIR_OUT | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE;
+    uint16_t value = (uint16_t)(TENDRIL_HID_FEATURE << 8 | f->report_id);
+    ctrl(hid, STEP_SET_MODE, request_type, TENDRIL_HID_REQ_SET_REPORT, value, buf, hid->mode_len);
+}
+
 // HID 1.11 4.2 and 4.3: a keyboard or a mouse of the boot interface subclass.
 static bool boot_capable(int subclass, int protocol) {
     return subclass == 1 && (protocol == 1 || protocol == 2);
@@ -1636,6 +1752,26 @@ static void init_step(struct tendril_work *work) {
         case STEP_SET_IDLE: {
             // Without SET_IDLE the device reports at its default rate, which
             // works too.
+            if (hid->boot) {
+                hid_ready(hid);
+                return;
+            }
+            start_mode(hid);
+            return;
+        }
+        case STEP_GET_MODE: {
+            set_mode(hid, st);
+            return;
+        }
+        case STEP_SET_MODE: {
+            if (st != TENDRIL_OK) {
+                LOG_INFO(
+                    "HID: interface %u keeps its device mode: %s",
+                    hid->intf->number, tendril_status_str(st)
+                );
+            }
+            tendril_free(hid->mode_buf, hid->mode_len);
+            hid->mode_buf = NULL;
             hid_ready(hid);
             return;
         }
@@ -1766,6 +1902,7 @@ static void hid_disconnect(struct tendril_interface *intf) {
     tendril_hid_free(hid->rd);
     tendril_free(hid->desc_buf, hid->desc_len);
     tendril_free(hid->in_buf, hid->in_size);
+    tendril_free(hid->mode_buf, hid->mode_len);
     tendril_free(hid->dig, sizeof(struct digitiser));
     tendril_free(hid, sizeof(struct tendril_hid));
 }

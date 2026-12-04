@@ -305,7 +305,8 @@ struct tendril_hid_callbacks {
     void (*control)(struct tendril_hid *hid, uint32_t usage, bool pressed);
     // A digitiser's contacts and buttons. Without this callback, digitisers
     // but touch pads give pointer events instead, from their first contact in
-    // range.
+    // range; with it, a digitiser that has a Device Mode is switched to report
+    // its contacts.
     void (*digitiser)(struct tendril_hid *hid, const struct tendril_hid_digitiser_event *ev);
 };
 
