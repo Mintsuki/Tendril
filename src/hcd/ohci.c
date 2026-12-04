@@ -1796,6 +1796,9 @@ static void take_ownership(struct tendril_hc *hc) {
             LOG_WARN("OHCI: SMM did not release the controller, resetting it");
         }
         // END FreeBSD sys/dev/usb/controller/ohci.c, OpenBSD sys/dev/usb/ohci.c
+        // Interrupts now reach the host, which is not ready for them: all are
+        // masked, those unmasked above included, until the start sets them up.
+        reg_write(hc, REG_INTR_DISABLE, INT_ALL | INT_MIE);
     } else if ((ctl & CTL_HCFS_MASK) != CTL_HCFS_RESET
             && (ctl & CTL_HCFS_MASK) != CTL_HCFS_OPERATIONAL) {
         // Firmware left it suspended: resume the bus before taking it down.
