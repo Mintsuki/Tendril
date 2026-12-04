@@ -55,7 +55,8 @@ struct tendril_net_callbacks {
     // An adapter is ready. One with a packet filter has been asked to pass on
     // directed, broadcast, and all multicast frames, or every frame where its
     // station address had to be made up and could not be given to it. Its link
-    // counts as down until `link` reports it up.
+    // counts as down until `link` reports it up, which it does at once for an
+    // adapter that has no way to report its link.
     void (*attach)(struct tendril_net *net);
     // The adapter is gone; its sends and operations have all completed.
     void (*detach)(struct tendril_net *net);

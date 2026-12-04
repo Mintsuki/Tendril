@@ -1166,6 +1166,13 @@ static void setup_finish(struct tendril_net *net) {
         return;
     }
 
+    // A function reports its link by NetworkConnection notifications (CDC ECM
+    // 1.2, Table 10); one without a notification endpoint cannot, and its link
+    // counts as up.
+    bool silent = net->kind != TENDRIL_NET_RNDIS && net->intr_ep == NULL;
+    if (silent) {
+        net->link_up = true;
+    }
     net->ready = true;
     net->attached = true;
     if (net->kind == TENDRIL_NET_RNDIS) {
@@ -1182,8 +1189,8 @@ static void setup_finish(struct tendril_net *net) {
     if (net_callbacks->attach != NULL) {
         net_callbacks->attach(net);
     }
-    if (net->kind == TENDRIL_NET_RNDIS && net_callbacks->link != NULL) {
-        // The state queried during setup.
+    if ((net->kind == TENDRIL_NET_RNDIS || silent) && net_callbacks->link != NULL) {
+        // The state queried during setup, or taken.
         net_callbacks->link(net, net->link_up, net->rx_bps, net->tx_bps);
     }
 

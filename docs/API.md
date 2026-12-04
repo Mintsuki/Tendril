@@ -1052,7 +1052,9 @@ interface, and call management over it, are found the way it finds them.
   sequence. By `attach`, an adapter with a packet filter has been asked to pass
   on directed, broadcast, and all multicast frames, or every frame where its
   station address had to be made up and could not be given to it; its link
-  counts as down until `link` reports it up.
+  counts as down until `link` reports it up, which it does at once for an
+  adapter that has no way to report its link (a CDC function without a
+  notification endpoint).
 - `int tendril_net_send(net, frame, len, done, ctx)` queues a frame.
   **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_INVALID`
   (shorter than 14 bytes or longer than `tendril_net_max_frame()`), or
