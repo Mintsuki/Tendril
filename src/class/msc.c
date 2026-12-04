@@ -2656,6 +2656,13 @@ static void probe_done(struct tendril_msc_lun *lun, bool present) {
 // Takes the capacity read, and asks a unit that reports write protection
 // whether it has it.
 static void probe_capacity_done(struct tendril_msc_lun *lun) {
+    // Some CD drives report a raw sector's length, 2352 bytes, or 2340 without
+    // its sync pattern, or 0, of discs with audio tracks, though READ (10)
+    // moves 2048-byte blocks of user data.
+    if (lun->type == TYPE_CDROM
+     && (lun->block_size == 0 || lun->block_size == 2340 || lun->block_size == 2352)) {
+        lun->block_size = 2048;
+    }
     if (lun->block_size == 0 || lun->block_size > 0x10000 || lun->blocks == 0) {
         probe_done(lun, false);
         return;
