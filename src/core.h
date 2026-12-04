@@ -655,6 +655,11 @@ struct tendril_hc {
     // The frame number, counted on in 32 bits from the controller's own
     // counter, which wraps every 2048 frames or more; it survives restarts.
     uint32_t frame;
+    // A UHCI controller's SOF timing as firmware calibrated it, read at the
+    // first start and given back at every start, as UHCI 1.1, 2.1.6 has
+    // software keep a copy of it.
+    bool sofmod_kept;
+    uint8_t sofmod;
 };
 
 static inline void hc_lock(struct tendril_hc *hc) {

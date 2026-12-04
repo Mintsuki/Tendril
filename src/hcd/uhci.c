@@ -1735,9 +1735,12 @@ static int uhci_start(struct tendril_hc *hc) {
         tendril_glue_pci_write16(hc->ctx, PCI_LEGSUP, LEGSUP_CLEAR);
     }
     halt(hc);
-    // The resets set the SOF timing back to its default, losing the value
-    // firmware calibrated, which UHCI 1.1, 2.1.6 has software keep a copy of.
-    uint8_t sofmod = hc_read8(hc, REG_SOFMOD) & 0x7f;
+    // The resets set the SOF timing back to its default, as does a loss of
+    // power, losing the value firmware calibrated.
+    if (!hc->sofmod_kept) {
+        hc->sofmod = hc_read8(hc, REG_SOFMOD) & 0x7f;
+        hc->sofmod_kept = true;
+    }
     // UHCI 1.1, 2.1.1 asks for at least 10 ms of global reset.
     reg_write16(hc, REG_USBCMD, CMD_GRESET);
     tendril_delay_us(GLOBAL_RESET_MS * 1000);
@@ -1749,7 +1752,7 @@ static int uhci_start(struct tendril_hc *hc) {
         free_structures(hc);
         return TENDRIL_ERR_TIMEOUT;
     }
-    hc_write8(hc, REG_SOFMOD, sofmod);
+    hc_write8(hc, REG_SOFMOD, hc->sofmod);
     u->num_ports = count_ports(hc);
 
     tendril_dma_pool_init(&u->td_pool, hc, sizeof(struct uhci_td), 16);
