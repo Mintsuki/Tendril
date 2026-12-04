@@ -210,8 +210,12 @@ static void add_usage(struct parser *p, uint32_t min, uint32_t max, bool paged) 
 static void page_usages(struct parser *p) {
     uint32_t page = p->g.usage_page << 16;
     for (size_t i = p->num_ranges; i-- > 0 && !p->ranges[i].paged; ) {
-        p->ranges[i].min = page | (p->ranges[i].min & 0xffff);
-        p->ranges[i].max = page | (p->ranges[i].max & 0xffff);
+        uint32_t min = page | (p->ranges[i].min & 0xffff);
+        uint32_t max = page | (p->ranges[i].max & 0xffff);
+        // A range whose ends were on two pages can come out the wrong way
+        // round on one.
+        p->ranges[i].min = MIN(min, max);
+        p->ranges[i].max = MAX(min, max);
     }
 }
 

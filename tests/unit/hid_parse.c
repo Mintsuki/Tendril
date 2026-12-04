@@ -237,14 +237,17 @@ static void locals(void) {
         // 5: usages declared before any Usage Page take the last.
         USAGE(1), USAGE(2), USAGE_PAGE(0x0c), INPUT(VARIABLE),
         // 6: the page a Pop restores counts as declared.
-        PUSH, USAGE_PAGE(1), POP, USAGE(6), USAGE_PAGE(2), INPUT(VARIABLE)
+        PUSH, USAGE_PAGE(1), POP, USAGE(6), USAGE_PAGE(2), INPUT(VARIABLE),
+        // 7: a range across pages that the main item's page turns backwards is
+        // turned round, then one usage.
+        USAGE_MIN32(1, 5), USAGE_MAX(3), USAGE(7), INPUT(VARIABLE)
     };
     struct tendril_hid_report_desc *rd = parse(desc, sizeof(desc));
     if (rd == NULL) {
         return;
     }
-    CHECK(rd->num_fields == 7);
-    if (rd->num_fields == 7) {
+    CHECK(rd->num_fields == 8);
+    if (rd->num_fields == 8) {
         const struct tendril_hid_field *f = rd->fields;
         CHECK(f[0].usage_min == USAGE_OF(9, 3) && f[0].usage_max == USAGE_OF(9, 3));
         CHECK(f[1].usage_min == USAGE_OF(7, 2) && f[1].usage_max == USAGE_OF(7, 5));
@@ -262,6 +265,10 @@ static void locals(void) {
             CHECK(f[5].usages[0] == USAGE_OF(0x0c, 1) && f[5].usages[1] == USAGE_OF(0x0c, 2));
         }
         CHECK(f[6].usage_min == USAGE_OF(0x0c, 6));
+        CHECK(f[7].num_usages == 4);
+        if (f[7].num_usages == 4) {
+            CHECK(f[7].usages[0] == USAGE_OF(2, 3) && f[7].usages[3] == USAGE_OF(2, 7));
+        }
     }
     tendril_hid_free(rd);
 }
