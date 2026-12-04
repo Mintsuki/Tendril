@@ -319,6 +319,12 @@ struct ohci {
     bool global_over_current;
     struct ohci_hcca *hcca;
     uint64_t hcca_dma;
+    // Where isochronous packets of no data aim that no data of theirs places,
+    // 16 bytes into 32 so as to be inside a page (see fill_itd()). It is never
+    // written, as the controller writes only within a packet's buffer (OHCI
+    // 1.0a, 4.3.2.3.5.2).
+    uint8_t *zlp;
+    uint64_t zlp_dma;
     struct ohci_ed *control_head;
     struct ohci_ed *bulk_head;
     struct ohci_ed *skel[INTR_LEVELS];
@@ -916,7 +922,8 @@ static size_t fill_itd(
     size_t p,
     size_t max,
     struct cursor *c,
-    uint32_t frame
+    uint32_t frame,
+    uint64_t zlp
 ) {
     uint64_t start = cursor_addr(c);
     size_t first = cursor_page_room(c);
@@ -949,6 +956,23 @@ static size_t fill_itd(
     }
     if (n == 0) {
         return 0;
+    }
+    // Packets of no data that end the ITD start at BufferEnd + 1, which only
+    // inside a page of the buffer is where both the addresses of OHCI 1.0a,
+    // 4.3.2.3.1 and the offsets of 6.4.4.2 put it. Elsewhere, after packets
+    // with data, they wait for the next ITD; else they aim at `zlp`.
+    bool inside = used <= first ? (start + used) % 4096 != 0 : (used - first) % 4096 != 0;
+    if (!inside && xfer->iso_packets[p + n - 1].length == 0) {
+        if (used != 0) {
+            while (xfer->iso_packets[p + n - 1].length == 0) {
+                n--;
+            }
+        } else {
+            for (size_t i = 0; i < n; i++) {
+                itd->offset[i] = tendril_le16((uint16_t)(ITD_OFFSET_FRESH | (zlp & 0xfff)));
+            }
+            start = zlp;
+        }
     }
     // BufferEnd is the last byte; with no data, the byte before the start.
     uint64_t be = used <= first
@@ -991,7 +1015,9 @@ static int submit_iso(struct tendril_hc *hc, struct ohci_ed *ed, struct tendril_
     cursor_init(&c, xfer);
     itd->sw_next = NULL;
     for (;;) {
-        size_t n = fill_itd(itd, xfer, p, per_itd, &c, frame + (uint32_t)p * spacing);
+        size_t n = fill_itd(
+            itd, xfer, p, per_itd, &c, frame + (uint32_t)p * spacing, ohci_of(hc)->zlp_dma + 16
+        );
         struct ohci_itd *next = n != 0 ? itd_alloc(hc) : NULL;
         if (next == NULL) {
             free_itd_chain(hc, first->sw_next, NULL);
@@ -1832,6 +1858,7 @@ static void free_structures(struct tendril_hc *hc) {
         }
     }
     tendril_dma_free(hc, o->hcca, sizeof(struct ohci_hcca));
+    tendril_dma_free(hc, o->zlp, 32);
     tendril_dma_pool_destroy(&o->td_pool);
     tendril_dma_pool_destroy(&o->itd_pool);
     tendril_dma_pool_destroy(&o->ed_pool);
@@ -1874,13 +1901,14 @@ static int ohci_start(struct tendril_hc *hc) {
     tendril_dma_pool_init(&o->td_pool, hc, sizeof(struct ohci_td), 16);
     tendril_dma_pool_init(&o->itd_pool, hc, sizeof(struct ohci_itd), 32);
     o->hcca = tendril_dma_alloc(hc, sizeof(struct ohci_hcca), 256, &o->hcca_dma);
+    o->zlp = tendril_dma_alloc(hc, 32, 32, &o->zlp_dma);
     o->control_head = skeleton(hc);
     o->bulk_head = skeleton(hc);
     o->iso_head = skeleton(hc);
     for (size_t l = 0; l < INTR_LEVELS; l++) {
         o->skel[l] = skeleton(hc);
     }
-    bool ok = o->hcca != NULL && o->control_head != NULL && o->bulk_head != NULL
+    bool ok = o->hcca != NULL && o->zlp != NULL && o->control_head != NULL && o->bulk_head != NULL
            && o->iso_head != NULL;
     for (size_t l = 0; l < INTR_LEVELS; l++) {
         ok = ok && o->skel[l] != NULL;
