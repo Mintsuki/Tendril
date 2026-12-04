@@ -32,6 +32,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/check.h>
 #include <host/exercise.h>
@@ -84,6 +85,20 @@ static struct model_device *make_touch(void) {
     return &hid.device;
 }
 
+// A keyboard beside a vendor interface, which no driver takes.
+static struct model_device *make_composite(void) {
+    static const uint8_t composite[] = {
+        9, TENDRIL_DT_CONFIGURATION, 43, 0, 2, 1, 0, 0xa0, 50,
+        9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HID, 1, 1, 0,
+        9, 0x21, 0x11, 0x01, 0, 1, 0x22, 63, 0,
+        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 8, 0, 4,
+        9, TENDRIL_DT_INTERFACE, 1, 0, 0, TENDRIL_CLASS_VENDOR, 0, 0, 0
+    };
+    make_keyboard();
+    hid.configs[0] = composite;
+    return &hid.device;
+}
+
 static struct model_device *make_hub(void) {
     model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
     model_hid_init(
@@ -110,6 +125,10 @@ static void touch(void) {
     sweep("touch", make_touch);
 }
 
+static void composite(void) {
+    sweep("composite", make_composite);
+}
+
 static void hub_with_keyboard(void) {
     sweep("hub", make_hub);
 }
@@ -122,6 +141,7 @@ static const struct check_case cases[] = {
     { "keyboard", keyboard },
     { "mouse", mouse },
     { "touch", touch },
+    { "composite", composite },
     { "hub_with_keyboard", hub_with_keyboard },
     { "loopback", loopback }
 };

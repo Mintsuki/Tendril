@@ -1094,6 +1094,9 @@ static int build_interfaces(struct tendril_device *dev, size_t index) {
         if (alts == NULL || sizes == NULL) {
             tendril_free(alts, num * sizeof(struct tendril_interface_descriptor *));
             tendril_free(sizes, num * sizeof(size_t));
+            // So that the array is freed whole, the interfaces not reached yet
+            // being zeroed.
+            dev->num_interfaces = count;
             return TENDRIL_ERR_NO_MEMORY;
         }
         if (intf->num_alts != 0) {
