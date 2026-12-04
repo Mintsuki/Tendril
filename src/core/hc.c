@@ -405,9 +405,7 @@ static void teardown(struct tendril_hc *hc) {
     for (size_t i = 0; i < hc->root.num_ports; i++) {
         struct tendril_port *port = &hc->root.ports[i];
         hc_lock(hc);
-        tendril_timer_cancel(hc, &port->timer);
-        tendril_timer_cancel(hc, &port->hold);
-        tendril_timer_cancel(hc, &port->connect_wait);
+        tendril_port_stop(port);
         hc_unlock(hc);
         if (port->device != NULL) {
             tendril_device_disconnect(port->device);

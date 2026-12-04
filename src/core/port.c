@@ -1257,4 +1257,12 @@ void tendril_port_stop(struct tendril_port *port) {
     if (hc->enum_port == port && hc->enum_dev == NULL) {
         enum_release_locked(hc);
     }
+    // The device layer's request, which may be waiting on the timer, is
+    // answered now, as nothing else would answer it.
+    struct tendril_async *async = port->pm_async;
+    if (async != NULL) {
+        port->pm_async = NULL;
+        port->pm_request = PORT_PM_NONE;
+        tendril_async_complete(hc, async, TENDRIL_ERR_NO_DEVICE);
+    }
 }
