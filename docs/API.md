@@ -194,8 +194,10 @@ memory](#how-it-fits-together)).
 - `size`: bytes.
 - `align`: a power of two. Most requests ask for 64 bytes to 4 KiB; xHCI
   transfer, command, and event rings (4 or 16 KiB) and stream context arrays
-  ask for their own size, and xHCI scratchpad buffers for the controller's
-  page size, which is 4 KiB on every controller known but may be larger.
+  ask for their own size, the xHCI scratchpad buffer array for its size
+  rounded up to a power of two, up to 8 KiB, and xHCI scratchpad buffers for
+  the controller's page size, which is 4 KiB on every controller known but may
+  be larger.
 - `dma32`: the whole block must lie below 4 GiB in bus address space. The
   library checks the result and fails the allocation if it does not.
 - `dma`: receives the block's bus address.
