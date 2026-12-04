@@ -1,11 +1,11 @@
 # Testing Tendril
 
-The tests in `tests/` build the core and the class drivers for the host, with
-a fake controller standing in for the xHCI driver and models of devices
-behind its root ports, and run them under AddressSanitizer,
-UndefinedBehaviorSanitizer, and MemorySanitizer, with GCC and Clang, as unit
-tests and as fuzzers. The controller drivers themselves are left out, as no
-host has their hardware.
+The tests in `tests/` build the library for the host and run it under
+AddressSanitizer, UndefinedBehaviorSanitizer, and MemorySanitizer, with GCC
+and Clang, as unit tests and as fuzzers. The core and the class drivers run
+over a fake controller, which stands in for a controller driver, with models
+of devices behind its root ports; the controller drivers run over emulated
+controllers, in the `unit/hcd_*.c` tests.
 
 ## Running them
 
@@ -53,6 +53,10 @@ crash in `build/`, as libFuzzer names them; `build/asan-clang/replay/<fuzzer>
   interrupt endpoints once an interval, and resets, suspends, and powers its
   root ports as the core asks. It can fail as a controller does on a host
   system error.
+- The glue hands a controller's register and PCI configuration accesses to
+  the `struct glue_device` that its `ctx` points to, and gives DMA memory
+  that must lie below 4 GiB from mappings there, so the controller drivers can
+  run over emulators that reach their DMA memory at its bus addresses.
 - The models (`host/model*.c`) answer the standard requests from their
   descriptors and leave the rest to each model, such as a hub, a HID device,
   a loopback device for the core's own interface, or the stream that the

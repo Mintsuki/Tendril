@@ -34,6 +34,24 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// What a controller's ctx points to: the device whose registers and PCI
+// configuration space the glue hands accesses to, in `size` bytes. A missing
+// handler reads as 0 and drops writes.
+struct glue_device {
+    uint32_t (*read)(struct glue_device *dev, uint32_t offset, size_t size);
+    void (*write)(struct glue_device *dev, uint32_t offset, uint32_t value, size_t size);
+    uint32_t (*pci_read)(struct glue_device *dev, uint16_t offset, size_t size);
+    void (*pci_write)(struct glue_device *dev, uint16_t offset, uint32_t value, size_t size);
+    // Byte `offset` of another PCI function's configuration space.
+    bool (*pci_find)(
+        struct glue_device *dev,
+        uint16_t vendor,
+        uint16_t device,
+        uint16_t offset,
+        uint8_t *value
+    );
+};
+
 // Forgets every allocation and message, and sets the clock back to 0.
 void glue_reset(void);
 

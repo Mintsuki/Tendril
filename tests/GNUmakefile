@@ -1,5 +1,6 @@
 # Host tests: the core and the class drivers built for the host over a fake
-# controller, with sanitisers, fuzzers, and coverage.
+# controller, and the controller drivers over emulated controllers (the
+# unit/hcd_*.c tests), with sanitisers, fuzzers, and coverage.
 #
 #   make check        unit tests under ASan and UBSan (Clang and GCC) and MSan
 #   make fuzz         every fuzzer for FUZZ_SECONDS seconds each
@@ -17,6 +18,7 @@ JOBS ?= $(shell nproc)
 RUN ?=
 
 LIB_SRC := $(wildcard $(ROOT)/src/core/*.c) $(wildcard $(ROOT)/src/class/*.c)
+HCD_SRC := $(wildcard $(ROOT)/src/hcd/*.c)
 HOST_SRC := $(wildcard host/*.c)
 UNITS := $(basename $(notdir $(wildcard unit/*.c)))
 FUZZERS := $(basename $(notdir $(wildcard fuzz/fuzz_*.c)))
@@ -51,6 +53,10 @@ endif
 OUT := $(BUILD)/$(VARIANT)
 LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/lib/%.o,$(LIB_SRC))
 HOST_OBJ := $(patsubst %.c,$(OUT)/%.o,$(HOST_SRC))
+# The whole library, controller drivers included, for the emulators, and the
+# host objects but the fake controller and what uses it.
+FULL_LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/full/%.o,$(LIB_SRC) $(HCD_SRC))
+HCD_HOST_OBJ := $(filter-out $(OUT)/host/fake_hc.o $(OUT)/host/exercise.o,$(HOST_OBJ))
 
 .PHONY: all check fuzz replay coverage seeds units fuzzers replayers clean
 # Objects that pattern rules chain through are kept, not rebuilt every time.
@@ -62,11 +68,19 @@ $(OUT)/lib/%.o: $(ROOT)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(LIB_STD) $(WARN) $(FLAGS) $(DEFS) $(INC) -c -o $@ $<
 
+$(OUT)/full/%.o: $(ROOT)/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LIB_STD) $(WARN) $(FLAGS) $(INC) -c -o $@ $<
+
 $(OUT)/%.o: %.c $(wildcard host/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(TEST_STD) $(WARN) $(FLAGS) $(DEFS) $(INC) -c -o $@ $<
 
 $(OUT)/bin/%: $(OUT)/unit/%.o $(HOST_OBJ) $(LIB_OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) $(FLAGS) -o $@ $^
+
+$(OUT)/bin/hcd_%: $(OUT)/unit/hcd_%.o $(HCD_HOST_OBJ) $(FULL_LIB_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(FLAGS) -o $@ $^
 

@@ -76,7 +76,8 @@ struct fake {
 };
 
 static struct fake fake;
-static int ctx_tag;
+// The controller's context: it has no registers, nor PCI configuration space.
+static struct glue_device fake_device;
 
 // Operations complete at the next poll, as hardware's would, but at once on a
 // dead controller, which polls no more.
@@ -440,7 +441,7 @@ static int fake_configure(
     }
     for (size_t i = 0; i < num_add; i++) {
         add[i]->open = true;
-        add[i]->hcd = &ctx_tag;
+        add[i]->hcd = &fake_device;
     }
     later(async, TENDRIL_OK);
     return TENDRIL_OK;
@@ -571,7 +572,7 @@ struct tendril_hc *fake_hc_add(size_t num_ports) {
     fake.num_ports = num_ports < FAKE_HC_PORTS ? num_ports : FAKE_HC_PORTS;
     struct tendril_hc_config config = { 0 };
     config.type = TENDRIL_HC_XHCI;
-    config.ctx = &ctx_tag;
+    config.ctx = &fake_device;
     struct tendril_hc *hc = NULL;
     if (tendril_hc_add(&config, &hc) != TENDRIL_OK) {
         return NULL;

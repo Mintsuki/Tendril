@@ -24,23 +24,30 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
 
+// For mmap()'s MAP_ANONYMOUS and MAP_32BIT.
+#define _GNU_SOURCE
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <tendril/glue.h>
 #include <tendril/tendril.h>
 #include <host/glue.h>
 
-// Allocations, by address: their sizes and kinds, checked when freed.
+// Allocations, by address: their sizes and kinds, checked when freed, and for
+// DMA memory below 4 GiB, the mapping it lies in.
 struct entry {
     uintptr_t address;
     size_t size;
     bool dma;
     bool used;
     bool gone;
+    void *map;
+    size_t map_length;
 };
 
 static struct entry *table;
@@ -74,18 +81,20 @@ static size_t slot_of(uintptr_t address) {
 
 static void table_grow(void);
 
-static void table_add(uintptr_t address, size_t size, bool dma) {
+static void table_add(struct entry e) {
     if ((table_used + 1) * 2 > table_size) {
         table_grow();
     }
-    size_t i = slot_of(address);
+    size_t i = slot_of(e.address);
     while (table[i].used && !table[i].gone) {
         i = (i + 1) & (table_size - 1);
     }
     if (!table[i].used) {
         table_used++;
     }
-    table[i] = (struct entry){ address, size, dma, true, false };
+    e.used = true;
+    e.gone = false;
+    table[i] = e;
     outstanding++;
 }
 
@@ -101,13 +110,13 @@ static void table_grow(void) {
     outstanding = 0;
     for (size_t i = 0; i < old_size; i++) {
         if (old[i].used && !old[i].gone) {
-            table_add(old[i].address, old[i].size, old[i].dma);
+            table_add(old[i]);
         }
     }
     free(old);
 }
 
-static void table_remove(uintptr_t address, size_t size, bool dma) {
+static struct entry table_remove(uintptr_t address, size_t size, bool dma) {
     if (table_size == 0) {
         die("free of memory never allocated", address, size);
     }
@@ -123,11 +132,12 @@ static void table_remove(uintptr_t address, size_t size, bool dma) {
             }
             table[i].gone = true;
             outstanding--;
-            return;
+            return table[i];
         }
         i = (i + 1) & (table_size - 1);
     }
     die("free of memory never allocated", address, size);
+    return (struct entry){ 0 };
 }
 
 void glue_reset(void) {
@@ -230,7 +240,7 @@ void *tendril_glue_alloc(size_t size) {
         die("out of host memory", 0, size);
     }
     poison(p, size);
-    table_add((uintptr_t)p, size, false);
+    table_add((struct entry){ .address = (uintptr_t)p, .size = size });
     return p;
 }
 
@@ -238,26 +248,43 @@ void tendril_glue_free(void *ptr, size_t size) {
     if (ptr == NULL) {
         return;
     }
-    table_remove((uintptr_t)ptr, size, false);
+    (void)table_remove((uintptr_t)ptr, size, false);
     free(ptr);
 }
 
 void *tendril_glue_dma_alloc(void *ctx, size_t size, size_t align, bool dma32, uint64_t *dma) {
     (void)ctx;
-    (void)dma32;
     if (size == 0 || align == 0 || (align & (align - 1)) != 0) {
         die("DMA allocation of no size or a bad alignment", align, size);
     }
     if (failing()) {
         return NULL;
     }
-    size_t a = align < sizeof(void *) ? sizeof(void *) : align;
-    void *p = aligned_alloc(a, (size + a - 1) / a * a);
-    if (p == NULL) {
-        die("out of host memory", 0, size);
+    struct entry e = { .size = size, .dma = true };
+    void *p;
+    if (dma32) {
+        // Below 4 GiB, where the kernel puts MAP_32BIT mappings, with room to
+        // align the allocation within the mapping.
+        size_t a = align < 4096 ? 4096 : align;
+        e.map_length = (size + a - 1) / a * a + a;
+        e.map = mmap(
+            NULL, e.map_length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT,
+            -1, 0
+        );
+        if (e.map == MAP_FAILED) {
+            die("out of host memory below 4 GiB", 0, size);
+        }
+        p = (void *)(((uintptr_t)e.map + a - 1) & ~(uintptr_t)(a - 1));
+    } else {
+        size_t a = align < sizeof(void *) ? sizeof(void *) : align;
+        p = aligned_alloc(a, (size + a - 1) / a * a);
+        if (p == NULL) {
+            die("out of host memory", 0, size);
+        }
     }
     poison(p, size);
-    table_add((uintptr_t)p, size, true);
+    e.address = (uintptr_t)p;
+    table_add(e);
     *dma = (uint64_t)(uintptr_t)p;
     return p;
 }
@@ -267,8 +294,12 @@ void tendril_glue_dma_free(void *ctx, void *ptr, size_t size) {
     if (ptr == NULL) {
         return;
     }
-    table_remove((uintptr_t)ptr, size, true);
-    free(ptr);
+    struct entry e = table_remove((uintptr_t)ptr, size, true);
+    if (e.map != NULL) {
+        munmap(e.map, e.map_length);
+    } else {
+        free(ptr);
+    }
 }
 
 size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t *dma) {
@@ -292,76 +323,76 @@ void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t
 
 void tendril_glue_dma_barrier(void) {}
 
+static uint32_t mmio_read(void *ctx, uint32_t offset, size_t size) {
+    struct glue_device *dev = ctx;
+    return dev != NULL && dev->read != NULL ? dev->read(dev, offset, size) : 0;
+}
+
+static void mmio_write(void *ctx, uint32_t offset, uint32_t value, size_t size) {
+    struct glue_device *dev = ctx;
+    if (dev != NULL && dev->write != NULL) {
+        dev->write(dev, offset, value, size);
+    }
+}
+
+static uint32_t pci_read(void *ctx, uint16_t offset, size_t size) {
+    struct glue_device *dev = ctx;
+    return dev != NULL && dev->pci_read != NULL ? dev->pci_read(dev, offset, size) : 0;
+}
+
+static void pci_write(void *ctx, uint16_t offset, uint32_t value, size_t size) {
+    struct glue_device *dev = ctx;
+    if (dev != NULL && dev->pci_write != NULL) {
+        dev->pci_write(dev, offset, value, size);
+    }
+}
+
 uint8_t tendril_glue_read8(void *ctx, uint32_t offset) {
-    (void)ctx;
-    (void)offset;
-    return 0;
+    return (uint8_t)mmio_read(ctx, offset, 1);
 }
 
 uint16_t tendril_glue_read16(void *ctx, uint32_t offset) {
-    (void)ctx;
-    (void)offset;
-    return 0;
+    return (uint16_t)mmio_read(ctx, offset, 2);
 }
 
 uint32_t tendril_glue_read32(void *ctx, uint32_t offset) {
-    (void)ctx;
-    (void)offset;
-    return 0;
+    return mmio_read(ctx, offset, 4);
 }
 
 void tendril_glue_write8(void *ctx, uint32_t offset, uint8_t value) {
-    (void)ctx;
-    (void)offset;
-    (void)value;
+    mmio_write(ctx, offset, value, 1);
 }
 
 void tendril_glue_write16(void *ctx, uint32_t offset, uint16_t value) {
-    (void)ctx;
-    (void)offset;
-    (void)value;
+    mmio_write(ctx, offset, value, 2);
 }
 
 void tendril_glue_write32(void *ctx, uint32_t offset, uint32_t value) {
-    (void)ctx;
-    (void)offset;
-    (void)value;
+    mmio_write(ctx, offset, value, 4);
 }
 
 uint8_t tendril_glue_pci_read8(void *ctx, uint16_t offset) {
-    (void)ctx;
-    (void)offset;
-    return 0;
+    return (uint8_t)pci_read(ctx, offset, 1);
 }
 
 uint16_t tendril_glue_pci_read16(void *ctx, uint16_t offset) {
-    (void)ctx;
-    (void)offset;
-    return 0;
+    return (uint16_t)pci_read(ctx, offset, 2);
 }
 
 uint32_t tendril_glue_pci_read32(void *ctx, uint16_t offset) {
-    (void)ctx;
-    (void)offset;
-    return 0;
+    return pci_read(ctx, offset, 4);
 }
 
 void tendril_glue_pci_write8(void *ctx, uint16_t offset, uint8_t value) {
-    (void)ctx;
-    (void)offset;
-    (void)value;
+    pci_write(ctx, offset, value, 1);
 }
 
 void tendril_glue_pci_write16(void *ctx, uint16_t offset, uint16_t value) {
-    (void)ctx;
-    (void)offset;
-    (void)value;
+    pci_write(ctx, offset, value, 2);
 }
 
 void tendril_glue_pci_write32(void *ctx, uint16_t offset, uint32_t value) {
-    (void)ctx;
-    (void)offset;
-    (void)value;
+    pci_write(ctx, offset, value, 4);
 }
 
 bool tendril_glue_pci_find_read8(
@@ -371,12 +402,11 @@ bool tendril_glue_pci_find_read8(
     uint16_t offset,
     uint8_t *value
 ) {
-    (void)ctx;
-    (void)vendor;
-    (void)device;
-    (void)offset;
-    (void)value;
-    return false;
+    struct glue_device *dev = ctx;
+    if (dev == NULL || dev->pci_find == NULL) {
+        return false;
+    }
+    return dev->pci_find(dev, vendor, device, offset, value);
 }
 
 uint64_t tendril_glue_time_ns(void) {
