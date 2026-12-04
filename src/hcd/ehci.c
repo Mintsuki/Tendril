@@ -1132,14 +1132,18 @@ static bool scan_xfer(struct tendril_hc *hc, struct ehci_qh *qh, struct tendril_
             struct tendril_endpoint *ep = xfer->endpoint;
             free_xfer_qtds(hc, xfer);
             tendril_transfer_complete(hc, xfer, st, actual);
-            // Restart the halted queue at the next transfer or the dummy, the
-            // dummy once a halt retired what was queued.
-            struct ehci_qtd *next = last->sw_next;
             if (tendril_endpoint_halts(ep, st)) {
                 retire_queued(hc, ep);
-                next = NULL;
             }
-            qh->next = le(lo32((next != NULL ? next : qh->dummy)->dma));
+            // Restart the halted queue at the oldest transfer left, which the
+            // completion may have submitted, or the dummy.
+            struct ehci_qtd *next = qh->dummy;
+            if (!list_empty(&ep->transfers)) {
+                next = xfer_first(
+                    CONTAINER_OF(ep->transfers.next, struct tendril_transfer, internal.node)
+                );
+            }
+            qh->next = le(lo32(next->dma));
             qh->alt_next = le(LINK_T);
             dma_barrier();
             qh->token = le(le(qh->token) & TOK_DT);

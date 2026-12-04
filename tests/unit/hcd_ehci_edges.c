@@ -112,10 +112,38 @@ static void device_free_no_memory(void) {
     }
 }
 
+// A control transfer that stalls: the one queued behind it runs.
+static struct tendril_transfer controls[2];
+
+static void control_after_stall(void) {
+    simple_device(&devs[0], TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start_device(&devs[0]);
+    struct tendril_device *d = hc != NULL ? tendril_hc_port_device(hc, 1) : NULL;
+    if (d == NULL) {
+        return;
+    }
+    devs[0].ctrl_size = 8;
+    for (size_t i = 0; i < 2; i++) {
+        tendril_transfer_init(&controls[i], tendril_device_ep0(d));
+        controls[i].setup.request_type = VENDOR_IN;
+        controls[i].setup.request = i == 0 ? 0x77 : EMU_EHCI_DEV_GIVE;
+        controls[i].setup.length = tendril_le16(8);
+        controls[i].buffer = buf + 64 * i;
+        controls[i].length = 8;
+        controls[i].timeout_ms = 1000;
+        CHECK(tendril_transfer_submit(&controls[i]) == TENDRIL_OK);
+    }
+    emu_ehci_run(&emu, hc, 100);
+    CHECK(tendril_transfer_done(&controls[0]) && controls[0].status == TENDRIL_ERR_STALL);
+    CHECK(tendril_transfer_done(&controls[1]) && controls[1].status == TENDRIL_OK);
+    emu_ehci_remove(&emu, hc);
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
-    { "device_free_no_memory", device_free_no_memory }
+    { "device_free_no_memory", device_free_no_memory },
+    { "control_after_stall", control_after_stall }
 };
 
 int main(int argc, char **argv) {
