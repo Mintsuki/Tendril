@@ -740,7 +740,7 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
 | `uint8_t tendril_endpoint_address(ep)` | `bEndpointAddress`; bit 7 set for IN |
 | `int tendril_endpoint_type(ep)` | `TENDRIL_ENDPOINT_XFER_CONTROL`, `_ISOC`, `_BULK`, or `_INT` |
 | `size_t tendril_endpoint_max_packet(ep)` | The maximum packet size in use, settled on as FreeBSD's `sys/dev/usb/usb_transfer.c` (BSD-2-Clause) does: for control and bulk endpoints, the size the speed allows, which at full speed is `wMaxPacketSize` rounded down to 8, 16, 32, or 64 (0 read as 64); for interrupt and isochronous ones, `wMaxPacketSize` without its multiplier bits, capped at the speed's largest, and 0 read as the largest but on isochronous endpoints |
-| `size_t tendril_endpoint_max_streams(ep)` | The stream count from the companion descriptor (2 to the power MaxStreams), or 0; stream IDs run from 1 to one less |
+| `size_t tendril_endpoint_max_streams(ep)` | The stream count from the companion descriptor (2 to the power MaxStreams), or 0; stream IDs run from 1 to it, and to 65533 at most |
 
 #### `int tendril_endpoint_clear_halt(struct tendril_endpoint *ep, done, ctx)`
 

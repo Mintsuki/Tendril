@@ -2563,6 +2563,8 @@ int tendril_endpoint_clear_halt(
 
 // Streams
 
+#define MAX_STREAM_ID ((size_t)65533)
+
 static void streams_work(struct tendril_work *work) {
     struct dev_op *op = CONTAINER_OF(work, struct dev_op, async.work);
     op_finish(op, op->dev->gone ? TENDRIL_ERR_NO_DEVICE : op->async.status);
@@ -2594,8 +2596,11 @@ int tendril_endpoint_alloc_streams(
         if (!eps[i]->open) {
             return TENDRIL_ERR_INVALID;
         }
-        if (eps[i]->max_streams - 1 < n) {
-            n = eps[i]->max_streams - 1;
+        // The endpoint has 2^MaxStreams streams, of IDs 1 to 65533 at most
+        // (USB 3.2 revision 1.1, 8.12.1.4.1).
+        size_t most = MIN(eps[i]->max_streams, MAX_STREAM_ID);
+        if (most < n) {
+            n = most;
         }
     }
     if (n == 0) {
