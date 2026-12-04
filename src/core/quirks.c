@@ -241,18 +241,23 @@ uint32_t tendril_hc_quirk_lookup(struct tendril_hc *hc) {
 // The rows the embedder added to each quirk table.
 static struct tendril_quirk_list *added_quirks[TENDRIL_QUIRKS_NET + 1];
 
+// A list is in one table at most, as its `next` links that table's lists.
 int tendril_quirks_add(int table, struct tendril_quirk_list *list) {
     if (table < TENDRIL_QUIRKS_DEVICE || table > TENDRIL_QUIRKS_NET) {
         return TENDRIL_ERR_INVALID;
     }
-    struct tendril_quirk_list **p = &added_quirks[table];
-    while (*p != NULL) {
-        if (*p == list) {
-            return TENDRIL_OK;
+    for (size_t t = 0; t < ARRAY_SIZE(added_quirks); t++) {
+        for (struct tendril_quirk_list *l = added_quirks[t]; l != NULL; l = l->next) {
+            if (l == list) {
+                return t == (size_t)table ? TENDRIL_OK : TENDRIL_ERR_INVALID;
+            }
         }
-        p = &(*p)->next;
     }
     list->next = NULL;
+    struct tendril_quirk_list **p = &added_quirks[table];
+    while (*p != NULL) {
+        p = &(*p)->next;
+    }
     *p = list;
     return TENDRIL_OK;
 }

@@ -391,7 +391,7 @@ struct tendril_quirk_list {
 // interfaces probed, from then on, their quirks joining those of the built-in
 // rows that match. Adding the same list again does nothing. Not while any
 // controller's tendril_hc_poll() runs. TENDRIL_ERR_INVALID for an unknown
-// table.
+// table, or a list another table has.
 int tendril_quirks_add(int table, struct tendril_quirk_list *list);
 
 struct tendril_hc *tendril_device_hc(struct tendril_device *dev);

@@ -647,7 +647,8 @@ Adds rows to a quirk table, for devices the built-in ones leave out.
   matches it, built in or added. `TENDRIL_QUIRK_EVERY_PRODUCT` among them makes
   the row match every product of its vendor. The list and its rows stay valid
   for as long as the library runs; adding the same list again does nothing.
-- **Returns** `TENDRIL_OK`, or `TENDRIL_ERR_INVALID` for an unknown table.
+- **Returns** `TENDRIL_OK`, or `TENDRIL_ERR_INVALID` for an unknown table, or a
+  list added to another table, as a list goes in one table only.
 - It applies to the devices enumerated, and the interfaces probed, from then
   on, and is not to be called while any controller's `tendril_hc_poll()` runs.
 
