@@ -2766,6 +2766,54 @@ static void rndis_no_bounce(void) {
     finish(hc);
 }
 
+// The RNDIS messages sent, in order, as an intercept records them.
+static uint32_t sent[16];
+static size_t num_sent;
+
+static int record_sent(
+    struct model_device *dev,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)dev;
+    (void)actual;
+    uint8_t class_out = TENDRIL_DIR_OUT | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE;
+    if (setup->request_type == class_out && setup->request == MODEL_NET_SEND_ENCAPSULATED
+     && length >= 4 && num_sent < sizeof(sent) / sizeof(uint32_t)) {
+        sent[num_sent++] = (uint32_t)data[0] | (uint32_t)data[1] << 8 | (uint32_t)data[2] << 16
+                         | (uint32_t)data[3] << 24;
+    }
+    return MODEL_PASS;
+}
+
+// A request that times out is followed by a reset, before the requests that
+// wait behind it ([MS-RNDIS] v20130118, 3.1.6).
+static void rndis_reset_order(void) {
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    struct tendril_hc *hc = start(&model);
+    struct tendril_net *net = seen.net;
+    if (!CHECK(net != NULL)) {
+        finish(hc);
+        return;
+    }
+    int queued = -1;
+    inject_rndis(
+        &model, MODEL_NET_RNDIS_SET, MODEL_NET_OID_PACKET_FILTER, MODEL_NET_FAULT_SILENT, 0, 1
+    );
+    num_sent = 0;
+    model.device.intercept = record_sent;
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_BROADCAST, &queued) == TENDRIL_OK);
+    fake_hc_run(hc, 9000);
+    CHECK(op_status == TENDRIL_ERR_TIMEOUT);
+    CHECK(num_sent >= 2 && sent[0] == MODEL_NET_RNDIS_SET && sent[1] == MODEL_NET_RNDIS_RESET);
+    fake_hc_run(hc, 1000);
+    CHECK(num_sent >= 3 && sent[2] == MODEL_NET_RNDIS_SET && queued == TENDRIL_OK);
+    finish(hc);
+}
+
 // The driver registered once the device sits suspended by the idle policy,
 // with no driver: setup wakes it, and the resume finds the adapter running. A
 // driver stays registered, so this case runs first.
@@ -3125,6 +3173,7 @@ static const struct check_case cases[] = {
     { "rndis_halts", rndis_halts },
     { "rndis_no_bounce", rndis_no_bounce },
     { "rndis_nested", rndis_nested },
+    { "rndis_reset_order", rndis_reset_order },
     { "rndis_timeouts", rndis_timeouts },
     { "rndis_receive", rndis_receive },
     { "rndis_suspend", rndis_suspend },

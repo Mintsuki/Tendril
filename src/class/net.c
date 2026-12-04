@@ -3267,7 +3267,10 @@ static void rndis_reset(struct tendril_net *net) {
         return;
     }
     op->answer = rndis_reset_answer;
-    rndis_queue(net, op);
+    // Before the requests waiting, which the device is to take only once reset
+    // ([MS-RNDIS] v20130118, 3.1.6).
+    list_add_head(&net->ops, &op->node);
+    op_kick(net);
 }
 
 // A failed or unsuccessful keepalive resets the device ([MS-RNDIS] v20130118,
