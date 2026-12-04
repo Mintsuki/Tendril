@@ -179,6 +179,7 @@
 #define HQ_BOOT_PROTOCOL TENDRIL_HID_QUIRK_BOOT_PROTOCOL
 #define HQ_VENDOR_BUTTONS TENDRIL_HID_QUIRK_VENDOR_BUTTONS
 #define HQ_APPLE_SWAP TENDRIL_HID_QUIRK_APPLE_SWAP
+#define HQ_NO_SET_IDLE TENDRIL_HID_QUIRK_NO_SET_IDLE
 
 // BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.c, sys/dev/usb/input/ukbd.c, sys/dev/usb/usbdevs
 // From FreeBSD's sys/dev/usb/quirk/usb_quirk.c and, for HQ_APPLE_SWAP, the
@@ -1653,6 +1654,12 @@ static void ctrl(
 }
 
 static void set_idle(struct tendril_hid *hid) {
+    if ((hid->quirks & HQ_NO_SET_IDLE) != 0) {
+        hid->step = STEP_SET_IDLE;
+        hid->async.status = TENDRIL_OK;
+        hid->async.work.fn(&hid->async.work);
+        return;
+    }
     // HID 1.11 7.2.4: duration 0, report only on change.
     ctrl(
         hid, STEP_SET_IDLE, TENDRIL_DIR_OUT | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE,

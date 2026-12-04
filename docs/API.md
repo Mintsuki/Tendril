@@ -665,8 +665,10 @@ The class drivers' quirks, those of FreeBSD's
   the interface), `TENDRIL_HID_QUIRK_BOOT_PROTOCOL` (UQ_KBD_BOOTPROTO: the
   keyboard is driven in its boot protocol), `TENDRIL_HID_QUIRK_VENDOR_BUTTONS`
   (UQ_MS_VENDOR_BTN: a mouse's buttons are also on its first vendor-defined
-  page), and `TENDRIL_HID_QUIRK_APPLE_SWAP` (an Apple ISO keyboard, whose two
-  keys FreeBSD's `sys/dev/usb/input/ukbd.c` swaps back).
+  page), `TENDRIL_HID_QUIRK_APPLE_SWAP` (an Apple ISO keyboard, whose two
+  keys FreeBSD's `sys/dev/usb/input/ukbd.c` swaps back), and
+  `TENDRIL_HID_QUIRK_NO_SET_IDLE` (no SET_IDLE, which some devices hang on; no
+  device is listed for it).
 - `tendril/msc.h`: the `TENDRIL_MSC_QUIRK_*` for FreeBSD's `UQ_MSC_*`: the
   transport (`WIRE_BBB`, `WIRE_CB`, `WIRE_CBI`) and command set (`CMD_SCSI`,
   `CMD_ATAPI`, `CMD_UFI`, `CMD_RBC`) to use; requests the device fails, and

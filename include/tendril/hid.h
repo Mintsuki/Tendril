@@ -266,6 +266,8 @@ const struct tendril_hid_field *tendril_hid_find(
 #define TENDRIL_HID_QUIRK_VENDOR_BUTTONS ((uint32_t)1 << 2)
 #define TENDRIL_HID_QUIRK_APPLE_SWAP ((uint32_t)1 << 3)
 // END FreeBSD sys/dev/usb/quirk/usb_quirk.h, sys/dev/usb/input/ukbd.c
+// No SET_IDLE, which some devices hang on.
+#define TENDRIL_HID_QUIRK_NO_SET_IDLE ((uint32_t)1 << 4)
 
 struct tendril_hid;
 
