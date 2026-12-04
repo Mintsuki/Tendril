@@ -184,6 +184,9 @@ struct tendril_hid;
 #define TENDRIL_HID_KEYBOARD 0x01
 #define TENDRIL_HID_MOUSE 0x02
 #define TENDRIL_HID_ABSOLUTE 0x04
+// Joysticks, gamepads, multi-axis controllers, and the controllers of the
+// Simulation, VR, Sport, and Game Controls pages, whose controls make no
+// pointer events.
 #define TENDRIL_HID_GAMEPAD 0x08
 #define TENDRIL_HID_CONSUMER 0x10
 

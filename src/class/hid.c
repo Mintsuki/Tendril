@@ -413,6 +413,16 @@ static bool is_null(const struct tendril_hid_field *f, int32_t value) {
         && (value < f->logical_min || value > f->logical_max);
 }
 
+// The applications of game controllers, whose sticks and buttons are no
+// pointer's: Joystick, Gamepad, and Multi-axis Controller, and those of the
+// Simulation, VR, Sport, and Game Controls pages (HID Usage Tables 1.7, 3 and
+// 4.1).
+static bool game_controller(uint32_t application) {
+    uint32_t page = application >> 16;
+    return application == GD_USAGE(0x04) || application == GD_USAGE(0x05)
+        || application == GD_USAGE(0x08) || (page >= 0x02 && page <= 0x05);
+}
+
 // The number, from 1, of the button a usage reports, or 0.
 static size_t button_number(const struct tendril_hid *hid, uint32_t usage) {
     size_t n = usage & 0xffff;
@@ -553,7 +563,7 @@ static void process_pointer(
     for (size_t i = 0; i < rd->num_fields; i++) {
         const struct tendril_hid_field *f = &rd->fields[i];
         if (f->type != TENDRIL_HID_INPUT || f->report_id != id
-         || (f->flags & TENDRIL_HID_CONSTANT) != 0) {
+         || (f->flags & TENDRIL_HID_CONSTANT) != 0 || game_controller(f->application)) {
             continue;
         }
         if ((f->flags & TENDRIL_HID_VARIABLE) == 0) {
@@ -741,6 +751,10 @@ static uint32_t classify(const struct tendril_hid_report_desc *rd) {
         if (f->type != TENDRIL_HID_INPUT) {
             continue;
         }
+        if (game_controller(f->application)) {
+            kinds |= TENDRIL_HID_GAMEPAD;
+            continue;
+        }
         switch (f->application) {
             case GD_USAGE(0x06):
             case GD_USAGE(0x07): {
@@ -756,11 +770,6 @@ static uint32_t classify(const struct tendril_hid_report_desc *rd) {
                                : TENDRIL_HID_ABSOLUTE;
                     }
                 }
-                break;
-            }
-            case GD_USAGE(0x04):
-            case GD_USAGE(0x05): {
-                kinds |= TENDRIL_HID_GAMEPAD;
                 break;
             }
             case TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_CONSUMER, 0x01): {
