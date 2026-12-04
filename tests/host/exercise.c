@@ -218,22 +218,23 @@ size_t exercise_attached(void) {
     return attached;
 }
 
-void exercise_device(struct model_device *model) {
+bool exercise_device(struct model_device *model) {
     struct tendril_hc *hc = fake_hc_add(1);
-    if (hc == NULL) {
-        abort();
+    if (hc != NULL) {
+        fake_hc_plug(hc, 1, model);
+        fake_hc_run(hc, 3000);
+        fake_hc_plug(hc, 1, NULL);
+        fake_hc_run(hc, 500);
+        fake_hc_remove(hc);
     }
-    fake_hc_plug(hc, 1, model);
-    fake_hc_run(hc, 3000);
-    fake_hc_plug(hc, 1, NULL);
-    fake_hc_run(hc, 500);
-    fake_hc_remove(hc);
     if (glue_outstanding() != 0) {
         fprintf(stderr, "exercise: %zu allocations left\n", glue_outstanding());
-        abort();
+        return false;
     }
     if (attached != 0) {
         fprintf(stderr, "exercise: %zu functions never detached\n", attached);
-        abort();
+        attached = 0;
+        return false;
     }
+    return true;
 }

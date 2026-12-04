@@ -29,6 +29,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <host/exercise.h>
 #include <host/glue.h>
 #include <host/model_stream.h>
@@ -40,6 +41,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     glue_reset();
     exercise_register();
     model_stream_init(&stream, data, size);
-    exercise_device(&stream.device);
+    if (!exercise_device(&stream.device)) {
+        abort();
+    }
     return 0;
 }

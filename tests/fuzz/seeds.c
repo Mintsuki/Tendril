@@ -70,8 +70,12 @@ static bool record(const char *dir, const char *name, struct model_device *model
     glue_reset();
     exercise_register();
     model->tape = &tape;
-    exercise_device(model);
+    bool ok = exercise_device(model);
     model->tape = NULL;
+    if (!ok) {
+        fprintf(stderr, "seeds: %s does not run cleanly\n", name);
+        return false;
+    }
     size_t head = model_stream_head(seed, ROOM, model->speed, model->device, model->configs[0]);
     if (tape.full || head == 0 || head + tape.size > ROOM) {
         fprintf(stderr, "seeds: %s does not fit\n", name);
@@ -85,7 +89,10 @@ static bool record(const char *dir, const char *name, struct model_device *model
     glue_reset();
     model_stream_init(&stream, seed, head + tape.size);
     stream.device.tape = &replay;
-    exercise_device(&stream.device);
+    if (!exercise_device(&stream.device)) {
+        fprintf(stderr, "seeds: %s does not replay cleanly\n", name);
+        return false;
+    }
     size_t same = 0;
     while (same < tape.size && same < replay.size && tape.data[same] == replay.data[same]) {
         same++;

@@ -56,7 +56,9 @@ crash in `build/`, as libFuzzer names them; `build/asan-clang/replay/<fuzzer>
   a loopback device for the core's own interface, or the stream that the
   fuzzers fill.
 - Each test case starts from a clean glue and fails where it leaves an
-  allocation behind.
+  allocation behind. `unit/oom.c` runs each model through the story that
+  `fuzz_device` runs (see below) with each of its allocations failing in
+  turn, and `unit/core.c` does the same with a hub and a device behind it.
 
 ## Fuzzing
 

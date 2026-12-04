@@ -30,6 +30,7 @@
 #ifndef HOST__EXERCISE_H
 #define HOST__EXERCISE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 // Registers the four class drivers with these callbacks; again does nothing.
@@ -41,9 +42,10 @@ size_t exercise_attached(void);
 struct model_device;
 
 // Plugs `model` into the only root port of a new controller for 3 seconds,
-// then unplugs it and removes the controller, which must give everything back;
-// aborts otherwise. The same for every model, so that a stream replays a tape
-// recorded from another exactly.
-void exercise_device(struct model_device *model);
+// then unplugs it and removes the controller, which must give everything back,
+// as must the controller's addition where an allocation fails it; false,
+// having said why, where it does not. The same for every model, so that a
+// stream replays a tape recorded from another exactly.
+bool exercise_device(struct model_device *model);
 
 #endif
