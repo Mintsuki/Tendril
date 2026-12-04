@@ -978,6 +978,29 @@ static void clear_halt_fails(void) {
     fake_hc_remove(hc);
 }
 
+// A halt whose clear takes longer than the retries that input is allowed:
+// input waits for it, and goes on after it.
+static void slow_clear(void) {
+    struct model_hid kbd;
+    keyboard_model(&kbd);
+    struct tendril_hc *hc = start(&kbd.device);
+    model_rules_clear();
+    model_rules[0] = (struct model_rule){
+        &kbd.device, 0x02, TENDRIL_REQ_CLEAR_FEATURE, 0, -1, 0, SIZE_MAX, MODEL_PENDING, NULL,
+        0, 0
+    };
+    kbd.device.intercept = model_rules_intercept;
+    fail_input(&kbd, TENDRIL_ERR_STALL, 1, false);
+    fake_hc_run(hc, 2000);
+    CHECK(model_rules[0].seen != 0);
+    model_rules[0].count = 0;
+    CHECK(in_failures == 0 && types(hc, &kbd));
+    CHECK(!glue_logged("input keeps failing"));
+    kbd.device.intercept = NULL;
+    model_rules_clear();
+    fake_hc_remove(hc);
+}
+
 static void refuse_resubmit(struct tendril_hid *hid) {
     (void)hid;
     report_action = NULL;
@@ -1580,6 +1603,7 @@ static const struct check_case cases[] = {
     { "input_errors", input_errors },
     { "input_gives_up", input_gives_up },
     { "clear_halt_fails", clear_halt_fails },
+    { "slow_clear", slow_clear },
     { "submit_fails", submit_fails },
     { "numbered_reports", numbered_reports },
     { "calls", calls },

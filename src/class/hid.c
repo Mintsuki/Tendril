@@ -422,6 +422,7 @@ struct tendril_hid {
     uint8_t *in_buf;
     size_t in_size;
     size_t errors;
+    bool clearing;
     struct tendril_timer retry;
     uint8_t keys[32];
     uint8_t modifiers;
@@ -1420,9 +1421,28 @@ static bool has_input_report(const struct tendril_hid_report_desc *rd, uint8_t i
 static void in_submit(struct tendril_hid *hid);
 static bool call_done(struct tendril_hid *hid);
 
+static void clear_done(void *ctx, int status) {
+    struct tendril_hid *hid = ctx;
+
+    (void)status;
+    hid->clearing = false;
+}
+
+static void clear_halt(struct tendril_hid *hid) {
+    if (hid->clearing) {
+        return;
+    }
+    hid->clearing = true;
+    if (tendril_endpoint_clear_halt(hid->in_ep, clear_done, hid) != TENDRIL_OK) {
+        hid->clearing = false;
+    }
+}
+
 static void in_failed(struct tendril_hid *hid, int status) {
     struct tendril_hc *hc = hid->dev->hc;
-    if (++hid->errors > HID_MAX_ERRORS) {
+    // Refused while the halt is being cleared: tried again after the clear.
+    bool waiting = status == TENDRIL_ERR_HALTED && hid->clearing;
+    if (!waiting && ++hid->errors > HID_MAX_ERRORS) {
         LOG_WARN("HID: input keeps failing (%s), giving up", tendril_status_str(status));
         return;
     }
@@ -1488,7 +1508,7 @@ static void in_done(struct tendril_transfer *xfer) {
         }
         default: {
             if (tendril_endpoint_halts(hid->in_ep, xfer->status)) {
-                tendril_endpoint_clear_halt(hid->in_ep, NULL, NULL);
+                clear_halt(hid);
             }
             in_failed(hid, xfer->status);
             return;
@@ -1518,7 +1538,7 @@ static void in_submit(struct tendril_hid *hid) {
     // may; a device gone or suspended is polled no more. A halt whose clear
     // failed is cleared again.
     if (st == TENDRIL_ERR_HALTED) {
-        (void)tendril_endpoint_clear_halt(hid->in_ep, NULL, NULL);
+        clear_halt(hid);
     }
     if (st != TENDRIL_OK && st != TENDRIL_ERR_NO_DEVICE && st != TENDRIL_ERR_SUSPENDED) {
         in_failed(hid, st);
