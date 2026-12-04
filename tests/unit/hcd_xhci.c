@@ -245,6 +245,21 @@ static void halt_slow(void) {
     done(0);
 }
 
+// Register windows too small for the registers that the capability registers
+// place: the ports', the runtime registers, and the doorbells. The controller
+// is not taken on.
+static void small_windows(void) {
+    static const size_t sizes[] = {
+        EMU_XHCI_OP + 0x400 + 0x10 * 3, EMU_XHCI_RT + 0x20, EMU_XHCI_DB + 4 * 16
+    };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(size_t); i++) {
+        emu_xhci_init(&emu, 2, 2);
+        emu.regs_size = sizes[i];
+        CHECK(emu_xhci_add(&emu, &hc) == TENDRIL_ERR_UNSUPPORTED && hc == NULL);
+        done(0);
+    }
+}
+
 // The USB Legacy Support capability.
 static void handoff(void) {
     emu_xhci_init(&emu, 2, 2);
@@ -929,6 +944,7 @@ static const struct check_case cases[] = {
     { "no_page_size", no_page_size },
     { "reset_hangs", reset_hangs },
     { "halt_slow", halt_slow },
+    { "small_windows", small_windows },
     { "handoff", handoff },
     { "psi_speeds", psi_speeds },
     { "odd_caps", odd_caps },

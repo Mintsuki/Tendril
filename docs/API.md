@@ -457,8 +457,10 @@ Takes a controller over from firmware, resets it, and starts it.
   tables.
 - `config->regs_size`: the size in bytes of the register window, or 0 if
   unknown. Where it is known, the registers that the controller's registers
-  point at, an xHCI controller's extended capabilities, are read only within
-  it, as a broken controller may point past it.
+  point at, an xHCI controller's operational, runtime, and doorbell registers
+  and its extended capabilities, are read only within it, as a broken
+  controller may point past it: an xHCI controller whose registers but for the
+  extended capabilities lie past it is one the library cannot drive.
 - `out`: receives the controller, only on success.
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_UNSUPPORTED` for an unknown type, one
   compiled out with `TENDRIL_NO_UHCI`, `TENDRIL_NO_OHCI`, `TENDRIL_NO_EHCI`, or

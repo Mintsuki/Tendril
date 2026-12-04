@@ -2117,6 +2117,17 @@ static int xhci_start(struct tendril_hc *hc) {
         x->ac64 ? ", 64-bit" : ""
     );
 
+    // The registers that the capability registers place, but for the extended
+    // capabilities, whose walk keeps to the window itself: the operational
+    // registers with the ports', the runtime registers up to interrupter 0's,
+    // and the doorbells.
+    if (!in_window(hc, x->op, OP_PORTSC(x->max_ports + 1)) || !in_window(hc, x->rt, RT_IR0 + 0x20)
+     || !in_window(hc, x->db, 4 * (x->max_slots + 1))) {
+        LOG_ERROR("xHCI: registers past the register window");
+        free_all(hc);
+        return TENDRIL_ERR_UNSUPPORTED;
+    }
+
     x->devs = tendril_zalloc((x->max_slots + 1) * sizeof(struct xhci_dev *));
     x->ports = tendril_zalloc(x->max_ports * sizeof(struct xhci_port_proto));
     if (x->devs == NULL || x->ports == NULL) {
