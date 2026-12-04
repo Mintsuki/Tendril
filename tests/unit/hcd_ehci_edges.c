@@ -267,13 +267,22 @@ static void endpoints_past_32(void) {
     }
 }
 
+// The controller removed once gone: its transfers, cancelled, end at once.
+static void cancel_on_dead(void) {
+    struct tendril_hc *hc = die_with_endpoints();
+    if (hc != NULL) {
+        tendril_hc_remove(hc);
+    }
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
     { "device_free_no_memory", device_free_no_memory },
     { "control_after_stall", control_after_stall },
     { "iso_descs_no_memory", iso_descs_no_memory },
-    { "endpoints_past_32", endpoints_past_32 }
+    { "endpoints_past_32", endpoints_past_32 },
+    { "cancel_on_dead", cancel_on_dead }
 };
 
 int main(int argc, char **argv) {

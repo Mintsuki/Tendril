@@ -572,6 +572,10 @@ void tendril_transfer_cancel_locked(
     hc->ops->cancel(hc, xfer);
 }
 
+bool tendril_transfer_pending(const struct tendril_transfer *xfer) {
+    return xfer->internal.state == XFER_PENDING;
+}
+
 void tendril_transfer_cancel(struct tendril_transfer *xfer) {
     struct tendril_hc *hc = xfer->internal.hc;
     if (hc == NULL) {

@@ -1936,11 +1936,18 @@ static void dev_timer_work(struct tendril_work *work) {
 
 // Teardown
 
+// Cancelling a transfer may complete it, and others, at once, as on a dead
+// controller, so the walk starts again after each.
 static void cancel_endpoint(struct tendril_hc *hc, struct tendril_endpoint *ep, int status) {
-    struct tendril_list *it;
-    LIST_FOR_EACH(it, &ep->transfers) {
+    struct tendril_list *it = ep->transfers.next;
+    while (it != &ep->transfers) {
         struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
+        if (!tendril_transfer_pending(xfer)) {
+            it = it->next;
+            continue;
+        }
         tendril_transfer_cancel_locked(hc, xfer, status);
+        it = ep->transfers.next;
     }
 }
 

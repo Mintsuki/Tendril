@@ -736,6 +736,8 @@ void tendril_transfer_cancel_locked(
     struct tendril_transfer *xfer,
     int status
 );
+// Whether the transfer is under way and not being cancelled.
+bool tendril_transfer_pending(const struct tendril_transfer *xfer);
 // Hands the device's parked transfers to the controller, or fails those it
 // cannot take now; lock held.
 void tendril_transfers_unpark(struct tendril_device *dev);
