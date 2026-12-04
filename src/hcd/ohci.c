@@ -794,6 +794,21 @@ static void ed_restart(
     list_filled(hc, ed);
 }
 
+// The pipe halted (USB 2.0 5.3.2): the transfers queued behind the one that
+// failed are retired without having run, with the descriptor halted.
+static void retire_queued(struct tendril_hc *hc, struct tendril_endpoint *ep) {
+    while (!list_empty(&ep->transfers)) {
+        struct tendril_transfer *xfer = CONTAINER_OF(
+            ep->transfers.next, struct tendril_transfer, internal.node
+        );
+        int st = (xfer->internal.hcd_data[XD_FLAGS] & XF_CANCEL) != 0
+               ? xfer->internal.cancel_status
+               : TENDRIL_ERR_HALTED;
+        free_xfer_tds(hc, xfer);
+        tendril_transfer_complete(hc, xfer, st, 0);
+    }
+}
+
 // Checks the oldest transfer of a descriptor. TDs retire in order, so those
 // ahead of HeadP are done. Returns true if the transfer completed.
 static bool scan_general(
@@ -842,12 +857,19 @@ static bool scan_general(
                 }
             } else if (cc != CC_NOERROR) {
                 // The descriptor halted: drop the rest of the transfer and go
-                // on with the next.
-                struct ohci_td *resume = last->sw_next;
+                // on with the next, or, where the pipe halted, with nothing
+                // once what was queued is retired.
+                struct tendril_endpoint *ep = xfer->endpoint;
+                int st = cc_status(cc);
+                uint64_t resume = last->sw_next->dma;
                 uint32_t carry = le(ed->head) & ED_CARRY;
                 free_xfer_tds(hc, xfer);
-                ed_restart(hc, ed, resume->dma, carry);
-                tendril_transfer_complete(hc, xfer, cc_status(cc), actual);
+                tendril_transfer_complete(hc, xfer, st, actual);
+                if (tendril_endpoint_halts(ep, st)) {
+                    retire_queued(hc, ep);
+                    resume = ed->dummy_dma;
+                }
+                ed_restart(hc, ed, resume, carry);
                 return true;
             }
         }

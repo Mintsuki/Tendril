@@ -634,6 +634,21 @@ static void queue_restart(struct uhci_qh *qh, struct uhci_td *td) {
     dma_barrier();
 }
 
+// The pipe halted (USB 2.0 5.3.2): the transfers queued behind the one that
+// failed are retired without having run, with the queue stopped.
+static void retire_queued(struct tendril_hc *hc, struct tendril_endpoint *ep) {
+    while (!list_empty(&ep->transfers)) {
+        struct tendril_transfer *xfer = CONTAINER_OF(
+            ep->transfers.next, struct tendril_transfer, internal.node
+        );
+        int st = (xfer->internal.hcd_data[XD_FLAGS] & XF_CANCEL) != 0
+               ? xfer->internal.cancel_status
+               : TENDRIL_ERR_HALTED;
+        free_xfer_tds(hc, xfer);
+        tendril_transfer_complete(hc, xfer, st, 0);
+    }
+}
+
 // Checks the oldest transfer of a queue. A short IN packet or an error leaves
 // the queue stopped on that TD, which is restarted past the transfer here.
 static bool scan_queue_xfer(
@@ -660,16 +675,21 @@ static bool scan_queue_xfer(
                 actual += moved;
             }
             if ((s & TD_ERRORS) != 0) {
-                struct uhci_td *next = last->sw_next;
+                int st = td_status(s);
+                bool halt = tendril_endpoint_halts(xfer->endpoint, st);
+                struct uhci_td *next = halt ? qh->dummy : last->sw_next;
                 if (!control) {
                     // The failed packet did not toggle.
                     retoggle(qh, next, (token & TOKEN_D) != 0);
                 }
-                // The element pointer leaves the failed TDs before they are
-                // freed.
+                // The element pointer leaves the failed TDs, and those of the
+                // transfers a halt retires, before they are freed.
                 queue_restart(qh, next);
                 free_xfer_tds(hc, xfer);
-                tendril_transfer_complete(hc, xfer, td_status(s), actual);
+                tendril_transfer_complete(hc, xfer, st, actual);
+                if (halt) {
+                    retire_queued(hc, xfer->endpoint);
+                }
                 return true;
             }
             if (data && (token & 0xff) == PID_IN

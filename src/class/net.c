@@ -1440,7 +1440,7 @@ static bool in_failed(
         LOG_WARN("net: receiving keeps failing (%s), giving up", tendril_status_str(status));
         return false;
     }
-    if (status == TENDRIL_ERR_STALL) {
+    if (tendril_endpoint_halts(ep, status)) {
         clear_halt(ep, clearing);
     }
     return true;
@@ -1803,6 +1803,13 @@ static void rx_done(struct tendril_transfer *xfer) {
     struct tendril_net *net = rx->net;
 
     rx->busy = false;
+    if (xfer->status == TENDRIL_ERR_HALTED && !net->stopped) {
+        // Retired behind the transfer that halted the pipe, it goes again once
+        // the halt is cleared.
+        rx->waiting = true;
+        retry_later(net);
+        return;
+    }
     if (xfer->status != TENDRIL_OK) {
         rx_error(net, rx, xfer->status);
         return;
@@ -2180,7 +2187,7 @@ static void tx_done(struct tendril_transfer *xfer) {
     }
     if (status == TENDRIL_ERR_NO_DEVICE) {
         net->stopped = true;
-    } else if (status == TENDRIL_ERR_STALL && !net->stopped
+    } else if (tendril_endpoint_halts(net->out_ep, status) && !net->stopped
             && !net->tx_clearing) {
         net->tx_clearing = true;
         if (tendril_endpoint_clear_halt(net->out_ep, tx_clear_done, net)

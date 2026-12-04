@@ -341,6 +341,10 @@ int tendril_transfer_submit(struct tendril_transfer *xfer) {
         hc_unlock(hc);
         return TENDRIL_ERR_SUSPENDED;
     }
+    if (xfer->endpoint->halted) {
+        hc_unlock(hc);
+        return TENDRIL_ERR_HALTED;
+    }
     if (dev->config_busy && xfer != dev->config_xfer) {
         hc_unlock(hc);
         return TENDRIL_ERR_BUSY;
@@ -405,6 +409,9 @@ void tendril_transfer_complete(
     }
     tendril_timer_cancel(hc, &in->timeout);
     list_del(&in->node);
+    if (tendril_endpoint_halts(xfer->endpoint, status)) {
+        xfer->endpoint->halted = true;
+    }
     xfer->status = status;
     xfer->actual = actual;
     in->state = XFER_COMPLETING;

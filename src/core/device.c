@@ -2320,6 +2320,7 @@ static int alt_restore(struct dev_op *op) {
     for (size_t e = 0; e < op->num_old_eps; e++) {
         struct tendril_endpoint *ep = &op->old_eps[e];
         ep->streams = 0;
+        ep->halted = false;
         if (endpoint_addable(dev, op->intf, ep, add, num_add)) {
             add[num_add++] = ep;
         }
@@ -2530,6 +2531,11 @@ static void halt_work(struct tendril_work *work) {
         }
         return;
     }
+    if (st == TENDRIL_OK) {
+        hc_lock(hc);
+        op->ep->halted = false;
+        hc_unlock(hc);
+    }
     op_finish(op, st);
 }
 
@@ -2542,6 +2548,14 @@ int tendril_endpoint_clear_halt(
 
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
+    }
+    // The data toggle cannot go back to DATA0 under queued transfers, but for
+    // those of other streams.
+    hc_lock(dev->hc);
+    bool queued = ep->streams == 0 && !list_empty(&ep->transfers);
+    hc_unlock(dev->hc);
+    if (queued) {
+        return TENDRIL_ERR_BUSY;
     }
     struct dev_op *op = op_alloc(dev, halt_work, done, ctx);
     if (op == NULL) {

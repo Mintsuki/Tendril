@@ -22,6 +22,7 @@ implementing the glue includes it.
 - [Interfaces](#interfaces)
 - [Endpoints](#endpoints)
 - [Transfers](#transfers)
+- [Halts](#halts)
 - [Isochronous scheduling and frame
   numbers](#isochronous-scheduling-and-frame-numbers)
 - [Drivers](#drivers)
@@ -401,6 +402,7 @@ are macros used with `int` too.
 | `TENDRIL_ERR_WRITE_PROTECTED` | Mass storage: the medium is write-protected |
 | `TENDRIL_ERR_SUSPENDED` | The device is suspended |
 | `TENDRIL_ERR_NO_POWER` | The port cannot supply the current the configuration draws |
+| `TENDRIL_ERR_HALTED` | The endpoint halted: the transfer was queued behind one that halted it, or submitted before the halt was cleared (see [halts](#halts)) |
 
 ## Controllers
 
@@ -745,10 +747,13 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
 #### `int tendril_endpoint_clear_halt(struct tendril_endpoint *ep, done, ctx)`
 
 Sends CLEAR_FEATURE(ENDPOINT_HALT), then resets the controller's data toggle or
-sequence number for the endpoint.
+sequence number for the endpoint, which then takes transfers again (see
+[halts](#halts)).
 
 - **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_NO_MEMORY`,
-  or an error from submitting the request. `done` receives the outcome.
+  `TENDRIL_ERR_BUSY` if transfers are queued on the endpoint, outside a stream,
+  as its data toggle could not be reset under them, or an error from
+  submitting the request. `done` receives the outcome.
 
 #### `int tendril_endpoint_alloc_streams(struct tendril_endpoint **eps, size_t count, size_t *streams, done, ctx)`
 
@@ -824,6 +829,19 @@ A synchronous control request on ep0, with `value` and `index` in CPU byte
 order. `actual`, if not NULL, receives the bytes transferred. **Returns** as
 `tendril_transfer_run()` does, or `TENDRIL_ERR_INVALID` if `length` is over
 65535.
+
+## Halts
+
+A transfer on a bulk or interrupt endpoint that fails with
+`TENDRIL_ERR_STALL`, `TENDRIL_ERR_IO`, or `TENDRIL_ERR_BABBLE` halts the pipe,
+as USB 2.0 section 5.3.2 has it: the transfers queued behind it complete with
+`TENDRIL_ERR_HALTED`, without having run, and the endpoint takes no transfer
+(`tendril_transfer_submit()` returns `TENDRIL_ERR_HALTED`) until
+`tendril_endpoint_clear_halt()` succeeds, which brings the data toggle back to
+DATA0 on both sides (USB 2.0 section 9.4.5). Isochronous endpoints never halt,
+control endpoints take the next request after a stall, and a stream endpoint's
+transfers go on, each on its stream, as UAS has the device stall one command's
+data alone.
 
 ## Isochronous scheduling and frame numbers
 

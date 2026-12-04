@@ -150,6 +150,8 @@ struct tendril_serial {
     struct tendril_list writes;
     struct serial_write *writing;
     struct tendril_transfer tx;
+    // A write halted the pipe, whose halt is being cleared before the next.
+    bool tx_clearing;
     // Operations and writes that finished during a call from the embedder,
     // whose `done` waits for tendril_hc_poll() to run done_work, and how many
     // such calls are under way.

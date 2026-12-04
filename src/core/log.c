@@ -465,6 +465,9 @@ const char *tendril_status_str(int status) {
         case TENDRIL_ERR_NO_POWER: {
             return "not enough bus power";
         }
+        case TENDRIL_ERR_HALTED: {
+            return "endpoint halted";
+        }
     }
     return "unknown error";
 }

@@ -659,7 +659,7 @@ static void in_done(struct tendril_transfer *xfer) {
                 );
                 return;
             }
-            if (xfer->status == TENDRIL_ERR_STALL) {
+            if (tendril_endpoint_halts(hid->in_ep, xfer->status)) {
                 tendril_endpoint_clear_halt(hid->in_ep, NULL, NULL);
             }
             hc_lock(hc);

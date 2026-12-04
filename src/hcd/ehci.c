@@ -1080,6 +1080,21 @@ static void free_xfer_qtds(struct tendril_hc *hc, struct tendril_transfer *xfer)
     }
 }
 
+// The pipe halted (USB 2.0 5.3.2): the transfers queued behind the one that
+// failed are retired without having run, with the queue halted.
+static void retire_queued(struct tendril_hc *hc, struct tendril_endpoint *ep) {
+    while (!list_empty(&ep->transfers)) {
+        struct tendril_transfer *xfer = CONTAINER_OF(
+            ep->transfers.next, struct tendril_transfer, internal.node
+        );
+        int st = (xfer->internal.hcd_data[ED_FLAGS] & EF_CANCEL) != 0
+               ? xfer->internal.cancel_status
+               : TENDRIL_ERR_HALTED;
+        free_xfer_qtds(hc, xfer);
+        tendril_transfer_complete(hc, xfer, st, 0);
+    }
+}
+
 // Checks the oldest transfer of a queue head. Returns true if it completed, so
 // the caller can look at the next one.
 static bool scan_xfer(struct tendril_hc *hc, struct ehci_qh *qh, struct tendril_transfer *xfer) {
@@ -1106,10 +1121,16 @@ static bool scan_xfer(struct tendril_hc *hc, struct ehci_qh *qh, struct tendril_
         }
         if ((token & TOK_HALTED) != 0) {
             int st = token_status(token);
+            struct tendril_endpoint *ep = xfer->endpoint;
             free_xfer_qtds(hc, xfer);
             tendril_transfer_complete(hc, xfer, st, actual);
-            // Restart the halted queue at the next transfer or the dummy.
+            // Restart the halted queue at the next transfer or the dummy, the
+            // dummy once a halt retired what was queued.
             struct ehci_qtd *next = last->sw_next;
+            if (tendril_endpoint_halts(ep, st)) {
+                retire_queued(hc, ep);
+                next = NULL;
+            }
             qh->next = le(lo32((next != NULL ? next : qh->dummy)->dma));
             qh->alt_next = le(LINK_T);
             dma_barrier();

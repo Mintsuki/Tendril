@@ -361,7 +361,20 @@ struct tendril_endpoint {
     struct tendril_list transfers;
     void *hcd;
     bool open;
+    // A transfer halted the pipe: it takes none until the halt is cleared.
+    bool halted;
 };
+
+// Whether a transfer failing with `status` halts its pipe (USB 2.0 5.3.2): a
+// STALL, or bus errors, on a bulk or interrupt endpoint. A stream endpoint's
+// transfers, each its stream's, go on, as UAS has the device stall one
+// command's data alone.
+static inline bool tendril_endpoint_halts(const struct tendril_endpoint *ep, int status) {
+    return (ep->type == TENDRIL_ENDPOINT_XFER_BULK || ep->type == TENDRIL_ENDPOINT_XFER_INT)
+        && ep->streams == 0
+        && (status == TENDRIL_ERR_STALL || status == TENDRIL_ERR_IO
+         || status == TENDRIL_ERR_BABBLE);
+}
 
 struct tendril_interface {
     struct tendril_device *dev;

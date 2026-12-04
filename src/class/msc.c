@@ -1411,6 +1411,7 @@ struct tendril_msc_lun {
 #define T_RESET 10
 #define T_RESET_CLEAR_IN 11
 #define T_RESET_CLEAR_OUT 12
+#define T_RESET_CLEAR_INTR 13
 
 struct tendril_msc {
     struct tendril_interface *intf;
@@ -1987,6 +1988,16 @@ static void transport_step(struct tendril_msc *msc, int st) {
             break;
         }
         case T_RESET_CLEAR_OUT: {
+            // A bus error halted CBI's interrupt pipe too, which takes nothing
+            // more until cleared.
+            if (msc->intr_in != NULL && msc->intr_in->halted) {
+                clear_halt(msc, T_RESET_CLEAR_INTR, msc->intr_in);
+            } else {
+                transport_finish(msc, msc->recover_status);
+            }
+            break;
+        }
+        case T_RESET_CLEAR_INTR: {
             transport_finish(msc, msc->recover_status);
             break;
         }
@@ -2130,6 +2141,14 @@ static void uas_status_iu(struct tendril_msc *msc, struct msc_cmd *cmd) {
 }
 // END SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
 
+// A transfer that halted a pipe without streams leaves it taking nothing until
+// the halt is cleared.
+static void uas_unhalt(struct tendril_transfer *xfer) {
+    if (tendril_endpoint_halts(xfer->endpoint, xfer->status)) {
+        (void)tendril_endpoint_clear_halt(xfer->endpoint, NULL, NULL);
+    }
+}
+
 static void uas_halt_done(void *ctx, int st) {
     struct msc_cmd *cmd = ctx;
     (void)st;
@@ -2153,6 +2172,7 @@ static void uas_xfer_done(struct tendril_transfer *xfer) {
         if (st == TENDRIL_OK) {
             uas_status_iu(msc, cmd);
         } else {
+            uas_unhalt(xfer);
             uas_fail(cmd, st);
         }
     } else if (xfer == &cmd->data_xfer) {
@@ -2166,9 +2186,11 @@ static void uas_xfer_done(struct tendril_transfer *xfer) {
                 uas_fail(cmd, st);
             }
         } else if (st != TENDRIL_OK) {
+            uas_unhalt(xfer);
             uas_fail(cmd, st);
         }
     } else if (st != TENDRIL_OK) {
+        uas_unhalt(xfer);
         uas_fail(cmd, st);
     }
     if (cmd->pending == 0) {

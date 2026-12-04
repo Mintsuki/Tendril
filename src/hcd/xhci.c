@@ -1185,6 +1185,24 @@ static void start_recovery(struct tendril_hc *hc, struct xhci_ep *xep) {
 
 // Transfer events
 
+// The pipe halted (USB 2.0 5.3.2): the transfers queued behind the one that
+// failed are retired without having run, which the recovery's sweep moves the
+// dequeue pointer past.
+static void retire_queued(struct xhci_ep *xep) {
+    struct tendril_list *it;
+    // Nothing more is taken meanwhile, as the transfers complete only once the
+    // endpoint is reset.
+    xep->ep->halted = true;
+    LIST_FOR_EACH(it, &xep->ep->transfers) {
+        struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
+        if ((xfer->internal.hcd_data[XD_FLAGS] & XF_CANCEL) == 0) {
+            xfer->internal.hcd_data[XD_FLAGS] |= XF_CANCEL;
+            xfer->internal.hcd_data[XD_ACTUAL] = 0;
+            xfer->internal.cancel_status = TENDRIL_ERR_HALTED;
+        }
+    }
+}
+
 static bool halting_code(int code) {
     return code == CC_STALL || code == CC_BABBLE || code == CC_USB_TRANSACTION
         || code == CC_SPLIT_TRANSACTION;
@@ -1337,6 +1355,9 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
             hd[XD_FLAGS] |= XF_CANCEL;
             hd[XD_ACTUAL] = actual;
             xfer->internal.cancel_status = cc_status(code);
+            if (tendril_endpoint_halts(xep->ep, cc_status(code))) {
+                retire_queued(xep);
+            }
             break;
         }
     }

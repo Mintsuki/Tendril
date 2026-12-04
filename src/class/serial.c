@@ -2197,6 +2197,13 @@ static void rx_done(struct tendril_transfer *xfer) {
      || st == TENDRIL_ERR_CANCELLED) {
         return;
     }
+    if (st == TENDRIL_ERR_HALTED) {
+        // Retired behind the transfer that halted the pipe, it goes again once
+        // the halt is cleared.
+        port->rx_idle |= (uint32_t)1 << i;
+        schedule_retry(port);
+        return;
+    }
     if (st == TENDRIL_OK || st == TENDRIL_ERR_SHORT) {
         port->rx_errors = 0;
         if (xfer->actual != 0) {
@@ -2215,7 +2222,7 @@ static void rx_done(struct tendril_transfer *xfer) {
         LOG_WARN("serial: receiving keeps failing (%s), giving up", tendril_status_str(st));
         return;
     }
-    if (st == TENDRIL_ERR_STALL) {
+    if (tendril_endpoint_halts(port->in_ep, st)) {
         tendril_endpoint_clear_halt(port->in_ep, NULL, NULL);
     }
     port->rx_idle |= (uint32_t)1 << i;
@@ -2306,7 +2313,7 @@ static void intr_done(struct tendril_transfer *xfer) {
     }
     if (st != TENDRIL_OK && st != TENDRIL_ERR_SHORT) {
         if (++port->intr_errors <= MAX_ERRORS) {
-            if (st == TENDRIL_ERR_STALL) {
+            if (tendril_endpoint_halts(port->intr_ep, st)) {
                 tendril_endpoint_clear_halt(port->intr_ep, NULL, NULL);
             }
             port->intr_idle = true;
@@ -2408,21 +2415,33 @@ static void timer_work(struct tendril_work *work) {
 
 static void tx_kick(struct tendril_serial *port);
 
+static void tx_clear_done(void *ctx, int status) {
+    struct tendril_serial *port = ctx;
+
+    (void)status;
+    port->tx_clearing = false;
+    tx_kick(port);
+}
+
 static void tx_done(struct tendril_transfer *xfer) {
     struct tendril_serial *port = xfer->context;
     struct serial_write *w = port->writing;
     int st = xfer->status;
 
     port->writing = NULL;
-    if (st == TENDRIL_ERR_STALL) {
-        tendril_endpoint_clear_halt(port->out_ep, NULL, NULL);
+    // The next write waits for the halt to be cleared.
+    if (tendril_endpoint_halts(port->out_ep, st)) {
+        port->tx_clearing = true;
+        if (tendril_endpoint_clear_halt(port->out_ep, tx_clear_done, port) != TENDRIL_OK) {
+            port->tx_clearing = false;
+        }
     }
     write_finish(port, w, st);
     tx_kick(port);
 }
 
 static void tx_kick(struct tendril_serial *port) {
-    while (port->writing == NULL && !list_empty(&port->writes)
+    while (port->writing == NULL && !port->tx_clearing && !list_empty(&port->writes)
         && (!port->suspended || port->stopped)) {
         struct serial_write *w = CONTAINER_OF(port->writes.next, struct serial_write, node);
         list_del(&w->node);

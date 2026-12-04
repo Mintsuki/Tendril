@@ -175,6 +175,7 @@ extern "C" {
 #define TENDRIL_ERR_WRITE_PROTECTED 19
 #define TENDRIL_ERR_SUSPENDED 20
 #define TENDRIL_ERR_NO_POWER 21
+#define TENDRIL_ERR_HALTED 22
 
 #define TENDRIL_SPEED_LOW 0
 #define TENDRIL_SPEED_FULL 1
@@ -485,7 +486,13 @@ size_t tendril_endpoint_max_packet(struct tendril_endpoint *ep);
 // Streams the endpoint supports, 0 if none.
 size_t tendril_endpoint_max_streams(struct tendril_endpoint *ep);
 
-// Clears a halt on the device and resets the endpoint's data toggle.
+// Clears a halt on the device and resets the endpoint's data toggle, after
+// which the endpoint takes transfers again. A transfer failing with
+// TENDRIL_ERR_STALL, TENDRIL_ERR_IO, or TENDRIL_ERR_BABBLE on a bulk or
+// interrupt endpoint without streams halts it: those queued behind it, and
+// those submitted before the halt is cleared, fail with TENDRIL_ERR_HALTED.
+// TENDRIL_ERR_BUSY while transfers are queued on it, but for those of other
+// streams.
 int tendril_endpoint_clear_halt(
     struct tendril_endpoint *ep,
     void (*done)(void *ctx, int status),
