@@ -421,12 +421,14 @@
 #define CH_LCR1_PARSPACE 0x30
 #define CH_REG_LCR2 0x25
 #define CH_BPS_PRE_IMM 0x80
-#define CH_REV_CH340 0x0250
 // END OpenBSD sys/dev/usb/uchcom.c
+// From version 28h on, the prescaler takes CH_BPS_PRE_IMM, and from 30h on,
+// the line control goes through CH_REG_LCR1 (clean-room specification).
+#define CH_VERSION_28 0x28
+#define CH_VERSION_30 0x30
 
 #define CH_341 0
 #define CH_343 1
-#define CH_340_EARLY 2
 
 // CP210x
 #define CP_IFC_ENABLE 0x00
@@ -1962,17 +1964,14 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
         op->status = TENDRIL_ERR_UNSUPPORTED;
         return;
     }
-    // BEGIN OpenBSD sys/dev/usb/uchcom.c
-    // OpenBSD's uchcom.c (BSD-2-Clause, uchcom_set_line_control) leaves the
-    // early CH340's line control as the chip starts, 8 data bits without
-    // parity and with one stop bit, which it cannot be relied on to change.
-    if (port->chip == CH_340_EARLY
+    // An older chip keeps the line control it starts with.
+    bool lcr_set = port->chip == CH_343 || port->ch_version >= CH_VERSION_30;
+    if (!lcr_set
      && (c->data_bits != 8 || c->parity != TENDRIL_SERIAL_PARITY_NONE
       || c->stop_bits != TENDRIL_SERIAL_STOP_1)) {
         op->status = TENDRIL_ERR_UNSUPPORTED;
         return;
     }
-    // END OpenBSD sys/dev/usb/uchcom.c
     // The prescaler choice of FreeBSD's uchcom.c; the factor counts up to 256
     // at the scaled clock.
     if (c->baud >= 256000 && port->chip == CH_343) {
@@ -2024,14 +2023,14 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
     // The CH340 and CH341 take the rate and the line control through their
     // registers, as OpenBSD's uchcom.c (BSD-2-Clause, uchcom_set_dte_rate)
     // sets them, as some CH341s do not work set through the request the CH343
-    // takes. The early CH340's line control stays as it is, and its prescaler
-    // goes without the bit that forwards what is received at once.
-    if (port->chip == CH_340_EARLY) {
-        ch_write_reg(port, op, CH_REG_BPS_PRE, divisor, CH_REG_BPS_DIV, factor);
-        return;
+    // takes.
+    if (port->ch_version >= CH_VERSION_28) {
+        divisor |= CH_BPS_PRE_IMM;
     }
-    ch_write_reg(port, op, CH_REG_BPS_PRE, divisor | CH_BPS_PRE_IMM, CH_REG_BPS_DIV, factor);
-    ch_write_reg(port, op, CH_REG_LCR1, lcr, CH_REG_LCR2, 0);
+    ch_write_reg(port, op, CH_REG_BPS_PRE, divisor, CH_REG_BPS_DIV, factor);
+    if (lcr_set) {
+        ch_write_reg(port, op, CH_REG_LCR1, lcr, CH_REG_LCR2, 0);
+    }
     // END OpenBSD sys/dev/usb/uchcom.c
 }
 
@@ -2891,13 +2890,6 @@ static bool serial_probe(struct tendril_interface *intf) {
                 }
             }
             // END FreeBSD sys/dev/usb/serial/uchcom.c
-            // BEGIN OpenBSD sys/dev/usb/uchcom.c
-            // OpenBSD's uchcom.c (BSD-2-Clause) tells the early CH340 by its
-            // release.
-            if (port->chip == CH_341 && tendril_le16(dev->desc.bcd_device) == CH_REV_CH340) {
-                port->chip = CH_340_EARLY;
-            }
-            // END OpenBSD sys/dev/usb/uchcom.c
             break;
         }
         case TENDRIL_SERIAL_ACM: {

@@ -15,7 +15,7 @@ Tendril file names the licenses of the parts it draws on beside BSD-2-Clause
 
 Some facts Tendril needs about devices are documented only by sources whose
 code it may not use. The files relying on them, `src/class/net.c`,
-`src/class/serial_ftdi.c`, `src/class/serial_pl2303.c`,
+`src/class/serial.c`, `src/class/serial_ftdi.c`, `src/class/serial_pl2303.c`,
 `src/class/msc_shuttle.c`, `src/class/hid.c`, and `src/hcd/ehci_chipset.c`,
 were written clean-room, in whole or in part: from a specification stating the
 facts, by an implementer that had no access to those sources. Their comments
@@ -1107,8 +1107,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ## OpenBSD: `sys/dev/usb/uchcom.c`
 
 Commit `5b720493f16d755c8d1c195241eb5dfe6899c844`. CH34x mark and space parity
-values, the registers that set the rate and the line control, and the early
-CH340 (`src/class/serial.c`).
+values, and the registers that set the rate and the line control
+(`src/class/serial.c`).
 
 ```text
 Copyright (c) 2007 The NetBSD Foundation, Inc.

@@ -1281,9 +1281,9 @@ interface, and call management over it, are found the way it finds them.
   `TENDRIL_ERR_UNSUPPORTED` (a setting the adapter cannot make: RTS/CTS flow
   control on a CDC ACM or CH34x adapter, 1.5 stop bits on a CH34x or FTDI one,
   fewer than 7 data bits on an FTDI one, anything but 8 data bits, no parity,
-  and 1 stop bit on an early CH340 (bcdDevice 0250h), whose line control
-  OpenBSD's `sys/dev/usb/uchcom.c` (BSD-2-Clause) leaves alone too, or a break
-  on a CDC ACM device that does not support SendBreak), or
+  and 1 stop bit on a CH340 or CH341 older than version 30h, which keeps the
+  line control it starts with, or a break on a CDC ACM device that does not
+  support SendBreak), or
   `TENDRIL_ERR_NO_MEMORY`. A configuration is refused before anything is sent,
   leaving the line as it was; one whose requests fail once sent leaves the
   line the driver goes on from as it was, though the adapter may have taken
