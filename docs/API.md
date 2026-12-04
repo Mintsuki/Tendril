@@ -1135,11 +1135,12 @@ link where it calls the class driver.
   64h are swapped back.
 - `int tendril_hid_set_leds(hid, uint8_t leds)` sets keyboard LEDs
   (`TENDRIL_HID_LED_*`) without a completion function, sending each output
-  report that has some of them in turn. **Returns** `TENDRIL_OK` (sent, or kept
-  for when the previous update is done or the device resumes);
-  `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_UNSUPPORTED` if no output report of the
-  device has them; `TENDRIL_ERR_NO_MEMORY`; or an error from sending the first,
-  as `tendril_hid_set_report()` returns them.
+  report that has some of them in turn, past those that fail. **Returns**
+  `TENDRIL_OK` (sent, or kept for when the previous update is done or the
+  device resumes); `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_UNSUPPORTED` if no
+  output report of the device has them; or, where none could be sent,
+  `TENDRIL_ERR_NO_MEMORY` or the error from sending the last, as
+  `tendril_hid_set_report()` returns them.
 - `tendril_hid_get_report(hid, type, id, buf, size, done, ctx)` and
   `tendril_hid_set_report(hid, type, id, buf, size, done, ctx)`: GET_REPORT,
   and SET_REPORT, or the interrupt OUT endpoint for output reports if the

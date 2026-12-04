@@ -2276,10 +2276,13 @@ static bool has_leds(const struct tendril_hid_report_desc *rd, uint8_t id) {
 
 static void led_done(void *ctx, int status);
 
-// Sends the first output report with keyboard LEDs from rd->reports[from] on,
-// set to hid->leds; TENDRIL_ERR_UNSUPPORTED once there is none.
+// Sends the next output report with keyboard LEDs from rd->reports[from] on,
+// set to hid->leds, the rest following from led_done(), past those that cannot
+// be sent: TENDRIL_OK once one is under way, TENDRIL_ERR_UNSUPPORTED where
+// there is none, or else the last one's error.
 static int led_send(struct tendril_hid *hid, size_t from) {
     const struct tendril_hid_report_desc *rd = hid->rd;
+    int result = TENDRIL_ERR_UNSUPPORTED;
     for (size_t r = from; r < rd->num_reports; r++) {
         uint8_t id = rd->reports[r].id;
         if (rd->reports[r].type != TENDRIL_HID_OUTPUT || !has_leds(rd, id)) {
@@ -2288,7 +2291,8 @@ static int led_send(struct tendril_hid *hid, size_t from) {
         size_t size = (rd->reports[r].bits + 7) / 8;
         uint8_t *buf = tendril_zalloc(size);
         if (buf == NULL) {
-            return TENDRIL_ERR_NO_MEMORY;
+            result = TENDRIL_ERR_NO_MEMORY;
+            continue;
         }
         for (size_t i = 0; i < rd->num_fields; i++) {
             const struct tendril_hid_field *f = &rd->fields[i];
@@ -2303,12 +2307,13 @@ static int led_send(struct tendril_hid *hid, size_t from) {
         hid->led_busy = true;
         int st = tendril_hid_set_report(hid, TENDRIL_HID_OUTPUT, id, buf, size, led_done, hid);
         tendril_free(buf, size);
-        if (st != TENDRIL_OK) {
-            hid->led_busy = false;
+        if (st == TENDRIL_OK || st == TENDRIL_ERR_NO_DEVICE) {
+            return st;
         }
-        return st;
+        hid->led_busy = false;
+        result = st;
     }
-    return TENDRIL_ERR_UNSUPPORTED;
+    return result;
 }
 
 static void led_done(void *ctx, int status) {
@@ -2330,7 +2335,7 @@ static void led_done(void *ctx, int status) {
         tendril_hid_set_leds(hid, hid->leds);
         return;
     }
-    // The rest of the update; a report that cannot be sent is left as it is.
+    // The rest of the update.
     (void)led_send(hid, hid->led_report + 1);
 }
 
