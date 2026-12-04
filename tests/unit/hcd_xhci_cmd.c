@@ -845,15 +845,12 @@ static void alloc_device(void) {
 static struct emu_xhci_dev streamer;
 
 // The allocations of a request for streams, after the core's own: the stream
-// context array, the array of rings, each ring, and the command. The first is
-// left to hcd_xhci_findings.c, as its failure frees memory with the wrong
-// size.
+// context array, the array of rings, each ring, and the command.
 static void alloc_streams_request(void) {
     const struct emu_xhci_dev_ep eps[] = {
         { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 1024, 0, 0, 4, 0, SIZE_MAX, 10, 0, 0 }
     };
-    static const size_t fails[] = { 1, 3, 4, 5, 6 };
-    for (size_t i = 0; i < sizeof(fails) / sizeof(size_t); i++) {
+    for (size_t n = 1; n <= 6; n++) {
         emu_xhci_init(&emu, 2, 2);
         if (add()) {
             emu_xhci_dev_init(&streamer, TENDRIL_SPEED_SUPER, eps, 1);
@@ -867,7 +864,7 @@ static void alloc_streams_request(void) {
             if (ep != NULL) {
                 struct op op = { false, 0 };
                 size_t streams = 2;
-                glue_fail_alloc(fails[i]);
+                glue_fail_alloc(n);
                 int st = tendril_endpoint_alloc_streams(&ep, 1, &streams, op_done, &op);
                 CHECK(finish(&op, st) == TENDRIL_ERR_NO_MEMORY);
                 glue_fail_alloc(0);

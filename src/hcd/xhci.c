@@ -2947,10 +2947,11 @@ static int xhci_alloc_streams(
             hc, xep->stream_ctx_size, xep->stream_ctx_size, &xep->stream_ctx_dma
         );
         xep->streams = tendril_zalloc((streams + 1) * sizeof(struct xhci_ring));
+        // The count free_streams() frees the array of rings by.
+        xep->num_streams = streams;
         if (xep->stream_ctx == NULL || xep->streams == NULL) {
             goto fail;
         }
-        xep->num_streams = streams;
         uint32_t *sc = xep->stream_ctx;
         for (size_t s = 1; s <= streams; s++) {
             if (!ring_init(hc, &xep->streams[s], STREAM_RING_TRBS)) {
