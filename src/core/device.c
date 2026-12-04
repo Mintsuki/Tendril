@@ -377,6 +377,9 @@ struct tendril_device *tendril_device_alloc(
     if (dev == NULL) {
         return NULL;
     }
+    hc_lock(hc);
+    hc->devices_allocated++;
+    hc_unlock(hc);
     struct tendril_device *parent = port->hub->dev;
 
     dev->hc = hc;
@@ -458,7 +461,15 @@ static void free_device(struct tendril_device *dev) {
     tendril_strfree(dev->serial);
     tendril_free(dev->buf, dev->buf_size);
     struct tendril_device *parent = dev->parent;
+    struct tendril_hc *hc = dev->hc;
     tendril_free(dev, sizeof(struct tendril_device));
+    // A parent still counts, so the controller stays for its unref.
+    hc_lock(hc);
+    bool last = --hc->devices_allocated == 0 && hc->removed;
+    hc_unlock(hc);
+    if (last) {
+        tendril_free(hc, sizeof(struct tendril_hc));
+    }
     if (parent != NULL) {
         tendril_device_unref(parent);
     }

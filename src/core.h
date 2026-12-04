@@ -654,6 +654,10 @@ struct tendril_hc {
     uint64_t started;
     size_t restarts;
     bool given_up;
+    // The device structures not yet freed, which keep the controller's own
+    // past tendril_hc_remove() while they are referenced, its lock then gone.
+    size_t devices_allocated;
+    bool removed;
     // tendril_hc_poll() calls under way, nested from within callbacks.
     size_t polling;
     // The idle policy's time as the controller follows it, in ms, or 0.
@@ -682,11 +686,15 @@ struct tendril_hc {
 };
 
 static inline void hc_lock(struct tendril_hc *hc) {
-    tendril_glue_lock(hc->ctx);
+    if (!hc->removed) {
+        tendril_glue_lock(hc->ctx);
+    }
 }
 
 static inline void hc_unlock(struct tendril_hc *hc) {
-    tendril_glue_unlock(hc->ctx);
+    if (!hc->removed) {
+        tendril_glue_unlock(hc->ctx);
+    }
 }
 
 // Work and timers, with the lock held.

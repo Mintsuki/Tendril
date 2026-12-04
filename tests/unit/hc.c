@@ -149,6 +149,41 @@ static void gone_for_good(void) {
     fake_hc_remove(hc);
 }
 
+// Devices referenced past their controller's removal, on its root port and
+// behind a hub: unreferenced, they go, and the controller with the last.
+static void refs_outlive(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_device *dev = hc != NULL ? tendril_hc_port_device(hc, 1) : NULL;
+    if (dev == NULL) {
+        return;
+    }
+    tendril_device_ref(dev);
+    fake_hc_remove(hc);
+    CHECK(tendril_device_gone(dev));
+    tendril_device_unref(dev);
+
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    model_hub_plug(&hub, 1, &loop.device);
+    hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    fake_hc_run(hc, 2000);
+    CHECK(fake_hc_settle(hc, 10000));
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    dev = h != NULL ? tendril_device_child(h, 1) : NULL;
+    if (!CHECK(dev != NULL)) {
+        fake_hc_remove(hc);
+        return;
+    }
+    tendril_device_ref(dev);
+    fake_hc_remove(hc);
+    CHECK(tendril_device_gone(dev));
+    tendril_device_unref(dev);
+}
+
 // Restarts: three in a row, then the controller stays dead; a failure ten
 // minutes after the last start counts as the first of a new row.
 static void restart_limits(void) {
@@ -472,6 +507,7 @@ static void readiness(void) {
 
 static const struct check_case cases[] = {
     { "gone_for_good", gone_for_good },
+    { "refs_outlive", refs_outlive },
     { "restart_limits", restart_limits },
     { "nested_failure", nested_failure },
     { "sleep_refusals", sleep_refusals },

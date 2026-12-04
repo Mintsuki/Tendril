@@ -484,8 +484,9 @@ Takes a controller over from firmware, resets it, and starts it.
 Halts the controller, and resets it unless it is a UHCI controller, disconnects
 every device, and frees everything. Drivers' `disconnect` and class drivers'
 `detach` callbacks run during the call, once their transfers have failed with
-`TENDRIL_ERR_NO_DEVICE`. `hc` is invalid afterwards. Not to be called from one
-of the controller's own callbacks.
+`TENDRIL_ERR_NO_DEVICE`. `hc` is invalid afterwards, but devices still
+referenced keep its memory until their last `unref`, which then takes no lock.
+Not to be called from one of the controller's own callbacks.
 
 #### `bool tendril_hc_irq(struct tendril_hc *hc)`
 
@@ -735,7 +736,8 @@ Ports and their devices go through the following too:
 
 #### `void tendril_device_ref(struct tendril_device *dev)`, `void tendril_device_unref(struct tendril_device *dev)`
 
-Keep the device structure valid past its removal; the last `unref` frees it.
+Keep the device structure valid past its removal, and past its controller's
+(see `tendril_hc_remove()`); the last `unref` frees it.
 
 #### `int tendril_device_set_configuration(struct tendril_device *dev, uint8_t value, done, ctx)`
 

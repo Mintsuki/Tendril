@@ -442,7 +442,11 @@ static void teardown(struct tendril_hc *hc) {
 
 void tendril_hc_remove(struct tendril_hc *hc) {
     teardown(hc);
-    tendril_free(hc, sizeof(struct tendril_hc));
+    // Devices referenced still free it once the last of them goes.
+    hc->removed = true;
+    if (hc->devices_allocated == 0) {
+        tendril_free(hc, sizeof(struct tendril_hc));
+    }
 }
 
 // System sleep
