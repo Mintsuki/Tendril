@@ -1128,7 +1128,8 @@ link where it calls the class driver.
   report its contacts, each of its Device Modes, in every configuration
   collection: to multi-input where they have Contact Identifiers, or, on a
   touch pad whose Device Mode takes it, to 3, which 16.7 leaves undefined and
-  Windows' precision touch pads take, and to single input otherwise, the other
+  Windows' precision touch pads take, and to single input otherwise, and a
+  touch pad's Surface Switch and Button Switch (16.5) are turned on, the other
   fields of each feature report read with GET_REPORT first. Without it, a
   digitiser but a touch pad gives pointer events instead: a contact in range
   and confident, the same one for as long as it stays, as an absolute position,

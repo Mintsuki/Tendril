@@ -339,6 +339,8 @@ static const uint8_t boot_mouse_desc[] = {
 #define DIG_CONTACT_IDENTIFIER DIG_USAGE(0x51)
 #define DIG_DEVICE_MODE DIG_USAGE(0x52)
 #define DIG_DEVICE_IDENTIFIER DIG_USAGE(0x53)
+#define DIG_SURFACE_SWITCH DIG_USAGE(0x57)
+#define DIG_BUTTON_SWITCH DIG_USAGE(0x58)
 #define DIG_CONTACT_COUNT DIG_USAGE(0x54)
 #define DIG_SECONDARY_BARREL_SWITCH DIG_USAGE(0x5a)
 // HID Usage Tables 1.7, 16.7: Device Mode for a single input, such as a pen,
@@ -1687,28 +1689,30 @@ static int32_t digitiser_mode(
 }
 
 // Whether the feature field holds a Device Mode the digitiser callback's mode
-// can be set in.
+// can be set in, a Surface Switch, or a Button Switch.
 static bool mode_field(
     const struct tendril_hid_report_desc *rd,
     const struct tendril_hid_field *f
 ) {
     if (f->type != TENDRIL_HID_FEATURE || (f->flags & TENDRIL_HID_VARIABLE) == 0
-     || (f->flags & TENDRIL_HID_CONSTANT) != 0 || digitiser_mode(rd, f) < 0) {
+     || (f->flags & TENDRIL_HID_CONSTANT) != 0) {
         return false;
     }
     for (size_t e = 0; e < f->count; e++) {
-        if (tendril_hid_field_usage(f, e) == DIG_DEVICE_MODE) {
+        uint32_t usage = tendril_hid_field_usage(f, e);
+        bool mode = usage == DIG_DEVICE_MODE && digitiser_mode(rd, f) >= 0;
+        if (mode || usage == DIG_SURFACE_SWITCH || usage == DIG_BUTTON_SWITCH) {
             return true;
         }
     }
     return false;
 }
 
-// A digitiser reports through its mouse application until it is put in another
-// Device Mode (HID Usage Tables 1.7, 16.7), which it is for a digitiser
-// callback, in each configuration collection that has one: the feature reports
-// holding Device Mode are set in turn, from the field at hid->mode_at on, each
-// read first, so that its other fields keep their values.
+// A digitiser reports through its mouse application until put in another
+// Device Mode (HID Usage Tables 1.7, 16.7), and a touch pad reports contacts
+// and buttons only while its Surface Switch and Button Switch are on (16.5).
+// Each feature report holding them is read first, so that its other fields
+// keep their values.
 static void next_mode(struct tendril_hid *hid) {
     const struct tendril_hid_report_desc *rd = hid->rd;
     size_t prefix = rd->numbered ? 1 : 0;
@@ -1718,7 +1722,7 @@ static void next_mode(struct tendril_hid *hid) {
         if (!mode_field(rd, f)) {
             continue;
         }
-        // A report that an earlier field holds Device Mode in is set already.
+        // Set already through an earlier field.
         bool seen = false;
         for (size_t j = 0; j < hid->mode_at && !seen; j++) {
             seen = rd->fields[j].report_id == f->report_id && mode_field(rd, &rd->fields[j]);
@@ -1765,8 +1769,8 @@ static void set_mode(struct tendril_hid *hid, int st) {
     }
     uint8_t *report = buf + prefix;
     size_t size = hid->mode_len - prefix;
-    // Every Device Mode of the report, and its Device Identifier, 0, which
-    // sets every digitiser of the device (HID Usage Tables 1.7, 16.7).
+    // Device Identifier 0 sets every digitiser of the device (HID Usage Tables
+    // 1.7, 16.7).
     for (size_t i = 0; i < rd->num_fields; i++) {
         const struct tendril_hid_field *f = &rd->fields[i];
         if (f->report_id != id || f->type != TENDRIL_HID_FEATURE
@@ -1780,6 +1784,8 @@ static void set_mode(struct tendril_hid *hid, int st) {
                 tendril_hid_field_set(f, report, size, e, mode);
             } else if (usage == DIG_DEVICE_IDENTIFIER) {
                 tendril_hid_field_set(f, report, size, e, 0);
+            } else if (usage == DIG_SURFACE_SWITCH || usage == DIG_BUTTON_SWITCH) {
+                tendril_hid_field_set(f, report, size, e, 1);
             }
         }
     }
