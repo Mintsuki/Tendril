@@ -478,11 +478,19 @@ struct xhci {
 // Isochronous transfers: the next packet to report, in the place of
 // XD_STATUS_TRB, which only control transfers use.
 #define XD_PACKET 5
+// Bulk and interrupt transfers: the soft retries made, in the same place.
+#define XD_RETRIES 5
 
 #define XF_CANCEL ((uint32_t)1 << 0)
 #define XF_SHORT ((uint32_t)1 << 1)
 #define XF_DATA_DONE ((uint32_t)1 << 2)
 #define XF_STEP ((uint32_t)1 << 3)
+#define XF_RETRY ((uint32_t)1 << 4)
+
+// The USB Transaction Errors that a bulk or interrupt transfer is retried in
+// place for before it fails (xHCI 1.2, 4.6.8.1), each after the three tries of
+// CErr.
+#define SOFT_RETRIES 3
 
 static struct xhci *xhci_of(struct tendril_hc *hc) {
     return hc->hcd;
@@ -1170,7 +1178,8 @@ static void finish_isoc(
 // Halt recovery and cancellation
 
 static void start_stop(struct tendril_hc *hc, struct xhci_ep *xep);
-static void start_recovery(struct tendril_hc *hc, struct xhci_ep *xep);
+static void start_recovery(struct tendril_hc *hc, struct xhci_ep *xep, bool retry);
+static void end_retries(struct xhci_ep *xep, bool reset);
 
 static int ep_state(struct tendril_hc *hc, struct xhci_ep *xep) {
     return ctx_get(out_ep(hc, xdev(xep->dev), xep->dci), 0) & 0x7;
@@ -1366,7 +1375,7 @@ static void stop_done(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, str
         return;
     }
     if (ep_state(hc, xep) == EP_STATE_HALTED) {
-        start_recovery(hc, xep);
+        start_recovery(hc, xep, false);
         return;
     }
     xep->recovering = true;
@@ -1387,16 +1396,23 @@ static void reset_ep_done(
 ) {
     struct xhci_ep *xep = cmd->xep;
     (void)ev;
-    if (code != CC_SUCCESS && code != CC_CONTEXT_STATE && code != CC_DEAD) {
+    bool reset = code == CC_SUCCESS || code == CC_CONTEXT_STATE;
+    if (!reset && code != CC_DEAD) {
         LOG_WARN("xHCI: Reset Endpoint failed with code %u", code);
     }
+    end_retries(xep, reset);
     sweep(hc, xep);
 }
 
-// The endpoint halted: reset it, then skip whatever failed.
-static void start_recovery(struct tendril_hc *hc, struct xhci_ep *xep) {
+// The endpoint halted: reset it, then skip whatever failed, or run the TD that
+// failed again from where it stopped, its transfer state kept, for a soft
+// retry.
+static void start_recovery(struct tendril_hc *hc, struct xhci_ep *xep, bool retry) {
     struct xhci_dev *xd = xdev(xep->dev);
     uint32_t control = TRB_TYPE(TRB_RESET_ENDPOINT) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci);
+    if (retry) {
+        control |= TRB_TSP;
+    }
     xep->recovering = ep_cmd_queue(hc, &xep->reset_cmd, xep, 0, 0, control, reset_ep_done, 0);
 }
 
@@ -1416,6 +1432,40 @@ static void retire_queued(struct xhci_ep *xep) {
             xfer->internal.hcd_data[XD_FLAGS] |= XF_CANCEL;
             xfer->internal.hcd_data[XD_ACTUAL] = 0;
             xfer->internal.cancel_status = TENDRIL_ERR_HALTED;
+        }
+    }
+}
+
+// A bulk or interrupt transfer failed with `code`, having moved `actual`
+// bytes, and is completed once the endpoint is stopped or reset.
+static void fail_xfer(
+    struct xhci_ep *xep,
+    struct tendril_transfer *xfer,
+    int code,
+    size_t actual
+) {
+    uintptr_t *hd = xfer->internal.hcd_data;
+    hd[XD_FLAGS] |= XF_CANCEL;
+    hd[XD_ACTUAL] = actual;
+    xfer->internal.cancel_status = cc_status(code);
+    if (tendril_endpoint_halts(xep->ep, cc_status(code))) {
+        retire_queued(xep);
+    }
+}
+
+// The transfers retried in place go on where the endpoint was reset, and fail
+// where it was not, but for those cancelled meanwhile.
+static void end_retries(struct xhci_ep *xep, bool reset) {
+    struct tendril_list *it;
+    LIST_FOR_EACH(it, &xep->ep->transfers) {
+        struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
+        uintptr_t *hd = xfer->internal.hcd_data;
+        if ((hd[XD_FLAGS] & XF_RETRY) == 0) {
+            continue;
+        }
+        hd[XD_FLAGS] &= ~XF_RETRY;
+        if (!reset && (hd[XD_FLAGS] & XF_CANCEL) == 0) {
+            fail_xfer(xep, xfer, CC_USB_TRANSACTION, hd[XD_ACTUAL]);
         }
     }
 }
@@ -1532,7 +1582,7 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
         if (isoc && code == CC_MISSED_SERVICE && ptr == 0) {
             miss_oldest(hc, xep);
         } else if (halting_code(code) && !xep->recovering) {
-            start_recovery(hc, xep);
+            start_recovery(hc, xep, false);
         }
         return;
     }
@@ -1560,12 +1610,17 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
                 complete_xfer(hc, xfer, TENDRIL_OK, actual);
                 break;
             }
-            hd[XD_FLAGS] |= XF_CANCEL;
-            hd[XD_ACTUAL] = actual;
-            xfer->internal.cancel_status = cc_status(code);
-            if (tendril_endpoint_halts(xep->ep, cc_status(code))) {
-                retire_queued(xep);
+            bool retry = code == CC_USB_TRANSACTION && hd[XD_RETRIES] < SOFT_RETRIES
+                      && (hd[XD_FLAGS] & XF_CANCEL) == 0 && !xep->stopping
+                      && !xep->recovering;
+            if (retry) {
+                hd[XD_RETRIES]++;
+                hd[XD_FLAGS] |= XF_RETRY;
+                hd[XD_ACTUAL] = actual;
+                start_recovery(hc, xep, true);
+                return;
             }
+            fail_xfer(xep, xfer, code, actual);
             break;
         }
     }
@@ -1576,7 +1631,7 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
         // reset.
         if (halting_code(code) || ep_state(hc, xep) == EP_STATE_HALTED) {
             if (!xep->recovering) {
-                start_recovery(hc, xep);
+                start_recovery(hc, xep, false);
             }
         } else if (!xep->stopping && !xep->recovering) {
             start_stop(hc, xep);

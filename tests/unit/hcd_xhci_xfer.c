@@ -411,7 +411,12 @@ static void xfer_errors(void) {
         uint8_t buf[64];
         fill(buf, sizeof(buf), 4);
         for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++) {
-            emu_xhci_xfer_fail(&emu, &loop.device, 0x02, 0, errors[i].code, errors[i].halt);
+            // A transaction error is retried three times before it fails the
+            // transfer.
+            size_t times = errors[i].code == EMU_XHCI_CC_TRANSACTION ? 4 : 1;
+            for (size_t n = 0; n < times; n++) {
+                emu_xhci_xfer_fail(&emu, &loop.device, 0x02, 0, errors[i].code, errors[i].halt);
+            }
             CHECK(bulk(out, buf, sizeof(buf), 0, NULL) == errors[i].status);
             if (errors[i].status == TENDRIL_ERR_IO || errors[i].status == TENDRIL_ERR_BABBLE) {
                 CHECK(clear_halt(out) == TENDRIL_OK);
@@ -511,6 +516,33 @@ static void stop_codes(void) {
             int st = tendril_control(dev, type, MODEL_LOOP_NEVER, 0, 0, buf, 8, NULL, 20);
             CHECK(st == TENDRIL_ERR_TIMEOUT);
         }
+    }
+    done(0);
+}
+
+// USB transaction errors retried in place (xHCI 1.2, 4.6.8.1): the endpoint is
+// reset with its transfer state kept and the TD runs again, three times, after
+// which the transfer fails.
+static void soft_retry(void) {
+    struct tendril_interface *intf = loop_setup(TENDRIL_SPEED_HIGH);
+    if (intf != NULL) {
+        struct tendril_endpoint *out = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT);
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        uint8_t buf[64];
+        uint8_t got[64];
+        fill(buf, sizeof(buf), 5);
+        emu_xhci_xfer_fail(&emu, &loop.device, 0x02, 0, EMU_XHCI_CC_TRANSACTION, true);
+        size_t actual = 0;
+        CHECK(bulk(out, buf, sizeof(buf), 0, &actual) == TENDRIL_OK && actual == sizeof(buf));
+        CHECK(emu.tsp_resets == 1);
+        CHECK(bulk(in, got, sizeof(got), 0, &actual) == TENDRIL_OK && actual == sizeof(got));
+        CHECK(memcmp(got, buf, sizeof(buf)) == 0);
+        for (size_t i = 0; i < 4; i++) {
+            emu_xhci_xfer_fail(&emu, &loop.device, 0x02, 0, EMU_XHCI_CC_TRANSACTION, true);
+        }
+        CHECK(bulk(out, buf, sizeof(buf), 0, NULL) == TENDRIL_ERR_IO && emu.tsp_resets == 4);
+        CHECK(clear_halt(out) == TENDRIL_OK);
+        CHECK(bulk(out, buf, sizeof(buf), 0, NULL) == TENDRIL_OK);
     }
     done(0);
 }
@@ -1583,6 +1615,7 @@ static const struct check_case cases[] = {
     { "control", control },
     { "stall", stall },
     { "xfer_errors", xfer_errors },
+    { "soft_retry", soft_retry },
     { "cancel", cancel },
     { "stop_codes", stop_codes },
     { "reset_waits", reset_waits },
