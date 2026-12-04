@@ -1304,11 +1304,20 @@ static int uhci_device_init(
     struct tendril_device *dev,
     struct tendril_async *async
 ) {
-    int st = open_endpoint(hc, &dev->ep0);
-    if (st == TENDRIL_OK) {
-        tendril_async_complete(hc, async, TENDRIL_OK);
+    // What tracks the device's endpoints closing at its teardown, which then
+    // needs no memory.
+    struct uhci_close *close = tendril_zalloc(sizeof(struct uhci_close));
+    if (close == NULL) {
+        return TENDRIL_ERR_NO_MEMORY;
     }
-    return st;
+    int st = open_endpoint(hc, &dev->ep0);
+    if (st != TENDRIL_OK) {
+        tendril_free(close, sizeof(struct uhci_close));
+        return st;
+    }
+    dev->hcd = close;
+    tendril_async_complete(hc, async, TENDRIL_OK);
+    return TENDRIL_OK;
 }
 
 static int uhci_ep0_update(
@@ -1342,12 +1351,16 @@ static void uhci_device_free(
     struct tendril_device *dev,
     struct tendril_async *async
 ) {
-    struct uhci_close *close = tendril_zalloc(sizeof(struct uhci_close));
-    if (close != NULL) {
-        close->async = async;
-        close->status = TENDRIL_OK;
-        close->remaining = 1;
+    struct uhci_close *close = dev->hcd;
+    dev->hcd = NULL;
+    if (close == NULL) {
+        // Never set up, so nothing is open.
+        tendril_async_complete(hc, async, TENDRIL_OK);
+        return;
     }
+    close->async = async;
+    close->status = TENDRIL_OK;
+    close->remaining = 1;
     // The device is going away with its interfaces' endpoints still open.
     close_endpoint(hc, &dev->ep0, close);
     for (size_t i = 0; i < dev->num_interfaces; i++) {
@@ -1356,11 +1369,7 @@ static void uhci_device_free(
             close_endpoint(hc, &intf->endpoints[e], close);
         }
     }
-    if (close != NULL) {
-        close_done(hc, close);
-    } else {
-        tendril_async_complete(hc, async, TENDRIL_OK);
-    }
+    close_done(hc, close);
 }
 
 // Root hub

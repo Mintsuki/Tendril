@@ -1158,6 +1158,25 @@ static void setup_allocations(void) {
     stop();
 }
 
+// A device unplugged as allocations fail in turn, its endpoints' queue heads
+// still waiting on frames to be freed: the device outlasts them.
+static void free_allocations(void) {
+    setup();
+    if (emu_uhci_add(&emu) != TENDRIL_OK || !CHECK(plug(1, &loop.device))) {
+        return;
+    }
+    for (size_t n = 1; n <= 3; n++) {
+        glue_fail_alloc(n);
+        emu_uhci_plug(&emu, 1, NULL);
+        emu_uhci_run(&emu, 500);
+        glue_fail_alloc(0);
+        CHECK(device(1) == NULL);
+        CHECK(plug(1, &loop.device) && device(1) != NULL);
+    }
+    emu_uhci_remove(&emu);
+    CHECK(glue_outstanding() == 0);
+}
+
 // A controller that fails with transfers of every kind under way, one being
 // cancelled, and endpoints being closed.
 static void controller_dies(void) {
@@ -1242,6 +1261,7 @@ static const struct check_case cases[] = {
     { "iso_limits", iso_limits },
     { "configure_allocations", configure_allocations },
     { "setup_allocations", setup_allocations },
+    { "free_allocations", free_allocations },
     { "controller_dies", controller_dies },
     { "closing_endpoints", closing_endpoints }
 };
