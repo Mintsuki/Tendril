@@ -64,6 +64,8 @@ struct serial_req {
     uint16_t index;
     size_t length;
     uint8_t data[16];
+    // How much of the data came back, as a short reply counts as success.
+    size_t actual;
     // A stall completes the request, from a function that may not have it.
     bool stall_ok;
 };

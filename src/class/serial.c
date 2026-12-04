@@ -1796,6 +1796,7 @@ static void op_request_done(struct tendril_serial *port, int st) {
 
 static void ctrl_done(struct tendril_transfer *xfer) {
     struct tendril_serial *port = xfer->context;
+    port->op->reqs[port->op->next - 1].actual = xfer->actual;
     op_request_done(port, xfer->status);
     op_kick(port);
 }
@@ -2054,6 +2055,11 @@ static void ch_break_after(
     if (index != 0 || st != TENDRIL_OK) {
         return;
     }
+    // Without both registers, the break is not changed.
+    if (op->reqs[0].actual < 2) {
+        op->status = TENDRIL_ERR_PROTOCOL;
+        return;
+    }
     uint8_t brk = op->reqs[0].data[0];
     uint8_t lcr = op->reqs[0].data[1];
     if (port->in_break) {
@@ -2134,7 +2140,7 @@ static void cp_status_after(
 ) {
     (void)index;
     port->poll_queued = false;
-    if (st == TENDRIL_OK) {
+    if (st == TENDRIL_OK && op->reqs[0].actual >= 1) {
         uint8_t m = op->reqs[0].data[0];
         uint32_t status = ((m & 0x10) != 0 ? TENDRIL_SERIAL_CTS : 0)
                         | ((m & 0x20) != 0 ? TENDRIL_SERIAL_DSR : 0)
@@ -2593,7 +2599,7 @@ static void ch_version_after(
     if (index != 0) {
         return;
     }
-    port->ch_version = st == TENDRIL_OK ? op->reqs[0].data[0] : 0;
+    port->ch_version = st == TENDRIL_OK && op->reqs[0].actual >= 1 ? op->reqs[0].data[0] : 0;
     if (port->chip != CH_343) {
         // What FreeBSD's uchcom.c sets before the line settings: reset, then
         // the prescaler and padding registers.
