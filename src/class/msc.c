@@ -441,7 +441,7 @@ static const struct tendril_id_quirk msc_quirks[] = {
     },
     // ASAHIOPTICAL
     {
-        0x0a17, 0xffff, 0x0000, 0xffff, MQ_NO_RS_CLEAR_UA
+        0x0a17, 0x0000, 0x0000, 0xffff, MQ_NO_RS_CLEAR_UA | ID_EVERY_PRODUCT
     },
     // ATP EUSB
     {
@@ -723,7 +723,7 @@ static const struct tendril_id_quirk msc_quirks[] = {
     },
     // MPMAN
     {
-        0x1cae, 0xffff, 0x0000, 0xffff, MQ_NO_SYNC_CACHE
+        0x1cae, 0x0000, 0x0000, 0xffff, MQ_NO_SYNC_CACHE | ID_EVERY_PRODUCT
     },
     // MSYSTEMS DISKONKEY
     {

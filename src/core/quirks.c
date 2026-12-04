@@ -145,6 +145,7 @@
 #   error "This file is C, not C++."
 #endif
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <tendril/spec.h>
@@ -248,9 +249,10 @@ uint32_t tendril_id_quirks(
     uint32_t quirks = 0;
     for (size_t i = 0; i < count; i++) {
         const struct tendril_id_quirk *q = &table[i];
-        if (q->vendor == vendor && (q->product == ANY || q->product == product)
-         && bcd >= q->bcd_min && bcd <= q->bcd_max) {
-            quirks |= q->quirks;
+        bool every_product = (q->quirks & ID_EVERY_PRODUCT) != 0;
+        if (q->vendor == vendor && (every_product || q->product == product) && bcd >= q->bcd_min
+         && bcd <= q->bcd_max) {
+            quirks |= q->quirks & ~ID_EVERY_PRODUCT;
         }
     }
     return quirks;
