@@ -249,6 +249,7 @@
 // Windows' ControlTimeoutTimer (3.1.2, footnote <17>).
 #define RNDIS_TIMEOUT_MS 8000
 #define RNDIS_REREAD_MS 10
+#define RNDIS_UNASKED_READS 8
 // BEGIN OpenBSD sys/dev/usb/if_urndis.c, FreeBSD sys/dev/usb/net/if_urndis.c
 // The response buffer of OpenBSD's and FreeBSD's if_urndis.c (ISC license).
 #define RNDIS_RESPONSE_SIZE 1024
@@ -460,6 +461,8 @@ struct tendril_net {
     // unsolicited reads without one), and a transfer of it is in flight.
     bool ctrl_busy;
     bool ctrl_pending;
+    // Unasked messages left to read before unsolicited reading ends.
+    size_t rndis_reads;
     bool rndis_timed_out;
     struct tendril_timer rndis_read_timer;
     struct tendril_timer rndis_timeout_timer;
@@ -2440,13 +2443,15 @@ static void rndis_read(struct tendril_net *net) {
     }
 }
 
-// Reads unsolicited messages until a read finds nothing; a request's exchange
-// reads them anyway.
+// Reads unsolicited messages until a read finds nothing, or a few have come,
+// so that a device that always has one cannot keep the control channel; a
+// request's exchange reads them anyway.
 static void rndis_poll(struct tendril_net *net) {
     if (net->op != NULL || net->ctrl_busy || net->stopped || net->suspended) {
         return;
     }
     net->ctrl_busy = true;
+    net->rndis_reads = RNDIS_UNASKED_READS;
     rndis_read(net);
 }
 
@@ -2653,6 +2658,11 @@ static void rndis_read_done(struct tendril_transfer *xfer) {
     // A callback above may have run the controller and ended this exchange
     // meanwhile.
     if (net->op != op || !net->ctrl_busy || net->ctrl_pending) {
+        return;
+    }
+    if (op == NULL && --net->rndis_reads == 0) {
+        net->ctrl_busy = false;
+        op_kick(net);
         return;
     }
     rndis_read(net);
