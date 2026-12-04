@@ -244,6 +244,16 @@ static void mixed_power(void) {
     stop();
 }
 
+// A root port resets for the 50 ms of USB 2.0 7.1.7.5 (TDRSTR), in resets of
+// the controller's 10 ms.
+static void root_reset_length(void) {
+    setup(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, PORT_1 | PORT_2, 1);
+    if (add()) {
+        CHECK(emu.ports[0].resets * 10 >= 50);
+    }
+    stop();
+}
+
 static const struct check_case cases[] = {
     { "power_switching", power_switching },
     { "over_current_port", over_current_port },
@@ -251,7 +261,8 @@ static const struct check_case cases[] = {
     { "port_error", port_error },
     { "suspend_resume", suspend_resume },
     { "give_up", give_up },
-    { "mixed_power", mixed_power }
+    { "mixed_power", mixed_power },
+    { "root_reset_length", root_reset_length }
 };
 
 int main(int argc, char **argv) {

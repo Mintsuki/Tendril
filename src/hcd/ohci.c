@@ -234,6 +234,9 @@
 // (BSD-2-Clause, ohci_controller_init and ohci_roothub_exec) uses them.
 #define BUS_RESET_MS 100
 #define ROOT_RESET_MS 200
+// USB 2.0 7.1.7.5: TDRSTR, how long a root port resets, which a reset of the
+// controller's, 10 ms long (OHCI 1.0a, 7.4.4), falls short of.
+#define ROOT_TDRSTR_MS 50
 // END FreeBSD sys/dev/usb/usb.h, sys/dev/usb/controller/ohci.c
 // OHCI 1.0a, 5.1.1.3.3 gives no time: SMM gets as long as the EHCI and xHCI
 // handoffs give firmware.
@@ -1638,9 +1641,8 @@ static void ohci_port_status(struct tendril_hc *hc, uint8_t port, struct tendril
     size_t i = port - 1;
     uint32_t ps = reg_read(hc, REG_RH_PORT(port));
 
-    // BEGIN FreeBSD sys/dev/usb/controller/ohci.c
-    // The controller resets for 10 ms; as with FreeBSD, the reset is over
-    // after ROOT_RESET_MS.
+    // BEGIN FreeBSD sys/dev/usb/controller/ohci.c The resets end after TDRSTR;
+    // as with FreeBSD, the port reports itself in reset until ROOT_RESET_MS.
     if (o->resetting[i] && (ps & PS_PRS) == 0
      && tendril_now() - o->reset_start[i] >= ROOT_RESET_MS * NS_PER_MS) {
         o->resetting[i] = false;
@@ -1691,13 +1693,32 @@ static void ohci_port_status(struct tendril_hc *hc, uint8_t port, struct tendril
     }
 }
 
+// Resets of the controller's, one straight after another, as USB 2.0 7.1.7.5
+// allows gaps under 3 ms, until they last TDRSTR, or the device goes.
+static void root_reset(struct tendril_hc *hc, uint8_t port) {
+    uint64_t start = tendril_now();
+    for (;;) {
+        reg_write(hc, REG_RH_PORT(port), PS_SET_RESET);
+        uint64_t limit = tendril_now() + 2 * ROOT_TDRSTR_MS * NS_PER_MS;
+        uint32_t ps = reg_read(hc, REG_RH_PORT(port));
+        while ((ps & PS_PRS) != 0 && tendril_now() < limit) {
+            tendril_delay_us(100);
+            ps = reg_read(hc, REG_RH_PORT(port));
+        }
+        if ((ps & (PS_CCS | PS_PRS)) != PS_CCS
+         || tendril_now() - start >= ROOT_TDRSTR_MS * NS_PER_MS) {
+            return;
+        }
+    }
+}
+
 static int ohci_port_set_feature(struct tendril_hc *hc, uint8_t port, int feature) {
     struct ohci *o = ohci_of(hc);
     switch (feature) {
         case TENDRIL_PORT_FEAT_RESET: {
-            reg_write(hc, REG_RH_PORT(port), PS_SET_RESET);
             o->resetting[port - 1] = true;
             o->reset_start[port - 1] = tendril_now();
+            root_reset(hc, port);
             return TENDRIL_OK;
         }
         case TENDRIL_PORT_FEAT_POWER: {
