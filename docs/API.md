@@ -723,6 +723,12 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
   `TENDRIL_ERR_BANDWIDTH`.
 - The interface's endpoint structures are replaced: look endpoints up again
   after `done`.
+- Where SET_INTERFACE fails, but for that stall, the controller's endpoints go
+  back to the setting the interface had, whose endpoint structures are the ones
+  it had, and each of its bulk and interrupt endpoints gets
+  CLEAR_FEATURE(ENDPOINT_HALT), which brings the device's data toggles back to
+  DATA0 as the controller's (USB 2.0, section 9.4.5). `done` then receives the
+  request's error.
 
 ## Endpoints
 

@@ -463,7 +463,8 @@ void tendril_interface_set_data(struct tendril_interface *intf, void *data);
 void *tendril_interface_data(struct tendril_interface *intf);
 
 // Selects an alternate setting. Transfers on the interface's endpoints must
-// have completed first.
+// have completed first. Where the device refuses the setting, the interface
+// keeps the one it had, and the endpoint structures it had.
 int tendril_interface_set_alt(
     struct tendril_interface *intf,
     uint8_t alt,

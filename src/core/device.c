@@ -2192,11 +2192,16 @@ struct dev_op {
     int step;
     void (*done)(void *ctx, int status);
     void *ctx;
-    // Endpoint and interface state being replaced.
+    // Endpoint and interface state being replaced, and the old state, kept
+    // until the device has taken the new.
     struct tendril_interface *intf;
     size_t alt;
     struct tendril_endpoint *new_eps;
     size_t num_new_eps;
+    struct tendril_endpoint *old_eps;
+    size_t num_old_eps;
+    size_t old_alt;
+    size_t next_ep;
     struct tendril_endpoint *ep;
     uint8_t value;
     char *out;
@@ -2272,6 +2277,86 @@ static size_t pending_on_interface(struct tendril_interface *intf) {
 
 #define ALT_CONFIGURE 0
 #define ALT_SET_INTERFACE 1
+#define ALT_RESTORE 2
+#define ALT_CLEAR_HALT 3
+
+static void alt_finish(struct dev_op *op, int status) {
+    tendril_free(op->new_eps, op->num_new_eps * sizeof(struct tendril_endpoint));
+    tendril_free(op->old_eps, op->num_old_eps * sizeof(struct tendril_endpoint));
+    op_finish(op, status);
+}
+
+// Swaps the interface's endpoints for those of op->new_eps, in setting `alt`,
+// keeping the ones it had in op->old_eps.
+static void alt_swap(struct dev_op *op, size_t alt) {
+    struct tendril_interface *intf = op->intf;
+    struct tendril_endpoint *old = intf->endpoints;
+    size_t num_old = intf->num_endpoints;
+
+    intf->endpoints = op->new_eps;
+    intf->num_endpoints = op->num_new_eps;
+    intf->cur_alt = alt;
+    for (size_t e = 0; e < intf->num_endpoints; e++) {
+        intf->endpoints[e].intf = intf;
+    }
+    op->new_eps = NULL;
+    op->num_new_eps = 0;
+    op->old_eps = old;
+    op->num_old_eps = num_old;
+}
+
+// SET_INTERFACE failed: the device kept the setting it had, after a stall at
+// least (USB 2.0 9.4.10), and the controller goes back to it too, as what it
+// does otherwise is undefined (xHCI 1.2, 4.6.6). The old setting's endpoints
+// take their old structures again.
+static int alt_restore(struct dev_op *op) {
+    struct tendril_device *dev = op->dev;
+    struct tendril_hc *hc = dev->hc;
+    struct tendril_endpoint *drop[MAX_DEVICE_ENDPOINTS];
+    struct tendril_endpoint *add[MAX_DEVICE_ENDPOINTS];
+    size_t num_drop = collect_open_endpoints(dev, op->intf, drop);
+    size_t num_add = 0;
+
+    for (size_t e = 0; e < op->num_old_eps; e++) {
+        struct tendril_endpoint *ep = &op->old_eps[e];
+        ep->streams = 0;
+        if (endpoint_addable(dev, op->intf, ep, add, num_add)) {
+            add[num_add++] = ep;
+        }
+    }
+    op->step = ALT_RESTORE;
+    hc_lock(hc);
+    int st = hc->dead
+           ? TENDRIL_ERR_NO_DEVICE
+           : hc->ops->configure(hc, dev, drop, num_drop, add, num_add, &op->async);
+    hc_unlock(hc);
+    return st;
+}
+
+// After a restore, the controller's endpoints start at DATA0 while the
+// device's toggles are where they were: CLEAR_FEATURE(ENDPOINT_HALT) brings
+// them back to DATA0 (USB 2.0 9.4.5), on each bulk and interrupt endpoint in
+// turn, whatever becomes of it.
+static void alt_clear_next(struct dev_op *op) {
+    struct tendril_interface *intf = op->intf;
+
+    for (; op->next_ep < intf->num_endpoints; op->next_ep++) {
+        struct tendril_endpoint *ep = &intf->endpoints[op->next_ep];
+        if (!ep->open || (ep->type != TENDRIL_ENDPOINT_XFER_BULK
+                       && ep->type != TENDRIL_ENDPOINT_XFER_INT)) {
+            continue;
+        }
+        uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_ENDPOINT;
+        int st = tendril_control_async(
+            op->dev, &op->xfer, type, TENDRIL_REQ_CLEAR_FEATURE, TENDRIL_FEATURE_ENDPOINT_HALT,
+            ep->address, NULL, 0, &op->async
+        );
+        if (st == TENDRIL_OK) {
+            return;
+        }
+    }
+    alt_finish(op, op->result);
+}
 
 static void alt_work(struct tendril_work *work) {
     struct dev_op *op = CONTAINER_OF(work, struct dev_op, async.work);
@@ -2280,28 +2365,19 @@ static void alt_work(struct tendril_work *work) {
     int st = op->async.status;
 
     if (dev->gone) {
-        tendril_free(op->new_eps, op->num_new_eps * sizeof(struct tendril_endpoint));
-        op_finish(op, TENDRIL_ERR_NO_DEVICE);
+        alt_finish(op, TENDRIL_ERR_NO_DEVICE);
         return;
     }
     switch (op->step) {
         case ALT_CONFIGURE: {
             if (st != TENDRIL_OK) {
-                tendril_free(op->new_eps, op->num_new_eps * sizeof(struct tendril_endpoint));
-                op_finish(op, st);
+                alt_finish(op, st);
                 return;
             }
             // The old endpoints are closed; switch to the new ones before the
             // request.
-            tendril_free(intf->endpoints, intf->num_endpoints * sizeof(struct tendril_endpoint));
-            intf->endpoints = op->new_eps;
-            intf->num_endpoints = op->num_new_eps;
-            intf->cur_alt = op->alt;
-            for (size_t e = 0; e < intf->num_endpoints; e++) {
-                intf->endpoints[e].intf = intf;
-            }
-            op->new_eps = NULL;
-            op->num_new_eps = 0;
+            op->old_alt = intf->cur_alt;
+            alt_swap(op, op->alt);
             op->step = ALT_SET_INTERFACE;
             st = tendril_control_async(
                 dev, &op->xfer, TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_INTERFACE,
@@ -2309,7 +2385,7 @@ static void alt_work(struct tendril_work *work) {
                 NULL, 0, &op->async
             );
             if (st != TENDRIL_OK) {
-                op_finish(op, st);
+                alt_finish(op, st);
             }
             return;
         }
@@ -2318,11 +2394,37 @@ static void alt_work(struct tendril_work *work) {
             if (st == TENDRIL_ERR_STALL && intf->num_alts == 1) {
                 st = TENDRIL_OK;
             }
-            op_finish(op, st);
+            if (st == TENDRIL_OK) {
+                alt_finish(op, st);
+                return;
+            }
+            op->result = st;
+            if (alt_restore(op) != TENDRIL_OK) {
+                alt_finish(op, op->result);
+            }
+            return;
+        }
+        case ALT_RESTORE: {
+            if (st != TENDRIL_OK) {
+                alt_finish(op, op->result);
+                return;
+            }
+            // The new setting's endpoints, closed again, go.
+            op->new_eps = op->old_eps;
+            op->num_new_eps = op->num_old_eps;
+            alt_swap(op, op->old_alt);
+            op->next_ep = 0;
+            op->step = ALT_CLEAR_HALT;
+            alt_clear_next(op);
+            return;
+        }
+        case ALT_CLEAR_HALT: {
+            op->next_ep++;
+            alt_clear_next(op);
             return;
         }
         default: {
-            op_finish(op, TENDRIL_ERR_INVALID);
+            alt_finish(op, TENDRIL_ERR_INVALID);
             return;
         }
     }
@@ -2391,9 +2493,8 @@ int tendril_interface_set_alt(
     }
     hc_unlock(hc);
     if (st != TENDRIL_OK) {
-        tendril_free(op->new_eps, op->num_new_eps * sizeof(struct tendril_endpoint));
         op->done = NULL;
-        op_finish(op, st);
+        alt_finish(op, st);
     }
     return st;
 }
