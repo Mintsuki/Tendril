@@ -63,7 +63,8 @@ struct tendril_net_callbacks {
     // The link came up, went down, or changed speed; rates are in bits per
     // second, 0 if unknown.
     void (*link)(struct tendril_net *net, bool up, uint32_t rx_bps, uint32_t tx_bps);
-    // A received frame, valid only during the call.
+    // A received frame, valid only during the call. Over ECM and NCM, a frame
+    // may be 4 bytes, an 802.1Q tag, longer than tendril_net_max_frame().
     void (*receive)(struct tendril_net *net, const uint8_t *frame, size_t len);
 };
 

@@ -1254,11 +1254,14 @@ interface, and call management over it, are found the way it finds them.
   callbacks `attach`, `detach`, `link(net, up, rx_bps, tx_bps)`, and
   `receive(net, frame, len)` (valid during the call only). Frames run from the
   destination address to the end of the payload, without the frame check
-  sequence. By `attach`, an adapter with a packet filter has been asked to pass
-  on directed, broadcast, and all multicast frames, or every frame where its
-  station address had to be made up and could not be given to it; its link
-  counts as down until `link` reports it up, which it does at once for an
-  adapter that has no way to report its link (a CDC function without a
+  sequence, and over ECM and NCM may be 4 bytes longer than
+  `tendril_net_max_frame()`, for an 802.1Q tag that an adapter whose largest
+  frame leaves it out passes on (CDC ECM 1.2 section 5.4 has those that pass
+  tagged frames count it). By `attach`, an adapter with a packet filter has
+  been asked to pass on directed, broadcast, and all multicast frames, or every
+  frame where its station address had to be made up and could not be given to
+  it; its link counts as down until `link` reports it up, which it does at once
+  for an adapter that has no way to report its link (a CDC function without a
   notification endpoint).
 - `int tendril_net_send(net, frame, len, done, ctx)` queues a frame.
   **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_INVALID`

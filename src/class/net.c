@@ -149,6 +149,10 @@
 
 #define ETH_HEADER_LEN 14
 #define ETH_CRC_LEN 4
+// What an IEEE 802.1Q tag adds to a frame, which a function that passes tagged
+// frames on gives in its largest (CDC ECM 1.2, 5.4, Table 3), and which those
+// that give the untagged 1514 bytes are let have too.
+#define VLAN_TAG_LEN 4
 #define DEFAULT_MAX_FRAME 1514
 #define MAX_FRAME_LIMIT 16384
 
@@ -394,8 +398,9 @@ struct tendril_net {
     // The station address was made up, and the function could not be told it.
     bool mac_unknown;
     size_t max_frame;
-    // The longest frame an ECM or NCM function sends: max_frame, unless an NCM
-    // function's OUT NTBs are too small for frames as long as its own.
+    // The longest frame an ECM or NCM function sends: max_frame, or the NCM
+    // function's own where its OUT NTBs are too small for frames as long, and
+    // an 802.1Q tag more.
     size_t rx_max_frame;
 
     // NCM parameters, from GET_NTB_PARAMETERS.
@@ -778,7 +783,7 @@ static void read_functional(struct tendril_net *net) {
             net->max_frame = MIN((size_t)segment, (size_t)MAX_FRAME_LIMIT);
         }
     }
-    net->rx_max_frame = net->max_frame;
+    net->rx_max_frame = net->max_frame + VLAN_TAG_LEN;
 
     // NCM Functional Descriptor (CDC NCM 1.1 Errata 1, 6.2.1, Table 6-2)
     if (ncm != NULL) {
@@ -968,7 +973,7 @@ static bool alloc_buffers(struct tendril_net *net) {
         net->rx_buf_size = RNDIS_MAX_TRANSFER;
         net->tx_buf_size = MIN((size_t)net->rndis_max_transfer, (size_t)RNDIS_MAX_TRANSFER);
     } else {
-        size_t len = net->max_frame;
+        size_t len = net->rx_max_frame;
         size_t packet = net->in_ep->max_packet;
         if (net->crc32) {
             len += ETH_CRC_LEN;
@@ -1092,7 +1097,7 @@ static void setup_result(struct tendril_net *net, int status, size_t actual) {
                 uint16_t size = get_le16(net->ctrl_buf);
                 if (size >= ETH_HEADER_LEN && size <= MAX_FRAME_LIMIT) {
                     net->max_frame = MIN((size_t)size, net->ntb_frame_cap);
-                    net->rx_max_frame = size;
+                    net->rx_max_frame = (size_t)size + VLAN_TAG_LEN;
                 }
             }
             setup_goto(net, STEP_NET_ADDRESS);
