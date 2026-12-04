@@ -159,12 +159,10 @@ static void port_xfer_done(struct tendril_transfer *xfer) {
             uint16_t change = (uint16_t)(port->buf[2] | port->buf[3] << 8);
             port->st.status = status;
             port->st.change = change;
+            // A SuperSpeed hub's port status has port power at bit 9, where
+            // USB 2.0 has low speed (USB 3.2 Table 10-13).
             if (port->superspeed) {
                 port->st.speed = TENDRIL_SPEED_SUPER;
-                // SuperSpeed hubs keep port power at bit 9, where USB 2.0 has
-                // low speed.
-                port->st.status &= (uint16_t)~(TENDRIL_PORT_STAT_LOW_SPEED
-                                             | TENDRIL_PORT_STAT_HIGH_SPEED);
             } else if ((status & TENDRIL_PORT_STAT_LOW_SPEED) != 0) {
                 port->st.speed = TENDRIL_SPEED_LOW;
             } else if ((status & TENDRIL_PORT_STAT_HIGH_SPEED) != 0) {
