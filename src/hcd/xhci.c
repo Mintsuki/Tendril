@@ -1776,6 +1776,13 @@ static void fail_all(struct tendril_hc *hc) {
     tendril_timer_cancel(hc, &x->cmd_timer);
     tendril_timer_cancel(hc, &x->port_timer);
 
+    // The controller halts before what it had under way completes, and so no
+    // longer reaches the buffers (xHCI 1.2, 5.4.1.1: within 16 microframes).
+    uint32_t cmd = op_read(hc, OP_USBCMD);
+    if (cmd != 0xffffffff) {
+        op_write(hc, OP_USBCMD, cmd & ~(USBCMD_RS | USBCMD_INTE));
+        (void)tendril_hc_wait32(hc, x->op + OP_USBSTS, USBSTS_HCH, USBSTS_HCH, 20000);
+    }
     fail_cmds(hc, &x->cmds);
     fail_cmds(hc, &x->cmd_wait);
     struct tendril_list *it;
@@ -1798,10 +1805,6 @@ static void fail_all(struct tendril_hc *hc) {
                 tendril_transfer_fail_endpoint(hc, &intf->endpoints[e], TENDRIL_ERR_CONTROLLER);
             }
         }
-    }
-    uint32_t cmd = op_read(hc, OP_USBCMD);
-    if (cmd != 0xffffffff) {
-        op_write(hc, OP_USBCMD, cmd & ~(USBCMD_RS | USBCMD_INTE));
     }
 }
 

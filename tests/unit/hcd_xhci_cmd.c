@@ -456,6 +456,32 @@ static void cmd_dead(void) {
     }
 }
 
+// A controller taken for dead as it runs halts before the transfers it had
+// complete, which then no longer reach their buffers.
+static bool halted_seen;
+
+static void note_halted(struct tendril_transfer *xfer) {
+    (void)xfer;
+    halted_seen = (emu.usbsts & 1) != 0;
+}
+
+static void dead_halts_first(void) {
+    struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
+    struct tendril_interface *intf = data_interface(dev);
+    if (intf != NULL) {
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        uint8_t buf[512];
+        struct tendril_transfer xfer;
+        prepare(&xfer, in, buf, sizeof(buf));
+        xfer.timeout_ms = 10;
+        xfer.callback = note_halted;
+        halted_seen = false;
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_HANG);
+        CHECK(run_xfer(&xfer) == TENDRIL_ERR_CONTROLLER && halted_seen);
+    }
+    done(0);
+}
+
 // Rings full
 
 #define BIG_DEVICES 9
@@ -1019,6 +1045,7 @@ static const struct check_case cases[] = {
     { "recovery_fails", recovery_fails },
     { "cmd_abort", cmd_abort },
     { "abort_64bit", abort_64bit },
+    { "dead_halts_first", dead_halts_first },
     { "cmd_dead", cmd_dead },
     { "cmd_ring_full", cmd_ring_full },
     { "event_ring_full", event_ring_full },
