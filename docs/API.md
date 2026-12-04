@@ -715,13 +715,13 @@ Enumeration follows FreeBSD's `sys/dev/usb/usb_device.c` and `usb_hub.c`
 Ports and their devices go through the following too:
 
 - The port of a device that cannot be enumerated in three attempts, that its
-  hub disables six times, or whose SuperSpeed link fails six times, is given up
-  on until the device is unplugged: the drivers' `port_failed` hooks hear of
-  it, and where the port is a hub's with an indicator, it shows amber (USB 2.0
-  section 11.5.3) until then. A SuperSpeed port's link goes to eSS.Disabled,
-  so that the device comes up on USB 2.0 (USB 3.2 revision 1.1, section
-  7.5.1), and back to Rx.Detect once a USB 2.0 port of the controller loses
-  its device.
+  hub disables six times, or whose SuperSpeed link fails six times, each
+  within ten minutes of the one before, is given up on until the device is
+  unplugged: the drivers' `port_failed` hooks hear of it, and where the port
+  is a hub's with an indicator, it shows amber (USB 2.0 section 11.5.3) until
+  then. A SuperSpeed port's link goes to eSS.Disabled, so that the device
+  comes up on USB 2.0 (USB 3.2 revision 1.1, section 7.5.1), and back to
+  Rx.Detect once a USB 2.0 port of the controller loses its device.
 - A port with an over-current, its own or its hub's, loses its device, and
   nothing is enumerated on it while the over-current lasts. Once it is over,
   the port, which the over-current powered off (USB 2.0 section 11.12.5), is

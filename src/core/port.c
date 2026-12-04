@@ -215,6 +215,9 @@
 // kept the power given back for REPOWER_CALM_MS.
 #define REPOWER_BURST 3
 #define REPOWER_CALM_MS 600000
+// A port's failures count in a row while each comes within RESTART_CALM_MS of
+// the one before.
+#define RESTART_CALM_MS 600000
 #define REPOWER_DELAY_MS 60000
 #define REPOWER_DELAY_MAX_MS 3600000
 
@@ -286,6 +289,15 @@ static bool link_suspended(struct tendril_port *port) {
 
 static uint64_t elapsed_ms(uint64_t since) {
     return (tendril_now() - since) / NS_PER_MS;
+}
+
+// Counts a failure of the device on the port; whether it is one too many.
+static bool restart_limit(struct tendril_port *port) {
+    if (port->restarts != 0 && elapsed_ms(port->restart_last) >= RESTART_CALM_MS) {
+        port->restarts = 0;
+    }
+    port->restart_last = tendril_now();
+    return ++port->restarts > MAX_RESTARTS;
 }
 
 static void queue_op(struct tendril_port *port, int op) {
@@ -623,7 +635,7 @@ static void evaluate(struct tendril_port *port) {
         // error: attach the device again, as FreeBSD's sys/dev/usb/usb_hub.c
         // (BSD-2-Clause, uhub_explore) does, a few times.
         disconnect_device(port);
-        if (++port->restarts > MAX_RESTARTS) {
+        if (restart_limit(port)) {
             LOG_WARN("%s: port error, giving up", port_name(port, name, sizeof(name)));
             port->state = PORT_DISABLED;
         } else {
@@ -650,7 +662,7 @@ static void evaluate(struct tendril_port *port) {
             // Counted as the port errors above, the failures of a link that
             // keeps failing end with the device given up on.
             disconnect_device(port);
-            if (++port->restarts > MAX_RESTARTS) {
+            if (restart_limit(port)) {
                 LOG_WARN("%s: link failed", port_name(port, name, sizeof(name)));
                 give_up(port, TENDRIL_ERR_IO);
                 return;

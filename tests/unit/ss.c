@@ -806,6 +806,27 @@ static void given_up(void) {
     fake_hc_remove(hc);
 }
 
+// A link's failures hours apart, each recovered from: the device is kept, as
+// each comes long after the one before.
+static void failures_apart(void) {
+    struct tendril_hc *hc = start(NULL);
+    if (hc == NULL) {
+        return;
+    }
+    struct fake_hc_port *p = fake_hc_port(1);
+    for (size_t i = 0; i < 6; i++) {
+        fake_hc_run(hc, 3600000);
+        p->link = TENDRIL_SS_LINK_INACTIVE;
+        p->enabled = false;
+        p->change |= TENDRIL_PORT_STAT_C_LINK_STATE;
+        fake_hc_changed(hc, 1);
+        fake_hc_run(hc, 10);
+        CHECK(fake_hc_settle(hc, 5000));
+    }
+    CHECK(tendril_hc_port_device(hc, 1) != NULL);
+    fake_hc_remove(hc);
+}
+
 // A SuperSpeed device is told its isochronous delay as it is enumerated, and
 // again after a reset: a link's for each hop, and each hub's wHubDelay (USB
 // 3.2 revision 1.1, 9.4.11).
@@ -970,6 +991,7 @@ static const struct check_case cases[] = {
     { "link_edges", link_edges },
     { "polling", polling },
     { "given_up", given_up },
+    { "failures_apart", failures_apart },
     { "ss_hub", ss_hub },
     { "ss_hub_limits", ss_hub_limits },
     { "power", power }

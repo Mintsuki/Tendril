@@ -255,9 +255,10 @@ struct tendril_port {
     uint64_t pm_start;
     // The resume under way was signalled by the device.
     bool woke;
-    // Reconnects after the hub disabled the port on its own, since the last
-    // connection.
+    // Reconnects after the hub disabled the port on its own, or its SuperSpeed
+    // link failed, since the last connection, and when the last was.
     size_t restarts;
+    uint64_t restart_last;
     // SET_CONFIGURATION failed during enumeration since the last connection.
     bool config_failed;
     // The port's indicator shows amber, for a device given up on.
