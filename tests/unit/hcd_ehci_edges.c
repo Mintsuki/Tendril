@@ -296,6 +296,35 @@ static void resume_suspend_bit(void) {
     emu_ehci_remove(&emu, hc);
 }
 
+// A controller that stopped part way round the asynchronous ring resumes with
+// its state, ASYNCLISTADDR naming the next queue head (EHCI 1.0, 2.3.7).
+static void resume_position(void) {
+    simple_device(&devs[0], TENDRIL_SPEED_HIGH);
+    simple_device(&devs[1], TENDRIL_SPEED_HIGH);
+    emu_ehci_init(&emu, 2);
+    emu.async_budget = 1;
+    emu_ehci_plug(&emu, 1, &devs[0].device);
+    emu_ehci_plug(&emu, 2, &devs[1].device);
+    struct tendril_hc *hc = emu_ehci_add(&emu, false, false, 0, NULL);
+    CHECK(hc != NULL);
+    if (hc == NULL) {
+        return;
+    }
+    CHECK(emu_ehci_settle(&emu, hc, 5000));
+    bool moved = false;
+    for (size_t i = 0; i < 8 && !moved; i++) {
+        CHECK(tendril_hc_suspend(hc, false) == TENDRIL_OK);
+        hc_lock(hc);
+        int st = hc->ops->resume(hc);
+        hc_unlock(hc);
+        moved = st != TENDRIL_OK;
+        CHECK(st == TENDRIL_OK);
+        hc->suspended = false;
+        emu_ehci_run(&emu, hc, 1);
+    }
+    emu_ehci_remove(&emu, hc);
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
@@ -304,7 +333,8 @@ static const struct check_case cases[] = {
     { "iso_descs_no_memory", iso_descs_no_memory },
     { "endpoints_past_32", endpoints_past_32 },
     { "cancel_on_dead", cancel_on_dead },
-    { "resume_suspend_bit", resume_suspend_bit }
+    { "resume_suspend_bit", resume_suspend_bit },
+    { "resume_position", resume_position }
 };
 
 int main(int argc, char **argv) {

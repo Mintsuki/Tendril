@@ -2644,10 +2644,10 @@ static int ehci_resume(struct tendril_hc *hc) {
     if (op_read(hc, OP_USBSTS) == 0xffffffff) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    // Schedule addresses that no longer read back mean the controller lost
-    // power.
+    // A frame list address that no longer reads back means the controller lost
+    // power; ASYNCLISTADDR holds the next queue head wherever the controller
+    // stopped in the ring (EHCI 1.0, 2.3.7), so it tells nothing.
     if (op_read(hc, OP_PERIODICLISTBASE) != lo32(e->frame_list_dma)
-     || op_read(hc, OP_ASYNCLISTADDR) != lo32(e->async_head->dma)
      || op_read(hc, OP_CONFIGFLAG) == 0) {
         return TENDRIL_ERR_IO;
     }
