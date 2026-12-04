@@ -976,7 +976,8 @@ functions, and their asynchronous calls follow the [conventions](#conventions).
   and removes it from what it reads (HID 1.11, 5.6). `size` is at most 65534.
   **Return** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_INVALID`,
   `TENDRIL_ERR_NO_MEMORY`, or an error from submitting the request;
-  `get_report`'s `done` also receives the length read.
+  `get_report`'s `done` also receives the length read, and
+  `TENDRIL_ERR_PROTOCOL` for a reply that starts with another report ID.
 - `tendril_hid_interface()`, `tendril_hid_kinds()` (`TENDRIL_HID_KEYBOARD`,
   `_MOUSE`, `_ABSOLUTE`, `_GAMEPAD`, `_CONSUMER`, `_SYSTEM`),
   `tendril_hid_boot_protocol()`, and `tendril_hid_descriptor()` describe the

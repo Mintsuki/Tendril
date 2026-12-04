@@ -1439,6 +1439,7 @@ struct report_op {
     void *ctx;
     uint8_t *buf;
     size_t size;
+    uint8_t id;
     size_t prefix;
     void *user_buf;
 };
@@ -1447,9 +1448,15 @@ static void report_op_done(struct tendril_transfer *xfer) {
     struct report_op *op = xfer->context;
     int st = xfer->status;
     if (op->get_done != NULL) {
-        size_t n = xfer->actual > op->prefix
-                 ? MIN(xfer->actual - op->prefix, op->size)
-                 : 0;
+        // HID 1.11 7.2.1: the reply is the report as the interrupt pipe
+        // carries it, starting with its ID byte (5.6); one with another ID is
+        // not the report asked for.
+        size_t n = 0;
+        if (st == TENDRIL_OK && op->prefix != 0 && xfer->actual != 0 && op->buf[0] != op->id) {
+            st = TENDRIL_ERR_PROTOCOL;
+        } else if (xfer->actual > op->prefix) {
+            n = MIN(xfer->actual - op->prefix, op->size);
+        }
         memcpy(op->user_buf, op->buf + op->prefix, n);
         op->get_done(op->ctx, st, n);
     } else if (op->set_done != NULL) {
@@ -1469,6 +1476,7 @@ static struct report_op *report_op_new(uint8_t id, size_t size) {
     }
     op->buf = b;
     op->size = size;
+    op->id = id;
     op->prefix = id != 0 ? 1 : 0;
     b[0] = id;
     return op;
