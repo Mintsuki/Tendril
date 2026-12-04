@@ -980,7 +980,7 @@ The report descriptor parser also works on its own:
 
 | Function | Does |
 | -------- | ---- |
-| `int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_report_desc **out)` | Parses a report descriptor into `*out`. **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_MEMORY`, also past 1024 fields; or `TENDRIL_ERR_PROTOCOL` for a report over 64 KiB |
+| `int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_report_desc **out)` | Parses a report descriptor into `*out`. **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_MEMORY`, also past 1024 fields; or `TENDRIL_ERR_PROTOCOL` for a report over 64 KiB, or a Report ID of 0 or above 255 |
 | `void tendril_hid_free(struct tendril_hid_report_desc *rd)` | Frees what `tendril_hid_parse()` made |
 | `size_t tendril_hid_report_size(rd, int type, uint8_t id)` | The size in bytes of a report, without its report ID byte |
 | `uint32_t tendril_hid_extract(data, size, size_t bit_offset, size_t bit_size)`, `void tendril_hid_insert(data, size, bit_offset, bit_size, uint32_t value)` | Reads or writes a bit field of a report |

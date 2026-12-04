@@ -429,6 +429,12 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
                     break;
                 }
                 case GLOBAL_REPORT_ID: {
+                    // HID 1.11 6.2.2.7: ID 0 is reserved, and the ID is the
+                    // one byte a report starts with.
+                    if (v == 0 || v > 0xff) {
+                        st = TENDRIL_ERR_PROTOCOL;
+                        break;
+                    }
                     g->report_id = (uint8_t)v;
                     p->rd->numbered = true;
                     break;
