@@ -521,6 +521,14 @@ struct tendril_hcd_ops {
         struct tendril_device *dev,
         struct tendril_async *async
     );
+    // The device's port was reset with only endpoint 0 open: the controller
+    // takes it back to the default state, to be addressed again. NULL if
+    // nothing is needed.
+    int (*device_reset)(
+        struct tendril_hc *hc,
+        struct tendril_device *dev,
+        struct tendril_async *async
+    );
     // Endpoint 0 packet size or address changed.
     int (*ep0_update)(
         struct tendril_hc *hc,

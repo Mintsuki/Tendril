@@ -199,6 +199,7 @@
 #define TRB_RESET_ENDPOINT 14
 #define TRB_STOP_ENDPOINT 15
 #define TRB_SET_TR_DEQUEUE 16
+#define TRB_RESET_DEVICE 17
 #define TRB_TRANSFER_EVENT 32
 #define TRB_COMMAND_COMPLETION 33
 #define TRB_PORT_STATUS_CHANGE 34
@@ -577,6 +578,15 @@ static bool ring_init(struct tendril_hc *hc, struct xhci_ring *ring, size_t size
     ring->cycle = 1;
     trb_write(&ring->trbs[size - 1], ring->dma, 0, TRB_TYPE(TRB_LINK) | TRB_TC);
     return true;
+}
+
+// Empties a transfer ring, for an endpoint that starts over.
+static void ring_reset(struct xhci_ring *ring) {
+    ring->enq = 0;
+    ring->deq = 0;
+    ring->cycle = 1;
+    memset(ring->trbs, 0, (ring->size - 1) * sizeof(struct xhci_trb));
+    trb_write(&ring->trbs[ring->size - 1], ring->dma, 0, TRB_TYPE(TRB_LINK) | TRB_TC);
 }
 
 static void ring_free(struct tendril_hc *hc, struct xhci_ring *ring) {
@@ -2512,6 +2522,41 @@ static int xhci_device_address(
     return ctx_submit(hc, dev, TRB_ADDRESS_DEVICE, address_done, async, NULL);
 }
 
+static void reset_device_done(
+    struct tendril_hc *hc,
+    struct xhci_cmd *cmd,
+    int code,
+    struct xhci_trb *ev
+) {
+    struct xhci_dev *xd = xdev(cmd->dev);
+    (void)ev;
+    if (code == CC_SUCCESS) {
+        // The other endpoints are disabled, their rings left to software to
+        // free, and endpoint 0's starts over for Address Device.
+        for (size_t i = 2; i < 32; i++) {
+            if (xd->eps[i] != NULL) {
+                xd->eps[i]->ep->open = false;
+                ep_free(hc, xd->eps[i]);
+                xd->eps[i] = NULL;
+            }
+        }
+        ring_reset(&xd->eps[1]->ring);
+    }
+    tendril_async_complete(hc, cmd->async, code == CC_SUCCESS ? TENDRIL_OK : cc_status(code));
+}
+
+// Reset Device takes the slot of a device whose port was reset to the Default
+// state, as the device is: no address, and endpoint 0 alone (xHCI 1.2,
+// 4.6.11), for Address Device to address it again.
+static int xhci_device_reset(
+    struct tendril_hc *hc,
+    struct tendril_device *dev,
+    struct tendril_async *async
+) {
+    uint32_t control = TRB_TYPE(TRB_RESET_DEVICE) | TRB_SLOT(xdev(dev)->slot);
+    return cmd_submit(hc, 0, 0, control, reset_device_done, async, dev, NULL, 0);
+}
+
 static int xhci_ep0_update(
     struct tendril_hc *hc,
     struct tendril_device *dev,
@@ -2728,11 +2773,7 @@ static int xhci_endpoint_reset(
         return TENDRIL_OK;
     }
     clear_input(hc, xd);
-    xep->ring.enq = 0;
-    xep->ring.deq = 0;
-    xep->ring.cycle = 1;
-    memset(xep->ring.trbs, 0, (xep->ring.size - 1) * sizeof(struct xhci_trb));
-    trb_write(&xep->ring.trbs[xep->ring.size - 1], xep->ring.dma, 0, TRB_TYPE(TRB_LINK) | TRB_TC);
+    ring_reset(&xep->ring);
     fill_ep_ctx(hc, xd, xep);
     ctx_set(in_ctrl(hc, xd), 0, (uint32_t)1 << xep->dci);
     ctx_set(in_ctrl(hc, xd), 1, ((uint32_t)1 << 0) | ((uint32_t)1 << xep->dci));
@@ -3433,6 +3474,7 @@ const struct tendril_hcd_ops tendril_xhci_ops = {
     .port_clear_feature = xhci_port_clear_feature,
     .device_init = xhci_device_init,
     .device_address = xhci_device_address,
+    .device_reset = xhci_device_reset,
     .ep0_update = xhci_ep0_update,
     .hub_update = xhci_hub_update,
     .configure = xhci_configure,
