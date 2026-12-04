@@ -287,6 +287,28 @@ static void disable_fails(void) {
     done(0);
 }
 
+// A device unplugged while its controller dies with its Disable Slot command
+// outstanding: the slot's memory stays until the controller is reset, and the
+// restart that follows knows nothing of the device.
+static void disable_slot_dies(void) {
+    emu_xhci_init(&emu, 2, 2);
+    if (add()) {
+        model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+        CHECK(store(plug(1, &loop.device)));
+        emu.cmd_hold = true;
+        emu_xhci_plug(&emu, 1, NULL);
+        emu_xhci_run(&emu, 100);
+        size_t resets = emu.resets;
+        emu_xhci_fail(&emu, EMU_XHCI_HSE);
+        emu.cmd_hold = false;
+        emu_xhci_run(&emu, 100);
+        CHECK(emu.resets > resets && !glue_logged("left enabled"));
+        model_loop_init(&loop2, TENDRIL_SPEED_HIGH);
+        CHECK(store(plug(2, &loop2.device)));
+    }
+    done(0);
+}
+
 // The commands of halt recovery and cancellation failing.
 static void recovery_fails(void) {
     struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
@@ -706,6 +728,24 @@ static void deferred_death(void) {
     done(0);
 }
 
+// The controller removed while a configuration change's Configure Endpoint
+// waits: the change fails, undone, and the endpoints it was to add are given
+// back with those it was to drop.
+static void removed_configuring(void) {
+    struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
+    struct tendril_interface *intf = data_interface(dev);
+    if (intf != NULL) {
+        struct op op = { false, 0 };
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_CONFIGURE_ENDPOINT, 0, EMU_XHCI_HANG);
+        CHECK(tendril_interface_set_alt(intf, 0, op_done, &op) == TENDRIL_OK);
+        emu_xhci_run(&emu, 5);
+        tendril_hc_remove(hc);
+        hc = NULL;
+        CHECK(op.done && op.status != TENDRIL_OK);
+    }
+    done(0);
+}
+
 // A controller found taken away before it starts.
 static void gone_at_start(void) {
     emu_xhci_init(&emu, 2, 2);
@@ -946,6 +986,7 @@ static const struct check_case cases[] = {
     { "configure_fails", configure_fails },
     { "hub_fails", hub_fails },
     { "disable_fails", disable_fails },
+    { "disable_slot_dies", disable_slot_dies },
     { "recovery_fails", recovery_fails },
     { "cmd_abort", cmd_abort },
     { "cmd_dead", cmd_dead },
@@ -954,6 +995,7 @@ static const struct check_case cases[] = {
     { "stray_events", stray_events },
     { "deferrals", deferrals },
     { "deferred_death", deferred_death },
+    { "removed_configuring", removed_configuring },
     { "gone_at_start", gone_at_start },
     { "alloc_start", alloc_start },
     { "alloc_device", alloc_device },

@@ -255,6 +255,9 @@
 #define CC_STOPPED_SHORT 28
 #define CC_ISOCH_BUFFER_OVERRUN 31
 #define CC_SPLIT_TRANSACTION 36
+// Not one the controller gives: the code of the commands still outstanding
+// when it dies, which end with it.
+#define CC_DEAD 256
 
 // Endpoint context states and types
 #define EP_STATE_DISABLED 0
@@ -721,7 +724,8 @@ static int cc_status(int code) {
         }
         case CC_TRB:
         case CC_PARAMETER:
-        case CC_CONTEXT_STATE: {
+        case CC_CONTEXT_STATE:
+        case CC_DEAD: {
             return TENDRIL_ERR_CONTROLLER;
         }
         default: {
@@ -860,6 +864,26 @@ static void cmd_ring_stopped(struct tendril_hc *hc) {
     ring_doorbell(hc, 0, 0, 0);
 }
 
+// Hands a command taken off the lists to its handler, and lets the next
+// operation on the device's input context run where the command read it.
+static void cmd_end(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, struct xhci_trb *ev) {
+    struct tendril_device *dev = cmd->dev;
+    bool input = reads_input(cmd->control);
+    cmd->done(hc, cmd, code, ev);
+    // done() may have queued an embedded command anew.
+    if (!cmd->embedded) {
+        tendril_free(cmd, sizeof(struct xhci_cmd));
+    }
+    if (input) {
+        struct xhci_dev *xd = dev->hcd;
+        xd->ctx_busy = false;
+        // A dead controller fails those waiting instead.
+        if (!hc->dead) {
+            ctx_next(hc, xd);
+        }
+    }
+}
+
 static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev) {
     struct xhci *x = xhci_of(hc);
     size_t index = ring_index(&x->cmd, trb_param(ev));
@@ -890,18 +914,7 @@ static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev
                 tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
             }
         }
-        struct tendril_device *dev = cmd->dev;
-        bool input = reads_input(cmd->control);
-        cmd->done(hc, cmd, code, ev);
-        // done() may have queued an embedded command anew.
-        if (!cmd->embedded) {
-            tendril_free(cmd, sizeof(struct xhci_cmd));
-        }
-        if (input) {
-            struct xhci_dev *xd = dev->hcd;
-            xd->ctx_busy = false;
-            ctx_next(hc, xd);
-        }
+        cmd_end(hc, cmd, code, ev);
         cmd_push(hc);
         return;
     }
@@ -1136,6 +1149,10 @@ static int xhci_endpoint_reset(
 
 static void recovery_over(struct tendril_hc *hc, struct xhci_ep *xep) {
     xep->recovering = false;
+    // A dead controller fails what is left, and what waits.
+    if (hc->dead) {
+        return;
+    }
     if (any_cancelled(xep)) {
         start_stop(hc, xep);
         return;
@@ -1154,6 +1171,11 @@ static void recovery_over(struct tendril_hc *hc, struct xhci_ep *xep) {
 }
 
 static void sweep(struct tendril_hc *hc, struct xhci_ep *xep) {
+    // A dead controller fails the endpoint's transfers itself.
+    if (hc->dead) {
+        recovery_over(hc, xep);
+        return;
+    }
     size_t issued = 0;
     if (xep->num_streams == 0) {
         issued += sweep_ring(hc, xep, &xep->ring, 0);
@@ -1180,7 +1202,7 @@ static void set_deq_done(
     struct xhci_ring *ring = stream == 0 ? &xep->ring : &xep->streams[stream];
     if (code == CC_SUCCESS) {
         ring->deq = cmd->arg & 0xffff;
-    } else {
+    } else if (code != CC_DEAD) {
         LOG_WARN("xHCI: Set TR Dequeue Pointer failed with code %u", code);
     }
     if (xep->pending_set_deq != 0 && --xep->pending_set_deq != 0) {
@@ -1193,7 +1215,7 @@ static void stop_done(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, str
     struct xhci_ep *xep = cmd->xep;
     (void)ev;
     xep->stopping = false;
-    if (code != CC_SUCCESS && code != CC_CONTEXT_STATE) {
+    if (code != CC_SUCCESS && code != CC_CONTEXT_STATE && code != CC_DEAD) {
         LOG_WARN("xHCI: Stop Endpoint failed with code %u", code);
     }
     if (xep->recovering) {
@@ -1222,7 +1244,7 @@ static void reset_ep_done(
 ) {
     struct xhci_ep *xep = cmd->xep;
     (void)ev;
-    if (code != CC_SUCCESS && code != CC_CONTEXT_STATE) {
+    if (code != CC_SUCCESS && code != CC_CONTEXT_STATE && code != CC_DEAD) {
         LOG_WARN("xHCI: Reset Endpoint failed with code %u", code);
     }
     sweep(hc, xep);
@@ -1545,16 +1567,13 @@ static void ctx_fail(struct tendril_hc *hc, struct xhci_dev *xd, int status) {
     }
 }
 
+// Each command ends through its handler, as one that failed, which undoes or
+// finishes what it was for; with the controller dead, none queues another.
 static void fail_cmds(struct tendril_hc *hc, struct tendril_list *list) {
     while (!list_empty(list)) {
         struct xhci_cmd *cmd = CONTAINER_OF(list->next, struct xhci_cmd, node);
         list_del(&cmd->node);
-        if (cmd->async != NULL) {
-            tendril_async_complete(hc, cmd->async, TENDRIL_ERR_CONTROLLER);
-        }
-        if (!cmd->embedded) {
-            tendril_free(cmd, sizeof(struct xhci_cmd));
-        }
+        cmd_end(hc, cmd, CC_DEAD, NULL);
     }
 }
 
@@ -3032,11 +3051,14 @@ static void disable_slot_done(
         dev_free_mem(hc, xd);
     } else {
         // Aborted, or refused, the command left the slot enabled, and its
-        // contexts and rings the controller's (xHCI 1.2, 4.6.1.2).
-        LOG_WARN(
-            "xHCI: Disable Slot failed with code %u, slot %u left enabled",
-            (unsigned int)code, (unsigned int)xd->slot
-        );
+        // contexts and rings the controller's (xHCI 1.2, 4.6.1.2), as a
+        // controller that died leaves them until it is reset.
+        if (code != CC_DEAD) {
+            LOG_WARN(
+                "xHCI: Disable Slot failed with code %u, slot %u left enabled",
+                (unsigned int)code, (unsigned int)xd->slot
+            );
+        }
         // The device's own structures go, and the slot's memory stays.
         for (size_t i = 0; i < 32; i++) {
             struct xhci_ep *xep = xd->eps[i];
@@ -3440,6 +3462,10 @@ static void suspend_stop_done(
     struct xhci_trb *ev
 ) {
     (void)ev;
+    if (code == CC_DEAD) {
+        tendril_async_complete(hc, cmd->async, cc_status(code));
+        return;
+    }
     if (code != CC_SUCCESS && code != CC_CONTEXT_STATE) {
         LOG_DEBUG("xHCI: Stop Endpoint for a suspend failed with code %u", code);
     }
