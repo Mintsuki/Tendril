@@ -485,6 +485,13 @@ runs callbacks, one at a time.
 - Calls for one controller must not overlap, except when nested from within its
   callbacks.
 - It can busy-wait briefly, for port resets.
+- A controller that fails, on a host system error or another error it reports
+  as fatal, or a command that it neither completes nor aborts in time, is reset
+  and started again by the outermost call, once the callbacks of the failure
+  have run: drivers see `disconnect` for every device, and its devices are
+  enumerated anew. It is restarted up to three times in a row, a failure ten
+  minutes or more after its last start ending the row, and then stays dead.
+  Each restart takes as long as `tendril_hc_add()`.
 
 #### `void tendril_hc_wait(struct tendril_hc *hc, volatile bool *flag)`
 

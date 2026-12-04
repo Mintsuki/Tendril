@@ -571,6 +571,12 @@ struct tendril_hc {
     bool removing;
     // Stopped for system sleep by tendril_hc_suspend().
     bool suspended;
+    // When the controller last started, or failed to, and the restarts after a
+    // failure since one that came RESTART_CALM_MS or more after its start.
+    uint64_t started;
+    size_t restarts;
+    // tendril_hc_poll() calls under way, nested from within callbacks.
+    size_t polling;
     struct tendril_hub root;
     struct tendril_list devices;
     uint32_t addresses[4];

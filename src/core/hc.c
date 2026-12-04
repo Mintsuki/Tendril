@@ -367,6 +367,7 @@ int tendril_hc_add(const struct tendril_hc_config *config, struct tendril_hc **o
         return st;
     }
 
+    hc->started = tendril_now();
     hc_lock(hc);
     tendril_roothub_changed(hc, 0);
     hc_unlock(hc);
@@ -615,9 +616,9 @@ int tendril_hc_suspend(struct tendril_hc *hc, bool wake) {
     return st;
 }
 
-// After a loss of power: everything is gone, so it all starts over.
+// After a loss of power or a failure: everything is gone, so it all starts
+// over.
 static int restart(struct tendril_hc *hc) {
-    LOG_WARN("%s controller lost its state during sleep, restarting it", hc->ops->name);
     teardown(hc);
     // Whatever is still queued belonged to the controller state just freed.
     list_init(&hc->work);
@@ -632,6 +633,7 @@ static int restart(struct tendril_hc *hc) {
         pci_enable(hc);
     }
     int st = hc->ops->start(hc);
+    hc->started = tendril_now();
     if (st != TENDRIL_OK) {
         LOG_ERROR("%s controller failed to restart: %s", hc->ops->name, tendril_status_str(st));
         hc->dead = true;
@@ -665,6 +667,7 @@ int tendril_hc_resume(struct tendril_hc *hc) {
     }
     hc_unlock(hc);
     if (st == TENDRIL_ERR_IO) {
+        LOG_WARN("%s controller lost its state during sleep, restarting it", hc->ops->name);
         return restart(hc);
     }
     if (st != TENDRIL_OK) {
@@ -681,8 +684,28 @@ bool tendril_hc_irq(struct tendril_hc *hc) {
     return hc->ops->irq(hc);
 }
 
+// A controller that fails is started again up to MAX_RESTARTS times in a row,
+// a failure RESTART_CALM_MS or more after its last start ending the row, and
+// stays dead past that.
+#define MAX_RESTARTS 3
+#define RESTART_CALM_MS 600000
+
+// Whether a controller that failed is to be started again. Lock held.
+static bool restart_due(struct tendril_hc *hc) {
+    if (!hc->dead || hc->removing || hc->suspended || hc->polling != 0
+     || hc->restarts == MAX_RESTARTS) {
+        return false;
+    }
+    if (tendril_now() - hc->started >= RESTART_CALM_MS * NS_PER_MS) {
+        hc->restarts = 0;
+    }
+    hc->restarts++;
+    return true;
+}
+
 uint64_t tendril_hc_poll(struct tendril_hc *hc) {
     hc_lock(hc);
+    hc->polling++;
     if (!hc->dead) {
         hc->ops->poll(hc);
     }
@@ -701,8 +724,19 @@ uint64_t tendril_hc_poll(struct tendril_hc *hc) {
         hc_lock(hc);
         if (list_empty(&hc->work)) {
             uint64_t deadline = next_deadline(hc);
+            hc->polling--;
+            // The outermost call starts a failed controller again, once the
+            // callbacks of its failure have run.
+            bool again = restart_due(hc);
             hc_unlock(hc);
-            return deadline;
+            if (!again) {
+                return deadline;
+            }
+            LOG_WARN("%s controller failed, restarting it", hc->ops->name);
+            (void)restart(hc);
+            hc_lock(hc);
+            hc->polling++;
+            continue;
         }
         struct tendril_work *w = CONTAINER_OF(hc->work.next, struct tendril_work, node);
         list_del(&w->node);

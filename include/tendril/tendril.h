@@ -285,7 +285,10 @@ bool tendril_hc_irq(struct tendril_hc *hc);
 // Processes completions, port changes and timers, and invokes callbacks.
 // Returns the time, per tendril_glue_time_ns(), by which it must be called
 // again, or UINT64_MAX. Calls for one controller must not overlap, except when
-// nested from within callbacks.
+// nested from within callbacks. The outermost call resets and starts again a
+// controller that failed, its devices enumerated anew, up to three times in a
+// row, a failure ten minutes or more after its last start ending the row; it
+// then stays dead.
 uint64_t tendril_hc_poll(struct tendril_hc *hc);
 
 // Calls tendril_hc_poll() until *flag becomes true.
