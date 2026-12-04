@@ -1743,8 +1743,10 @@ static void done_later(struct tendril_serial *port) {
 }
 
 static void op_finish(struct tendril_serial *port, struct serial_op *op) {
-    if (op->sets_line && op->status != TENDRIL_OK && op->line_seq == port->line_seq) {
-        port->config = op->old_line;
+    if (op->sets_line && op->status == TENDRIL_OK) {
+        port->line_taken = op->new_line;
+    } else if (op->sets_line && op->line_seq == port->line_seq) {
+        port->config = port->line_taken;
     }
     if (port->in_call != 0) {
         list_add_tail(&port->done_ops, &op->node);
@@ -2907,6 +2909,7 @@ static bool serial_probe(struct tendril_interface *intf) {
     port->config.data_bits = 8;
     port->config.parity = TENDRIL_SERIAL_PARITY_NONE;
     port->config.stop_bits = TENDRIL_SERIAL_STOP_1;
+    port->line_taken = port->config;
     port->dtr = true;
     port->rts = true;
     list_init(&port->ops);
@@ -3127,7 +3130,7 @@ int tendril_serial_configure(
         cp_lines(port, op);
     }
     op->sets_line = true;
-    op->old_line = old;
+    op->new_line = *config;
     op->line_seq = ++port->line_seq;
     int st = op_queue_call(port, op);
     if (st != TENDRIL_OK) {

@@ -2523,6 +2523,15 @@ static void line_restore(void) {
     CHECK(finish(hc, b) == TENDRIL_ERR_STALL && a->status == TENDRIL_OK);
     CHECK(set_break(hc, ps, true) == TENDRIL_OK);
     EXPECT_REQUEST(0x04, 0x4207, 0);
+
+    // Both failing go back to the line the device took last.
+    CHECK(set_break(hc, ps, false) == TENDRIL_OK);
+    model_serial_fault_request(&sm, 0x04, TENDRIL_ERR_STALL)->count = 2;
+    CHECK(async_configure(ps, &a, 9600, 8, P_ODD, S_2, false) == TENDRIL_OK);
+    CHECK(async_configure(ps, &b, 9600, 8, P_MARK, S_1, false) == TENDRIL_OK);
+    CHECK(finish(hc, b) == TENDRIL_ERR_STALL && a->status == TENDRIL_ERR_STALL);
+    CHECK(set_break(hc, ps, true) == TENDRIL_OK);
+    EXPECT_REQUEST(0x04, 0x4207, 0);
     CHECK(inside == 0);
     CHECK_MODEL();
 out:
