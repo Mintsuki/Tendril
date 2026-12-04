@@ -2585,10 +2585,21 @@ static void rndis_indicate(struct tendril_net *net, const uint8_t msg[static 12]
 }
 
 // Answers the device's REMOTE_NDIS_KEEPALIVE_MSG ([MS-RNDIS] v20130118,
-// 3.1.5.9). It goes out once the current exchange ends.
+// 3.1.5.9). It goes out once the current exchange ends; an answer still
+// waiting answers the latest instead, so that a device that keeps sending them
+// cannot grow the queue.
 static void rndis_keepalive_reply(struct tendril_net *net, uint32_t id) {
-    struct net_op *op = rndis_alloc(RNDIS_KEEPALIVE_MSG | RNDIS_CMPLT, RNDIS_KEEPALIVE_CMPLT_LEN);
+    struct tendril_list *it;
+    struct net_op *op;
 
+    LIST_FOR_EACH(it, &net->ops) {
+        op = CONTAINER_OF(it, struct net_op, node);
+        if (op->rndis_type == (RNDIS_KEEPALIVE_MSG | RNDIS_CMPLT)) {
+            put_le32(op->data + 8, id);
+            return;
+        }
+    }
+    op = rndis_alloc(RNDIS_KEEPALIVE_MSG | RNDIS_CMPLT, RNDIS_KEEPALIVE_CMPLT_LEN);
     if (op == NULL) {
         return;
     }
