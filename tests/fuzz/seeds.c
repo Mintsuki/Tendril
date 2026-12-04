@@ -24,14 +24,15 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
 
-// Writes seed inputs for the fuzzers into the directories given. Each device
-// seed is recorded from a model run as the device fuzzer runs the stream, so
-// its answers come in the order the core asks for them.
+// Writes seed inputs for the fuzzers. Each device seed is recorded from a
+// model run as the device fuzzer runs the stream, so its answers come in the
+// order the core asks for them.
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <tendril/tendril.h>
 #include <host/exercise.h>
@@ -179,13 +180,44 @@ static bool parse_seeds(const char *dir) {
     return ok;
 }
 
+// Operations for fuzz_ops: pairs of an operation and its argument.
+static bool ops_seeds(const char *dir) {
+    // The hub on root port 1, a keyboard behind it suspended and woken, then
+    // unplugged.
+    static const uint8_t hub[] = {
+        0, 0x04, 4, 250, 2, 0x00, 4, 250, 5, 0x81, 4, 100, 7, 0x00, 4, 100,
+        3, 0x00, 4, 100, 1, 0x00
+    };
+    // The loopback device reset, reconfigured, put in another alternate
+    // setting, through a system sleep, and failed with its controller.
+    static const uint8_t loop[] = {
+        0, 0x02, 4, 250, 8, 0x00, 4, 100, 9, 0x40, 4, 100, 14, 0x80, 4, 50,
+        13, 0x01, 4, 100, 12, 0x5a, 4, 250
+    };
+    // An over-current on the hub port of a mouse.
+    static const uint8_t over_current[] = {
+        0, 0x13, 4, 250, 2, 0x11, 4, 250, 10, 0x81, 4, 250, 10, 0x01, 4, 250
+    };
+    bool ok = write_file(dir, "hub", hub, sizeof(hub));
+    ok &= write_file(dir, "loop", loop, sizeof(loop));
+    ok &= write_file(dir, "over-current", over_current, sizeof(over_current));
+    return ok;
+}
+
+// Writes each fuzzer's seeds into the directory of its name under the one
+// given.
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "usage: seeds fuzz_device-dir fuzz_hid_parse-dir\n");
-        return 2;
+    if (argc != 2) {
+        fprintf(stderr, "usage: seeds directory\n");
+        return EXIT_FAILURE;
     }
-    bool ok = hid_seeds(argv[1]);
-    ok &= hub_seed(argv[1]);
-    ok &= parse_seeds(argv[2]);
-    return ok ? 0 : 1;
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s/fuzz_device", argv[1]);
+    bool ok = hid_seeds(dir);
+    ok &= hub_seed(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_hid_parse", argv[1]);
+    ok &= parse_seeds(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_ops", argv[1]);
+    ok &= ops_seeds(dir);
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

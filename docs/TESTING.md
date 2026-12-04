@@ -72,10 +72,18 @@ that the standard handling leaves to the device. Each driver that attaches to
 it is put through its asynchronous calls, and when the controller is removed,
 everything must have been given back.
 
+`fuzz_ops` puts a controller with a hub, HID devices, and loopback devices
+through a sequence of operations that its input picks: plugging devices in
+and out of the root ports and the hub, suspending, waking, resetting, and
+reconfiguring them, over-currents on the hub's ports, allocations and the
+controller failing, and system sleep. Everything is unplugged at the end, and
+everything must again have been given back.
+
 The seeds come from the models: `make seeds` runs each through the same
 three seconds with its answers recorded in the stream's format, so that each
 seed takes its device as far as the model does. A seed that a stream replays
-differently from its model is reported as it is written.
+differently from its model is reported as it is written. `fuzz_ops` starts
+from a few sequences of operations.
 
 ## Writing tests
 

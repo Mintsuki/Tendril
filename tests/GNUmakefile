@@ -80,8 +80,8 @@ $(OUT)/seeds: $(OUT)/fuzz/seeds.o $(HOST_OBJ) $(LIB_OBJ)
 # Seed corpora, made from the models.
 seeds:
 	$(MAKE) -j$(JOBS) VARIANT=asan-clang $(BUILD)/asan-clang/seeds
-	mkdir -p $(BUILD)/seeds/fuzz_device $(BUILD)/seeds/fuzz_hid_parse
-	$(BUILD)/asan-clang/seeds $(BUILD)/seeds/fuzz_device $(BUILD)/seeds/fuzz_hid_parse
+	mkdir -p $(addprefix $(BUILD)/seeds/,$(FUZZERS))
+	$(BUILD)/asan-clang/seeds $(BUILD)/seeds
 
 units: $(addprefix $(OUT)/bin/,$(UNITS))
 fuzzers: $(addprefix $(OUT)/fuzz/bin/,$(FUZZERS))
