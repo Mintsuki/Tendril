@@ -1020,6 +1020,52 @@ static void iso_errors(void) {
     stop();
 }
 
+// Cancelled before any of its frames, and part way through: the packets that
+// never went are missed, and move nothing. The controller takes interrupts, so
+// its timer runs the frames out.
+static void iso_cancels(void) {
+    static struct iso a;
+    setup();
+    emu.irq = true;
+    iso_gadget(TENDRIL_SPEED_FULL);
+    if (start(&gadget.device)) {
+        struct tendril_interface *intf = interface(1, 0, 0);
+        struct tendril_endpoint *in = endpoint(intf, 0x81);
+        struct tendril_endpoint *out = endpoint(intf, 0x02);
+        CHECK(iso_submit(&a, in, got, 4, 192, frame_now() + 50) == TENDRIL_OK);
+        tendril_transfer_cancel(&a.xfer);
+        CHECK(wait_xfer(&a.xfer) == TENDRIL_ERR_CANCELLED);
+        CHECK(packets_are(&a, TENDRIL_ERR_MISSED, 0) && a.xfer.actual == 0);
+        CHECK(iso_submit(&a, out, sent, 4, 192, frame_now() + 50) == TENDRIL_OK);
+        tendril_transfer_cancel(&a.xfer);
+        CHECK(wait_xfer(&a.xfer) == TENDRIL_ERR_CANCELLED);
+        CHECK(packets_are(&a, TENDRIL_ERR_MISSED, 0) && gadget.out_packets[2] == 0);
+        CHECK(iso_submit(&a, in, got, 20, 192, frame_now() + 2) == TENDRIL_OK);
+        emu_uhci_run(&emu, 8);
+        tendril_transfer_cancel(&a.xfer);
+        CHECK(wait_xfer(&a.xfer) == TENDRIL_ERR_CANCELLED);
+        CHECK(a.packets[0].status == TENDRIL_OK && a.packets[0].actual == 100);
+        CHECK(a.packets[19].status == TENDRIL_ERR_MISSED && a.packets[19].actual == 0);
+        // The device had nothing for the packets that went, and one failed.
+        gadget.in_left[1] = 0;
+        fault(EMU_UHCI_FAULT_TIMEOUT, 1, EMU_UHCI_PID_IN, 1, 1);
+        CHECK(iso_submit(&a, in, got, 20, 192, frame_now() + 2) == TENDRIL_OK);
+        emu_uhci_run(&emu, 8);
+        tendril_transfer_cancel(&a.xfer);
+        CHECK(wait_xfer(&a.xfer) == TENDRIL_ERR_CANCELLED);
+        CHECK(a.packets[0].status == TENDRIL_ERR_MISSED && a.packets[1].status == TENDRIL_ERR_IO);
+        CHECK(a.xfer.actual == 0);
+        // A bulk transfer cancelled, its queue off the schedule until the
+        // timer sees the frames go by.
+        struct tendril_transfer x;
+        CHECK(submit(&x, endpoint(intf, 0x84), got, 64, 0) == TENDRIL_OK);
+        emu_uhci_run(&emu, 5);
+        tendril_transfer_cancel(&x);
+        CHECK(wait_xfer(&x) == TENDRIL_ERR_CANCELLED);
+    }
+    stop();
+}
+
 static void iso_limits(void) {
     static struct iso a;
     static struct tendril_iso_packet many[1025];
@@ -1276,6 +1322,7 @@ static const struct check_case cases[] = {
     { "submit_allocations", submit_allocations },
     { "isochronous", isochronous },
     { "iso_errors", iso_errors },
+    { "iso_cancels", iso_cancels },
     { "iso_limits", iso_limits },
     { "configure_allocations", configure_allocations },
     { "setup_allocations", setup_allocations },

@@ -161,6 +161,7 @@
    | TD_STATUS_STALLED)
 // Lengths are stored minus one, so 7FFh means none.
 #define TD_ACTLEN(s) (((s) + 1) & (uint32_t)0x7ff)
+#define TD_ACTLEN_NONE ((uint32_t)0x7ff)
 
 #define PID_IN ((uint32_t)0x69)
 #define PID_OUT ((uint32_t)0xe1)
@@ -921,7 +922,8 @@ static int submit_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
         td->frame = frame + (uint32_t)i * spacing;
         td->buffer = le((uint32_t)addr);
         td->token = le(td_token(ep, in ? PID_IN : PID_OUT, len, 0));
-        td->status = le(TD_ACTIVE | TD_IOS | (i == n - 1 ? TD_IOC : 0));
+        // A packet that never goes reads as having moved nothing.
+        td->status = le(TD_ACTIVE | TD_IOS | (i == n - 1 ? TD_IOC : 0) | TD_ACTLEN_NONE);
         if (prev != NULL) {
             prev->sw_next = td;
         } else {
