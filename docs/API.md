@@ -1059,9 +1059,10 @@ interface, and call management over it, are found the way it finds them.
   **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_INVALID`
   (shorter than 14 bytes or longer than `tendril_net_max_frame()`), or
   `TENDRIL_ERR_NO_MEMORY`. Frames go out in order; while the device is
-  suspended, they wait for it to resume. RNDIS adapters take and deliver frames
-  of at most 2046 bytes, the limit of FreeBSD's `sys/dev/usb/net/if_urndis.c`
-  (ISC license).
+  suspended, they wait for it to resume. A frame the adapter has not taken 5
+  seconds after it began going out completes with `TENDRIL_ERR_TIMEOUT`. RNDIS
+  adapters take and deliver frames of at most 2046 bytes, the limit of
+  FreeBSD's `sys/dev/usb/net/if_urndis.c` (ISC license).
 - `tendril_net_set_filter()` and `tendril_net_set_multicast()` **return**
   `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_UNSUPPORTED` if the
   adapter cannot filter, `TENDRIL_ERR_INVALID` for more addresses than

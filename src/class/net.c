@@ -137,6 +137,7 @@
 #include "../core.h"
 
 #define CTRL_TIMEOUT_MS 5000
+#define TX_TIMEOUT_MS 5000
 #define ECM_RX_XFERS 8
 #define ECM_TX_XFERS 8
 #define NCM_RX_XFERS 2
@@ -2091,6 +2092,9 @@ static int tx_submit(struct tendril_net *net, struct net_tx *tx) {
     xfer->buffer = buf;
     xfer->length = len;
     xfer->flags = flags;
+    // A function that stops taking data would otherwise hold every slot for
+    // good, its frames never completing.
+    xfer->timeout_ms = TX_TIMEOUT_MS;
     xfer->callback = tx_done;
     xfer->context = tx;
     status = tendril_transfer_submit(xfer);
