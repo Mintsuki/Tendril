@@ -705,6 +705,17 @@ static void clear_done(struct tendril_port *port) {
 
 // Reset
 
+// The device a reset was for did not come back: the device layer hears of it,
+// and the port, which lets the device go, enumerates whatever is there anew.
+static void device_reset_lost(struct tendril_port *port, int status) {
+    port->device_reset = false;
+    pm_complete(port, status);
+    disconnect_device(port);
+    port->state = PORT_IDLE;
+    port->kick = true;
+    port_idle(port);
+}
+
 static void reset_failed(struct tendril_port *port, int status) {
     char name[32];
     LOG_WARN(
@@ -712,6 +723,10 @@ static void reset_failed(struct tendril_port *port, int status) {
         port_name(port, name, sizeof(name)), tendril_status_str(status)
     );
     release_slot(port);
+    if (port->device_reset) {
+        device_reset_lost(port, status);
+        return;
+    }
     retry_later(port, status);
 }
 
@@ -732,7 +747,8 @@ static void start_reset(struct tendril_port *port) {
     }
     port->state = PORT_RESET;
     port->reset_start = tendril_now();
-    port->reset_issued = !port->superspeed || port->warm;
+    // A device already in U0 takes a hot reset (USB 3.2 revision 1.1, 7.4.2).
+    port->reset_issued = !port->superspeed || port->warm || port->device_reset;
     if (!port->reset_issued) {
         // USB3 ports enable themselves once the link trains.
         start_status(port, OP_RESET_STATUS);
@@ -747,6 +763,10 @@ static void reset_complete(struct tendril_port *port) {
     if (!connected(port)) {
         LOG_DEBUG("%s: device left during reset", port_name(port, name, sizeof(name)));
         release_slot(port);
+        if (port->device_reset) {
+            device_reset_lost(port, TENDRIL_ERR_NO_DEVICE);
+            return;
+        }
         port->state = PORT_IDLE;
         port_idle(port);
         return;
@@ -816,6 +836,44 @@ static void reset_clear_done(struct tendril_port *port) {
     if (!clear_next(port, OP_RESET_CLEAR)) {
         reset_complete(port);
     }
+}
+
+// The device a reset was for came back, and takes the enumeration slot over
+// until it has its address again: a device at another speed is taken for
+// another.
+static void device_reset_done(struct tendril_port *port) {
+    struct tendril_hc *hc = port_hc(port);
+    struct tendril_device *dev = port->device;
+    char name[32];
+
+    if (dev == NULL || dev->speed != port->st.speed) {
+        LOG_INFO("%s: device back at another speed", port_name(port, name, sizeof(name)));
+        release_slot(port);
+        device_reset_lost(port, TENDRIL_ERR_NO_DEVICE);
+        return;
+    }
+    port->device_reset = false;
+    port->state = PORT_ATTACHED;
+    hc_lock(hc);
+    hc->enum_dev = dev;
+    hc_unlock(hc);
+    pm_complete(port, TENDRIL_OK);
+    port_idle(port);
+}
+
+void tendril_port_reenumerate(struct tendril_device *dev) {
+    struct tendril_port *port = dev->port;
+    struct tendril_hc *hc = port_hc(port);
+
+    if (port->device != dev) {
+        tendril_device_disconnect(dev);
+        return;
+    }
+    disconnect_device(port);
+    port->state = PORT_IDLE;
+    hc_lock(hc);
+    tendril_port_kick(port);
+    hc_unlock(hc);
 }
 
 // Enumeration results
@@ -900,6 +958,19 @@ static void pm_start(struct tendril_port *port) {
         port->state = PORT_RESUME_DELAY;
         port->woke = false;
         port_wait(port, RESUME_DELAY_MS);
+        return;
+    }
+    if (request == PORT_PM_RESET) {
+        if (port->state != PORT_ATTACHED || port->device == NULL) {
+            pm_complete(port, port->device == NULL ? TENDRIL_ERR_NO_DEVICE : TENDRIL_ERR_BUSY);
+            port_idle(port);
+            return;
+        }
+        // The reset waits for the enumeration slot, as the device answers at
+        // the default address once it is over.
+        port->device_reset = true;
+        port->warm = false;
+        enum_request(port);
         return;
     }
     port_idle(port);
@@ -1082,6 +1153,10 @@ static void port_timer(struct tendril_work *work) {
             break;
         }
         case PORT_RECOVERY: {
+            if (port->device_reset) {
+                device_reset_done(port);
+                break;
+            }
             struct tendril_device *dev = tendril_device_alloc(hc, port, port->st.speed);
             if (dev == NULL) {
                 release_slot(port);
@@ -1257,8 +1332,8 @@ void tendril_port_stop(struct tendril_port *port) {
     if (hc->enum_port == port && hc->enum_dev == NULL) {
         enum_release_locked(hc);
     }
-    // The device layer's request, which may be waiting on the timer, is
-    // answered now, as nothing else would answer it.
+    // The device layer's request, which may be waiting on the timer or for the
+    // enumeration slot, is answered now, as nothing else would answer it.
     struct tendril_async *async = port->pm_async;
     if (async != NULL) {
         port->pm_async = NULL;

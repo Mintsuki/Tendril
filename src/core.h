@@ -210,6 +210,7 @@ struct tendril_port_status {
 #define PORT_PM_NONE 0
 #define PORT_PM_SUSPEND 1
 #define PORT_PM_RESUME 2
+#define PORT_PM_RESET 3
 
 struct tendril_hub;
 
@@ -245,9 +246,12 @@ struct tendril_port {
     bool warm;
     bool reset_issued;
     bool enum_failed;
-    // Suspend or resume requested by the device layer, completing pm_async.
+    // Suspend, resume, or reset requested by the device layer, completing
+    // pm_async.
     int pm_request;
     struct tendril_async *pm_async;
+    // The reset under way is of the device on the port, which stays.
+    bool device_reset;
     uint64_t pm_start;
     // The resume under way was signalled by the device.
     bool woke;
@@ -328,9 +332,12 @@ struct tendril_hub {
 void tendril_port_kick(struct tendril_port *port);
 void tendril_port_init(struct tendril_port *port, struct tendril_hub *hub, size_t number);
 void tendril_port_stop(struct tendril_port *port);
-// Suspends or resumes the port's device, completing `async` with the lock
-// held.
+// Suspends, resumes, or resets the port's device, completing `async` with the
+// lock held. A reset holds the enumeration slot, which it hands to the device.
 void tendril_port_pm(struct tendril_port *port, int request, struct tendril_async *async);
+// Takes away a device that its reset did not bring back as it was, its port
+// enumerating whatever is there anew.
+void tendril_port_reenumerate(struct tendril_device *dev);
 bool tendril_port_idle(struct tendril_port *port);
 // A device may connect to the port within TSVLD_CON_PWD of its power being
 // good, and its hub take TDCNN to see it: tendril_hc_ready() waits that long,
@@ -467,6 +474,10 @@ struct tendril_device {
     // While a configuration change runs, the only transfer the device takes is
     // its own.
     struct tendril_transfer *config_xfer;
+    // A reset is under way, which the others submitted meanwhile wait for in
+    // `parked`.
+    bool resetting;
+    struct tendril_list parked;
     // Power management: the link is suspended, or an operation is changing
     // that.
     bool suspended;
@@ -691,6 +702,9 @@ void tendril_transfer_cancel_locked(
     struct tendril_transfer *xfer,
     int status
 );
+// Hands the device's parked transfers to the controller, or fails those it
+// cannot take now; lock held.
+void tendril_transfers_unpark(struct tendril_device *dev);
 
 // Address allocation for controllers without address assignment.
 uint8_t tendril_address_alloc(struct tendril_hc *hc);

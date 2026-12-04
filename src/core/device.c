@@ -384,6 +384,7 @@ struct tendril_device *tendril_device_alloc(
     dev->speed = speed;
     dev->active_config = SIZE_MAX;
     list_init(&dev->node);
+    list_init(&dev->parked);
     tendril_async_init(&dev->async, dev_async_work);
     tendril_timer_init(&dev->timer, dev_timer_work);
     if (parent != NULL) {
@@ -1926,6 +1927,12 @@ static void cancel_all(struct tendril_device *dev, int status, bool include_ep0)
             cancel_endpoint(hc, &intf->endpoints[e], status);
         }
     }
+    struct tendril_list *it;
+    struct tendril_list *tmp;
+    LIST_FOR_EACH_SAFE(it, tmp, &dev->parked) {
+        struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
+        tendril_transfer_cancel_locked(hc, xfer, status);
+    }
 }
 
 void tendril_device_disconnect(struct tendril_device *dev) {
@@ -2231,6 +2238,8 @@ struct dev_op {
     size_t old_alt;
     size_t next_ep;
     struct tendril_endpoint *ep;
+    // A reset: the streams `ep` had, which it is given again.
+    size_t streams;
     uint8_t value;
     char *out;
     size_t out_size;
@@ -2577,6 +2586,9 @@ int tendril_endpoint_clear_halt(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
+    if (dev->config_busy) {
+        return TENDRIL_ERR_BUSY;
+    }
     // The data toggle cannot go back to DATA0 under queued transfers, but for
     // those of other streams.
     hc_lock(dev->hc);
@@ -2718,6 +2730,9 @@ int tendril_device_read_string(
     }
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
+    }
+    if (dev->config_busy) {
+        return TENDRIL_ERR_BUSY;
     }
     struct dev_op *op = op_alloc(dev, string_work, done, ctx);
     if (op == NULL) {
@@ -2960,6 +2975,487 @@ int tendril_device_set_configuration(
     cancel_all(dev, TENDRIL_ERR_CANCELLED, true);
     tendril_queue_work(dev->hc, &op->async.work);
     hc_unlock(dev->hc);
+    return TENDRIL_OK;
+}
+
+// Resets
+
+// How long what the device had outstanding gets to finish before a reset.
+#define RESET_WAIT_TIMEOUT_MS 5000
+
+#define RST_WAIT 0
+#define RST_DROP 1
+#define RST_PORT 2
+#define RST_HCD 3
+#define RST_ADDRESS 4
+#define RST_SET_ADDRESS 5
+#define RST_ADDRESS_WAIT 6
+#define RST_EP0_ADDRESS 7
+#define RST_DESCRIPTOR 8
+#define RST_SERIAL 9
+#define RST_ADD 10
+#define RST_SET_CONFIGURATION 11
+#define RST_SET_INTERFACE 12
+#define RST_STREAMS 13
+
+static void reset_step(struct dev_op *op);
+
+static void reset_work(struct tendril_work *work) {
+    reset_step(CONTAINER_OF(work, struct dev_op, async.work));
+}
+
+static void reset_timer_work(struct tendril_work *work) {
+    reset_step(CONTAINER_OF(work, struct dev_op, timer.work));
+}
+
+// Ends a reset, the transfers submitted meanwhile going on, unless the device
+// is gone.
+static void reset_finish(struct dev_op *op, int status) {
+    struct tendril_device *dev = op->dev;
+    struct tendril_hc *hc = dev->hc;
+
+    tendril_enum_release_dev(dev);
+    hc_lock(hc);
+    dev->resetting = false;
+    dev->config_busy = false;
+    dev->config_xfer = NULL;
+    tendril_transfers_unpark(dev);
+    hc_unlock(hc);
+    op_finish(op, status);
+}
+
+// The device did not come back as it was: it goes, and its port enumerates
+// whatever is there anew.
+static void reset_lost(struct dev_op *op, const char *what, int status) {
+    struct tendril_device *dev = op->dev;
+    char name[48];
+
+    dev_name(dev, name, sizeof(name));
+    if (status == TENDRIL_OK) {
+        LOG_WARN("%s: reset: %s; enumerating it again", name, what);
+    } else {
+        LOG_WARN(
+            "%s: reset: %s: %s; enumerating it again",
+            name, what, tendril_status_str(status)
+        );
+    }
+    tendril_port_reenumerate(dev);
+    reset_finish(op, TENDRIL_ERR_NO_DEVICE);
+}
+
+// A request on endpoint 0, its data in op->buf.
+static void reset_request(
+    struct dev_op *op,
+    int step,
+    uint8_t request_type,
+    uint8_t request,
+    uint16_t value,
+    uint16_t index,
+    size_t length
+) {
+    struct tendril_hc *hc = op->dev->hc;
+    op->step = step;
+    int st = tendril_control_async(
+        op->dev, &op->xfer, request_type, request, value, index, op->buf, length, &op->async
+    );
+    if (st != TENDRIL_OK) {
+        hc_lock(hc);
+        tendril_async_complete(hc, &op->async, st);
+        hc_unlock(hc);
+    }
+}
+
+static void reset_hc_op(
+    struct dev_op *op,
+    int step,
+    int (*fn)(struct tendril_hc *, struct tendril_device *, struct tendril_async *)
+) {
+    struct tendril_hc *hc = op->dev->hc;
+    op->step = step;
+    hc_lock(hc);
+    int st = hc->dead ? TENDRIL_ERR_NO_DEVICE : fn(hc, op->dev, &op->async);
+    if (st != TENDRIL_OK) {
+        tendril_async_complete(hc, &op->async, st);
+    }
+    hc_unlock(hc);
+}
+
+static void reset_endpoints(
+    struct dev_op *op,
+    int step,
+    struct tendril_endpoint **drop,
+    size_t num_drop,
+    struct tendril_endpoint **add,
+    size_t num_add
+) {
+    struct tendril_device *dev = op->dev;
+    struct tendril_hc *hc = dev->hc;
+    op->step = step;
+    hc_lock(hc);
+    int st = hc->dead
+           ? TENDRIL_ERR_NO_DEVICE
+           : hc->ops->configure(hc, dev, drop, num_drop, add, num_add, &op->async);
+    if (st != TENDRIL_OK) {
+        tendril_async_complete(hc, &op->async, st);
+    }
+    hc_unlock(hc);
+}
+
+// The device, back at the default address, gets its own again: from the
+// controller where it assigns them, else by SET_ADDRESS, sent with endpoint 0
+// aimed at address 0.
+static void reset_address(struct dev_op *op) {
+    struct tendril_device *dev = op->dev;
+    struct tendril_hc *hc = dev->hc;
+
+    if (hc->ops->device_address != NULL) {
+        reset_hc_op(op, RST_ADDRESS, hc->ops->device_address);
+        return;
+    }
+    dev->address = 0;
+    reset_hc_op(op, RST_ADDRESS, hc->ops->ep0_update);
+}
+
+// BEGIN FreeBSD sys/dev/usb/usb_request.c
+// The device gets the time FreeBSD gives it to settle at its address, as at
+// enumeration.
+static void reset_settle(struct dev_op *op) {
+    struct tendril_hc *hc = op->dev->hc;
+    op->step = RST_ADDRESS_WAIT;
+    op->async.status = TENDRIL_OK;
+    hc_lock(hc);
+    tendril_timer_arm(hc, &op->timer, SET_ADDRESS_SETTLE_MS * NS_PER_MS);
+    hc_unlock(hc);
+}
+// END FreeBSD sys/dev/usb/usb_request.c
+
+// The device has its address, so the next may take the default one, and its
+// descriptor shows whether it is the device it was.
+static void reset_read_descriptor(struct dev_op *op) {
+    tendril_enum_release_dev(op->dev);
+    reset_request(
+        op, RST_DESCRIPTOR, TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE,
+        TENDRIL_REQ_GET_DESCRIPTOR, (uint16_t)(TENDRIL_DT_DEVICE << 8), 0,
+        sizeof(struct tendril_device_descriptor)
+    );
+}
+
+static void reset_done(struct dev_op *op) {
+    char name[48];
+    dev_name(op->dev, name, sizeof(name));
+    LOG_INFO("%s: reset", name);
+    reset_finish(op, TENDRIL_OK);
+}
+
+// Puts the device back in its configuration: the controller's endpoints first,
+// which start at DATA0, or sequence 0, as the device's do once it is
+// configured (USB 2.0 9.1.1.5).
+static void reset_configure(struct dev_op *op) {
+    struct tendril_device *dev = op->dev;
+
+    if (dev->active_config == SIZE_MAX) {
+        reset_done(op);
+        return;
+    }
+    for (size_t i = 0; i < dev->num_interfaces; i++) {
+        struct tendril_interface *intf = &dev->interfaces[i];
+        for (size_t e = 0; e < intf->num_endpoints; e++) {
+            intf->endpoints[e].halted = false;
+        }
+    }
+    struct tendril_endpoint *add[MAX_DEVICE_ENDPOINTS];
+    size_t num_add = collect_endpoints(dev, add);
+    reset_endpoints(op, RST_ADD, NULL, 0, add, num_add);
+}
+
+static void reset_next_streams(struct dev_op *op);
+
+// SET_CONFIGURATION left each interface in its default setting, 0 (USB 2.0
+// 9.6.5): those that were in another go back to it.
+static void reset_next_alt(struct dev_op *op) {
+    struct tendril_device *dev = op->dev;
+
+    for (; op->alt < dev->num_interfaces; op->alt++) {
+        struct tendril_interface *intf = &dev->interfaces[op->alt];
+        uint8_t setting = intf->alts[intf->cur_alt]->alternate_setting;
+        if (setting != 0) {
+            uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_INTERFACE;
+            reset_request(
+                op, RST_SET_INTERFACE, type, TENDRIL_REQ_SET_INTERFACE, setting, intf->number, 0
+            );
+            return;
+        }
+    }
+    op->next_ep = 0;
+    reset_next_streams(op);
+}
+
+// The endpoints that had streams are given as many again.
+static void reset_next_streams(struct dev_op *op) {
+    struct tendril_device *dev = op->dev;
+    struct tendril_hc *hc = dev->hc;
+    struct tendril_endpoint *open[MAX_DEVICE_ENDPOINTS];
+    size_t n = collect_open_endpoints(dev, NULL, open);
+
+    for (; op->next_ep < n; op->next_ep++) {
+        if (open[op->next_ep]->streams == 0) {
+            continue;
+        }
+        op->ep = open[op->next_ep];
+        op->streams = op->ep->streams;
+        op->step = RST_STREAMS;
+        hc_lock(hc);
+        int st = hc->dead
+               ? TENDRIL_ERR_NO_DEVICE
+               : hc->ops->alloc_streams(hc, &open[op->next_ep], 1, op->streams, &op->async);
+        if (st != TENDRIL_OK) {
+            tendril_async_complete(hc, &op->async, st);
+        }
+        hc_unlock(hc);
+        return;
+    }
+    reset_done(op);
+}
+
+static void reset_step(struct dev_op *op) {
+    struct tendril_device *dev = op->dev;
+    struct tendril_hc *hc = dev->hc;
+    int st = op->async.status;
+
+    if (dev->gone) {
+        reset_finish(op, TENDRIL_ERR_NO_DEVICE);
+        return;
+    }
+    switch (op->step) {
+        case RST_WAIT: {
+            // What the device had outstanding, cancelled, finishes first; this
+            // operation counts too.
+            hc_lock(hc);
+            bool busy = dev->pending > 1;
+            bool waiting = busy && tendril_now() < op->deadline;
+            if (waiting) {
+                tendril_timer_arm(hc, &op->timer, NS_PER_MS);
+            }
+            hc_unlock(hc);
+            if (waiting) {
+                return;
+            }
+            if (busy) {
+                char name[48];
+                dev_name(dev, name, sizeof(name));
+                LOG_WARN("%s: reset abandoned: transfers did not finish", name);
+                reset_finish(op, TENDRIL_ERR_BUSY);
+                return;
+            }
+            // The controller's endpoints go, but for endpoint 0.
+            struct tendril_endpoint *drop[MAX_DEVICE_ENDPOINTS];
+            size_t num_drop = collect_open_endpoints(dev, NULL, drop);
+            reset_endpoints(op, RST_DROP, drop, num_drop, NULL, 0);
+            return;
+        }
+        case RST_DROP: {
+            // The device is still as it was, but for what was cancelled.
+            if (st != TENDRIL_OK) {
+                reset_finish(op, st);
+                return;
+            }
+            // A transaction translator may hold what the device left
+            // unfinished, as before a device is enumerated again.
+            tendril_hub_reset_tt(dev);
+            op->step = RST_PORT;
+            tendril_port_pm(dev->port, PORT_PM_RESET, &op->async);
+            return;
+        }
+        case RST_PORT: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "the port reset failed", st);
+                return;
+            }
+            if (hc->ops->device_reset != NULL) {
+                reset_hc_op(op, RST_HCD, hc->ops->device_reset);
+                return;
+            }
+            reset_address(op);
+            return;
+        }
+        case RST_HCD: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "the controller did not take the reset", st);
+                return;
+            }
+            reset_address(op);
+            return;
+        }
+        case RST_ADDRESS: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "addressing failed", st);
+                return;
+            }
+            if (hc->ops->device_address != NULL) {
+                reset_settle(op);
+                return;
+            }
+            uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+            reset_request(
+                op, RST_SET_ADDRESS, type, TENDRIL_REQ_SET_ADDRESS, dev->new_address, 0, 0
+            );
+            return;
+        }
+        case RST_SET_ADDRESS: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "SET_ADDRESS failed", st);
+                return;
+            }
+            reset_settle(op);
+            return;
+        }
+        case RST_ADDRESS_WAIT: {
+            if (hc->ops->device_address != NULL) {
+                reset_read_descriptor(op);
+                return;
+            }
+            dev->address = dev->new_address;
+            reset_hc_op(op, RST_EP0_ADDRESS, hc->ops->ep0_update);
+            return;
+        }
+        case RST_EP0_ADDRESS: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "addressing failed", st);
+                return;
+            }
+            reset_read_descriptor(op);
+            return;
+        }
+        case RST_DESCRIPTOR: {
+            if (!descriptor_ok(st)) {
+                reset_lost(op, "reading the device descriptor failed", st);
+                return;
+            }
+            if (op->xfer.actual != sizeof(struct tendril_device_descriptor)
+             || memcmp(op->buf, &dev->desc, sizeof(struct tendril_device_descriptor)) != 0) {
+                reset_lost(op, "another device came back", TENDRIL_OK);
+                return;
+            }
+            if (dev->serial == NULL) {
+                reset_configure(op);
+                return;
+            }
+            uint8_t type = TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+            uint16_t value = (uint16_t)(TENDRIL_DT_STRING << 8 | dev->desc.serial_string);
+            reset_request(
+                op, RST_SERIAL, type, TENDRIL_REQ_GET_DESCRIPTOR, value, dev->langid, 255
+            );
+            return;
+        }
+        case RST_SERIAL: {
+            char text[STRING_SIZE];
+            bool swap = (dev->quirks & TENDRIL_DEV_QUIRK_SWAP_UNICODE) != 0;
+            if (!descriptor_ok(st) || !decode_string(op->buf, op->xfer.actual, swap, text)) {
+                int why = descriptor_ok(st) ? TENDRIL_ERR_PROTOCOL : st;
+                reset_lost(op, "reading the serial number failed", why);
+                return;
+            }
+            size_t len = tendril_strlen(text);
+            if (len != tendril_strlen(dev->serial) || memcmp(text, dev->serial, len) != 0) {
+                reset_lost(op, "another device came back", TENDRIL_OK);
+                return;
+            }
+            reset_configure(op);
+            return;
+        }
+        case RST_ADD: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "setting its endpoints up failed", st);
+                return;
+            }
+            const uint8_t *config = dev->configs[dev->active_config];
+            const struct tendril_config_descriptor *cd = (const void *)config;
+            uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+            reset_request(
+                op, RST_SET_CONFIGURATION, type, TENDRIL_REQ_SET_CONFIGURATION,
+                cd->configuration_value, 0, 0
+            );
+            return;
+        }
+        case RST_SET_CONFIGURATION: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "SET_CONFIGURATION failed", st);
+                return;
+            }
+            op->alt = 0;
+            reset_next_alt(op);
+            return;
+        }
+        case RST_SET_INTERFACE: {
+            // USB 2.0 9.4.10: a device with one setting may stall the request.
+            struct tendril_interface *intf = &dev->interfaces[op->alt];
+            if (st != TENDRIL_OK && (st != TENDRIL_ERR_STALL || intf->num_alts != 1)) {
+                reset_lost(op, "SET_INTERFACE failed", st);
+                return;
+            }
+            op->alt++;
+            reset_next_alt(op);
+            return;
+        }
+        case RST_STREAMS: {
+            if (st != TENDRIL_OK) {
+                reset_lost(op, "allocating its streams failed", st);
+                return;
+            }
+            if (op->ep->streams != op->streams) {
+                reset_lost(op, "it got fewer streams", TENDRIL_OK);
+                return;
+            }
+            op->next_ep++;
+            reset_next_streams(op);
+            return;
+        }
+        default: {
+            reset_finish(op, TENDRIL_ERR_INVALID);
+            return;
+        }
+    }
+}
+
+int tendril_device_reset(
+    struct tendril_device *dev,
+    void (*done)(void *ctx, int status),
+    void *ctx
+) {
+    struct tendril_hc *hc = dev->hc;
+
+    if (dev->gone) {
+        return TENDRIL_ERR_NO_DEVICE;
+    }
+    if (dev->suspended) {
+        return TENDRIL_ERR_SUSPENDED;
+    }
+    if (dev->step != STEP_RUNNING || dev->config_busy || dev->pm_busy) {
+        return TENDRIL_ERR_BUSY;
+    }
+    // A hub's reset would take the devices behind it away.
+    if (is_hub(dev)) {
+        return TENDRIL_ERR_UNSUPPORTED;
+    }
+    struct dev_op *op = op_alloc(dev, reset_work, done, ctx);
+    if (op == NULL) {
+        return TENDRIL_ERR_NO_MEMORY;
+    }
+    char name[48];
+    dev_name(dev, name, sizeof(name));
+    LOG_INFO("%s: resetting", name);
+    tendril_timer_init(&op->timer, reset_timer_work);
+    op->step = RST_WAIT;
+    op->deadline = tendril_now() + RESET_WAIT_TIMEOUT_MS * NS_PER_MS;
+    // As for a configuration change, the only transfers the device takes are
+    // the reset's own, but those submitted meanwhile wait for it.
+    dev->config_busy = true;
+    dev->config_xfer = &op->xfer;
+    hc_lock(hc);
+    dev->resetting = true;
+    cancel_all(dev, TENDRIL_ERR_RESET, true);
+    tendril_queue_work(hc, &op->async.work);
+    hc_unlock(hc);
     return TENDRIL_OK;
 }
 

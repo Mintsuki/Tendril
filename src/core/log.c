@@ -468,6 +468,9 @@ const char *tendril_status_str(int status) {
         case TENDRIL_ERR_HALTED: {
             return "endpoint halted";
         }
+        case TENDRIL_ERR_RESET: {
+            return "device reset";
+        }
     }
     return "unknown error";
 }

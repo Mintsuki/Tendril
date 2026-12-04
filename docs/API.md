@@ -386,7 +386,7 @@ are macros used with `int` too.
 | `TENDRIL_ERR_NO_MEMORY` | An allocation failed (normal, DMA, or bounce buffer) |
 | `TENDRIL_ERR_INVALID` | A bad argument, or the wrong state (such as resuming a device that is not suspended) |
 | `TENDRIL_ERR_UNSUPPORTED` | Compiled out, or not possible with this controller, device, or driver |
-| `TENDRIL_ERR_BUSY` | Something conflicting is under way (the transfer itself, a configuration change, a power operation, enumeration, or an earlier request), a driver refused, an xHCI ring is full, or a disk reported itself busy or not ready yet |
+| `TENDRIL_ERR_BUSY` | Something conflicting is under way (the transfer itself, a configuration change, a power operation, a reset, enumeration, or an earlier request), a driver refused, an xHCI ring is full, or a disk reported itself busy or not ready yet |
 | `TENDRIL_ERR_TIMEOUT` | A timeout ran out: a transfer's `timeout_ms`, or a wait on the controller, a port, or a device |
 | `TENDRIL_ERR_CANCELLED` | Cancelled, by the caller or by the library (for a configuration change or a suspend) |
 | `TENDRIL_ERR_NO_DEVICE` | The device was unplugged, or the controller died or is being removed |
@@ -405,6 +405,7 @@ are macros used with `int` too.
 | `TENDRIL_ERR_SUSPENDED` | The device is suspended |
 | `TENDRIL_ERR_NO_POWER` | The port cannot supply the current the configuration draws |
 | `TENDRIL_ERR_HALTED` | The endpoint halted: the transfer was queued behind one that halted it, or submitted before the halt was cleared (see [halts](#halts)) |
+| `TENDRIL_ERR_RESET` | The device was reset under the transfer (`tendril_device_reset()`) |
 
 ## Controllers
 
@@ -715,10 +716,10 @@ configuration changes, and the new interfaces are offered to drivers.
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
   `TENDRIL_ERR_BUSY` if the device is still being enumerated, is a hub, or a
-  configuration change or power operation is under way; `TENDRIL_ERR_INVALID`
-  if no configuration has that value, or `TENDRIL_ERR_NO_POWER` if the port
-  cannot supply the current it draws, both leaving the device as it was; or
-  `TENDRIL_ERR_NO_MEMORY`.
+  configuration change, power operation, or reset is under way;
+  `TENDRIL_ERR_INVALID` if no configuration has that value, or
+  `TENDRIL_ERR_NO_POWER` if the port cannot supply the current it draws, both
+  leaving the device as it was; or `TENDRIL_ERR_NO_MEMORY`.
 - `done` receives the outcome of the change.
 
 #### `int tendril_device_read_string(struct tendril_device *dev, uint8_t index, char *buf, size_t size, done, ctx)`
@@ -729,10 +730,45 @@ none), into `buf` as UTF-8, NUL-terminated and cut to `size - 1` bytes. The
 strings read at enumeration take the same language.
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_INVALID` for index 0;
-  `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_NO_MEMORY`; or an error from submitting
-  the request.
+  `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_BUSY` while a configuration change or
+  reset is under way; `TENDRIL_ERR_NO_MEMORY`; or an error from submitting the
+  request.
 - `done` receives `TENDRIL_OK`, `TENDRIL_ERR_PROTOCOL` for a malformed
   descriptor, or the request's error.
+
+#### `int tendril_device_reset(struct tendril_device *dev, done, ctx)`
+
+Resets a device, such as one that stopped answering, without taking it away
+from its drivers. Everything outstanding on it is cancelled with
+`TENDRIL_ERR_RESET`, ep0 included, and transfers submitted meanwhile wait for
+the reset, to go on once it is done, or to fail, through their callbacks, as
+their submission would then. Once what was cancelled is done (within 5
+seconds), the controller's endpoints but ep0 are dropped, and the port is reset
+(USB 2.0 section 11.24.2.7.1.5; on a SuperSpeed port a hot reset, then a warm
+one should that fail), holding the controller's enumeration slot as a new
+device would, as the device answers at address 0 until it is addressed again:
+on xHCI with Reset Device (xHCI 1.2, section 4.6.11) and Address Device,
+elsewhere with SET_ADDRESS and the address it had. Its device descriptor must
+then match, byte for byte, the one read at enumeration, and its serial number
+string, where it has one, the string read then. Last, it is put back in its
+configuration and each interface's alternate setting, the controller's
+endpoints starting at DATA0, or sequence 0, as the device's do (USB 2.0 section
+9.1.1.5), and endpoints that had streams get as many again. Its drivers stay
+bound and keep their state, and its interfaces and endpoints keep their
+structures.
+
+- **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
+  `TENDRIL_ERR_BUSY` if the device is still being enumerated, or a
+  configuration change, power operation, or reset is under way;
+  `TENDRIL_ERR_UNSUPPORTED` for a hub, whose reset would take the devices
+  behind it away; or `TENDRIL_ERR_NO_MEMORY`.
+- `done` receives `TENDRIL_OK` once the device is back as it was.
+  `TENDRIL_ERR_NO_DEVICE` means it was unplugged, came back at another speed,
+  as another device, or not at all, or could not be put back as it was: it is
+  then taken away, its drivers seeing `disconnect` and `device_removed`, and
+  its port enumerates whatever is there anew. `TENDRIL_ERR_BUSY`, where what
+  was cancelled did not finish in time, and an error from the controller
+  dropping the endpoints, leave the device as it was.
 
 #### `int tendril_device_suspend(struct tendril_device *dev, bool remote_wake, done, ctx)`
 
@@ -744,9 +780,9 @@ with `TENDRIL_ERR_SUSPENDED`.
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_INVALID` if
   it is suspended already; `TENDRIL_ERR_BUSY` if it is still being enumerated,
-  a configuration change or power operation is under way, it is a hub with
-  children awake, or a driver refused; `TENDRIL_ERR_UNSUPPORTED` if one of its
-  drivers has no `suspend` hook; or `TENDRIL_ERR_NO_MEMORY`.
+  a configuration change, power operation, or reset is under way, it is a hub
+  with children awake, or a driver refused; `TENDRIL_ERR_UNSUPPORTED` if one of
+  its drivers has no `suspend` hook; or `TENDRIL_ERR_NO_MEMORY`.
 
 #### `int tendril_device_resume(struct tendril_device *dev, done, ctx)`
 
@@ -779,8 +815,8 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_INVALID` if there is no such setting;
   `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`; `TENDRIL_ERR_NO_MEMORY`;
   `TENDRIL_ERR_BUSY` if transfers are pending on the interface, or a
-  configuration change or power operation is under way; or an error from the
-  controller.
+  configuration change, power operation, or reset is under way; or an error
+  from the controller.
 - `done` receives the outcome, including errors from the controller such as
   `TENDRIL_ERR_BANDWIDTH`.
 - The interface's endpoint structures are replaced: look endpoints up again
@@ -812,8 +848,9 @@ sequence number for the endpoint, which then takes transfers again (see
 
 - **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_NO_MEMORY`,
   `TENDRIL_ERR_BUSY` if transfers are queued on the endpoint, outside a stream,
-  as its data toggle could not be reset under them, or an error from
-  submitting the request. `done` receives the outcome.
+  as its data toggle could not be reset under them, or while a configuration
+  change or reset is under way, or an error from submitting the request.
+  `done` receives the outcome.
 
 #### `int tendril_endpoint_alloc_streams(struct tendril_endpoint **eps, size_t count, size_t *streams, done, ctx)`
 
@@ -825,8 +862,8 @@ to `*streams`. Only xHCI does streams.
   endpoint is not open; `TENDRIL_ERR_UNSUPPORTED` if the controller has no
   streams, or the endpoints are not all bulk endpoints of one device with
   streams; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
-  `TENDRIL_ERR_BUSY` if a configuration change or power operation is under
-  way; `TENDRIL_ERR_NO_MEMORY`; or an error from the controller.
+  `TENDRIL_ERR_BUSY` if a configuration change, power operation, or reset is
+  under way; `TENDRIL_ERR_NO_MEMORY`; or an error from the controller.
 
 ## Transfers
 
@@ -857,15 +894,17 @@ The results are `status` and `actual`, the number of bytes transferred.
   a `dma` address the controller cannot reach, or an endpoint not open (not in
   the current alternate setting);
   `TENDRIL_ERR_BUSY` if this transfer is in flight already, or the device's
-  configuration is changing; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
+  configuration is changing (a transfer submitted while the device is reset
+  waits for the reset instead); `TENDRIL_ERR_NO_DEVICE`;
+  `TENDRIL_ERR_SUSPENDED`;
   `TENDRIL_ERR_NO_MEMORY` if a bounce buffer could not be had; or an error from
   the controller driver, such as `TENDRIL_ERR_MISSED` for an isochronous start
   frame it cannot schedule, or `TENDRIL_ERR_BUSY` for a full xHCI ring.
 - The status the callback sees is one of `TENDRIL_OK`, `TENDRIL_ERR_SHORT`,
   `TENDRIL_ERR_STALL`, `TENDRIL_ERR_IO`, `TENDRIL_ERR_BABBLE`,
   `TENDRIL_ERR_OVERRUN`, `TENDRIL_ERR_CANCELLED`, `TENDRIL_ERR_TIMEOUT`,
-  `TENDRIL_ERR_NO_DEVICE`, or `TENDRIL_ERR_CONTROLLER`; isochronous packets
-  have their own statuses.
+  `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_RESET`, or `TENDRIL_ERR_CONTROLLER`;
+  isochronous packets have their own statuses.
 
 #### `void tendril_transfer_cancel(struct tendril_transfer *xfer)`
 

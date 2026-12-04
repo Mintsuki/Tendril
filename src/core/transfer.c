@@ -68,6 +68,8 @@
 #define XFER_CANCELLING 2
 #define XFER_COMPLETING 3
 #define XFER_DONE 4
+// Waiting in its device's `parked` list.
+#define XFER_PARKED 5
 
 static void xfer_done_work(struct tendril_work *work);
 static void xfer_timeout_work(struct tendril_work *work);
@@ -313,59 +315,44 @@ static int validate(struct tendril_transfer *xfer) {
     return TENDRIL_OK;
 }
 
-int tendril_transfer_submit(struct tendril_transfer *xfer) {
-    struct tendril_endpoint *ep = xfer->endpoint;
-    if (ep == NULL) {
-        return TENDRIL_ERR_INVALID;
-    }
-    struct tendril_device *dev = ep->dev;
-    struct tendril_hc *hc = dev->hc;
-    struct tendril_transfer_internal *in = &xfer->internal;
-
-    int st = validate(xfer);
-    if (st != TENDRIL_OK) {
-        return st;
-    }
-
-    hc_lock(hc);
-    if (in->state == XFER_PENDING || in->state == XFER_CANCELLING
-     || in->state == XFER_COMPLETING) {
-        hc_unlock(hc);
-        return TENDRIL_ERR_BUSY;
-    }
-    if (dev->gone || hc->dead || hc->removing) {
-        hc_unlock(hc);
-        return TENDRIL_ERR_NO_DEVICE;
-    }
-    if (dev->suspended) {
-        hc_unlock(hc);
-        return TENDRIL_ERR_SUSPENDED;
-    }
-    if (xfer->endpoint->halted) {
-        hc_unlock(hc);
-        return TENDRIL_ERR_HALTED;
-    }
-    if (dev->config_busy && xfer != dev->config_xfer) {
-        hc_unlock(hc);
-        return TENDRIL_ERR_BUSY;
-    }
-    if (ep != &dev->ep0 && !ep->open) {
-        hc_unlock(hc);
-        return TENDRIL_ERR_INVALID;
-    }
-
+// Readies a transfer's results and bookkeeping for a run; lock held.
+static void begin(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     reset_internal(xfer);
-    in->hc = hc;
+    xfer->internal.hc = hc;
     xfer->status = TENDRIL_OK;
     xfer->actual = 0;
-    for (size_t i = 0; ep->type == TENDRIL_ENDPOINT_XFER_ISOC && i < xfer->num_iso_packets; i++) {
+    if (xfer->endpoint->type != TENDRIL_ENDPOINT_XFER_ISOC) {
+        return;
+    }
+    for (size_t i = 0; i < xfer->num_iso_packets; i++) {
         xfer->iso_packets[i].actual = 0;
         xfer->iso_packets[i].status = TENDRIL_OK;
     }
+}
 
-    st = prepare_buffer(hc, xfer);
+// Hands a transfer to the controller, unless the device or the endpoint cannot
+// take it now; lock held.
+static int start(struct tendril_hc *hc, struct tendril_transfer *xfer) {
+    struct tendril_endpoint *ep = xfer->endpoint;
+    struct tendril_device *dev = ep->dev;
+    struct tendril_transfer_internal *in = &xfer->internal;
+
+    if (dev->suspended) {
+        return TENDRIL_ERR_SUSPENDED;
+    }
+    if (ep->halted) {
+        return TENDRIL_ERR_HALTED;
+    }
+    if (dev->config_busy && xfer != dev->config_xfer) {
+        return TENDRIL_ERR_BUSY;
+    }
+    if (ep != &dev->ep0 && !ep->open) {
+        return TENDRIL_ERR_INVALID;
+    }
+
+    begin(hc, xfer);
+    int st = prepare_buffer(hc, xfer);
     if (st != TENDRIL_OK) {
-        hc_unlock(hc);
         return st;
     }
 
@@ -386,14 +373,78 @@ int tendril_transfer_submit(struct tendril_transfer *xfer) {
         dev->pending--;
         in->state = XFER_IDLE;
         release_buffer(hc, xfer, false);
-        hc_unlock(hc);
         return st == TENDRIL_ERR_BOUNCE ? TENDRIL_ERR_NO_MEMORY : st;
     }
     if (xfer->timeout_ms != 0) {
         tendril_timer_arm(hc, &in->timeout, (uint64_t)xfer->timeout_ms * NS_PER_MS);
     }
-    hc_unlock(hc);
     return TENDRIL_OK;
+}
+
+int tendril_transfer_submit(struct tendril_transfer *xfer) {
+    struct tendril_endpoint *ep = xfer->endpoint;
+    if (ep == NULL) {
+        return TENDRIL_ERR_INVALID;
+    }
+    struct tendril_device *dev = ep->dev;
+    struct tendril_hc *hc = dev->hc;
+    struct tendril_transfer_internal *in = &xfer->internal;
+
+    int st = validate(xfer);
+    if (st != TENDRIL_OK) {
+        return st;
+    }
+
+    hc_lock(hc);
+    if (in->state == XFER_PENDING || in->state == XFER_CANCELLING || in->state == XFER_COMPLETING
+     || in->state == XFER_PARKED) {
+        hc_unlock(hc);
+        return TENDRIL_ERR_BUSY;
+    }
+    if (dev->gone || hc->dead || hc->removing) {
+        hc_unlock(hc);
+        return TENDRIL_ERR_NO_DEVICE;
+    }
+    if (dev->resetting && xfer != dev->config_xfer) {
+        // It goes once the device is back.
+        begin(hc, xfer);
+        in->state = XFER_PARKED;
+        list_add_tail(&dev->parked, &in->node);
+        hc_unlock(hc);
+        return TENDRIL_OK;
+    }
+    st = start(hc, xfer);
+    hc_unlock(hc);
+    return st;
+}
+
+// Completes a transfer that never reached the controller, from
+// tendril_hc_poll() as any other; lock held.
+static void fail_later(struct tendril_hc *hc, struct tendril_transfer *xfer, int status) {
+    xfer->status = status;
+    xfer->actual = 0;
+    xfer->internal.state = XFER_COMPLETING;
+    xfer->endpoint->dev->pending++;
+    tendril_queue_work(hc, &xfer->internal.done);
+}
+
+void tendril_transfers_unpark(struct tendril_device *dev) {
+    struct tendril_hc *hc = dev->hc;
+
+    while (!list_empty(&dev->parked)) {
+        struct tendril_transfer *xfer = CONTAINER_OF(
+            dev->parked.next, struct tendril_transfer, internal.node
+        );
+        list_del(&xfer->internal.node);
+        xfer->internal.state = XFER_IDLE;
+        int st = TENDRIL_ERR_NO_DEVICE;
+        if (!dev->gone && !hc->dead && !hc->removing) {
+            st = start(hc, xfer);
+        }
+        if (st != TENDRIL_OK) {
+            fail_later(hc, xfer, st);
+        }
+    }
 }
 
 void tendril_transfer_complete(
@@ -493,6 +544,11 @@ void tendril_transfer_cancel_locked(
 ) {
     struct tendril_transfer_internal *in = &xfer->internal;
 
+    if (in->state == XFER_PARKED) {
+        list_del(&in->node);
+        fail_later(hc, xfer, status);
+        return;
+    }
     if (in->state != XFER_PENDING) {
         return;
     }
