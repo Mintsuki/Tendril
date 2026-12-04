@@ -138,8 +138,8 @@ static bool grow(void **array, size_t *cap, size_t count, size_t elem) {
     return true;
 }
 
-static int trim(void **array, size_t cap, size_t count, size_t elem) {
-    if (cap == count) {
+static int trim(void **array, size_t *cap, size_t count, size_t elem) {
+    if (*cap == count) {
         return TENDRIL_OK;
     }
     void *n = NULL;
@@ -150,8 +150,9 @@ static int trim(void **array, size_t cap, size_t count, size_t elem) {
         }
         memcpy(n, *array, count * elem);
     }
-    tendril_free(*array, cap * elem);
+    tendril_free(*array, *cap * elem);
     *array = n;
+    *cap = count;
     return TENDRIL_OK;
 }
 
@@ -580,18 +581,18 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
     // Trim the arrays to their counts, which tendril_hid_free() relies on.
     if (st == TENDRIL_OK) {
         st = trim(
-            (void **)&rd->fields, p->cap_fields, rd->num_fields, sizeof(struct tendril_hid_field)
+            (void **)&rd->fields, &p->cap_fields, rd->num_fields, sizeof(struct tendril_hid_field)
         );
     }
     if (st == TENDRIL_OK) {
         st = trim(
-            (void **)&rd->reports, p->cap_reports, rd->num_reports,
+            (void **)&rd->reports, &p->cap_reports, rd->num_reports,
             sizeof(struct tendril_hid_report_info)
         );
     }
     if (st == TENDRIL_OK) {
         st = trim(
-            (void **)&rd->collections, p->cap_collections, rd->num_collections,
+            (void **)&rd->collections, &p->cap_collections, rd->num_collections,
             sizeof(struct tendril_hid_collection)
         );
     }
