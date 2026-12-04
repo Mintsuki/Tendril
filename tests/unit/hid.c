@@ -1457,6 +1457,32 @@ static void suspend_in_callback(void) {
     fake_hc_remove(hc);
 }
 
+static struct tendril_hc *callback_hc;
+
+static void unplug_now(struct tendril_hid *hid) {
+    report_action = NULL;
+    struct tendril_device *dev = tendril_interface_device(tendril_hid_interface(hid));
+    fake_hc_plug(callback_hc, 1, NULL);
+    for (size_t i = 0; i < 4; i++) {
+        (void)tendril_hc_poll(callback_hc);
+    }
+    CHECK(tendril_device_gone(dev));
+}
+
+// A device unplugged while an input report's callback polls the controller,
+// nested, detaches there, and no callback follows.
+static void unplug_in_callback(void) {
+    struct model_hid kbd;
+    keyboard_model(&kbd);
+    struct tendril_hc *hc = start(&kbd.device);
+    callback_hc = hc;
+    report_action = unplug_now;
+    model_hid_report(&kbd, key_a, sizeof(key_a));
+    fake_hc_run(hc, 100);
+    CHECK(seen.detaches == 1 && seen.keys_down == 0);
+    fake_hc_remove(hc);
+}
+
 // System sleep and wake, with a retry of failed input pending.
 static void system_sleep(void) {
     struct model_hid kbd;
@@ -1568,6 +1594,7 @@ static const struct check_case cases[] = {
     { "leds_unplugged", leds_unplugged },
     { "leds_gone", leds_gone },
     { "suspend_in_callback", suspend_in_callback },
+    { "unplug_in_callback", unplug_in_callback },
     { "system_sleep", system_sleep },
     { "out_of_memory", out_of_memory }
 };

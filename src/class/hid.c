@@ -440,6 +440,11 @@ struct tendril_hid {
     bool led_busy;
     bool led_dirty;
     uint8_t leds;
+    // Callbacks under way, which may poll the controller, nested, and see the
+    // interface disconnected: its state then stays until they return.
+    size_t calls;
+    // The detach callback ran, and no other follows.
+    bool detached;
 };
 
 static const struct tendril_hid_callbacks *hid_callbacks;
@@ -631,7 +636,7 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
     }
 
     // Releases first, so a quick re-press of a key is never lost.
-    for (size_t k = 0; k < 256; k++) {
+    for (size_t k = 0; k < 256 && !hid->stopped; k++) {
         if (bit_get(covered, k) && bit_get(hid->keys, k) && !bit_get(now, k)) {
             bit_clear(hid->keys, k);
             if (hid_callbacks->key != NULL) {
@@ -639,7 +644,7 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
             }
         }
     }
-    for (size_t k = 0; k < 256; k++) {
+    for (size_t k = 0; k < 256 && !hid->stopped; k++) {
         if (bit_get(covered, k) && !bit_get(hid->keys, k) && bit_get(now, k)) {
             bit_set(hid->keys, k);
             if (hid_callbacks->key != NULL) {
@@ -915,7 +920,7 @@ static void process_controls(
     }
 
     // Releases first, as for keys.
-    for (size_t i = 0; i < hid->num_controls; ) {
+    for (size_t i = 0; i < hid->num_controls && !hid->stopped; ) {
         uint32_t usage = hid->controls[i];
         if (control_listed(now, num_now, usage)
          || !control_covered(hid, id, data, size, usage)) {
@@ -925,7 +930,7 @@ static void process_controls(
         hid->controls[i] = hid->controls[--hid->num_controls];
         hid_callbacks->control(hid, usage, false);
     }
-    for (size_t i = 0; i < num_now && hid->num_controls < MAX_CONTROLS; i++) {
+    for (size_t i = 0; i < num_now && hid->num_controls < MAX_CONTROLS && !hid->stopped; i++) {
         if (!control_listed(hid->controls, hid->num_controls, now[i])) {
             hid->controls[hid->num_controls++] = now[i];
             hid_callbacks->control(hid, now[i], true);
@@ -1389,6 +1394,7 @@ static bool has_input_report(const struct tendril_hid_report_desc *rd, uint8_t i
 }
 
 static void in_submit(struct tendril_hid *hid);
+static bool call_done(struct tendril_hid *hid);
 
 static void in_failed(struct tendril_hid *hid, int status) {
     struct tendril_hc *hc = hid->dev->hc;
@@ -1399,6 +1405,26 @@ static void in_failed(struct tendril_hid *hid, int status) {
     hc_lock(hc);
     tendril_timer_arm(hc, &hid->retry, HID_RETRY_MS * NS_PER_MS);
     hc_unlock(hc);
+}
+
+// Hands an input report to the callbacks, until one of them sees the interface
+// disconnected.
+static void deliver(struct tendril_hid *hid, uint8_t id, const uint8_t *data, size_t size) {
+    if (hid_callbacks->report != NULL) {
+        hid_callbacks->report(hid, id, data, size);
+    }
+    if (!hid->stopped && (hid->kinds & TENDRIL_HID_KEYBOARD) != 0) {
+        process_keys(hid, id, data, size);
+    }
+    if (!hid->stopped && (hid->kinds & (TENDRIL_HID_MOUSE | TENDRIL_HID_ABSOLUTE)) != 0) {
+        process_pointer(hid, id, data, size);
+    }
+    if (!hid->stopped && hid_callbacks->control != NULL) {
+        process_controls(hid, id, data, size);
+    }
+    if (!hid->stopped && hid->dig != NULL) {
+        process_digitiser(hid, id, data, size);
+    }
 }
 
 static void in_done(struct tendril_transfer *xfer) {
@@ -1424,24 +1450,10 @@ static void in_done(struct tendril_transfer *xfer) {
                 data++;
                 size--;
             }
-            if (hid_callbacks->report != NULL) {
-                hid_callbacks->report(hid, id, data, size);
-            }
-            if (hid->stopped) {
+            hid->calls++;
+            deliver(hid, id, data, size);
+            if (!call_done(hid)) {
                 return;
-            }
-            if ((hid->kinds & TENDRIL_HID_KEYBOARD) != 0) {
-                process_keys(hid, id, data, size);
-            }
-            if ((hid->kinds & (TENDRIL_HID_MOUSE | TENDRIL_HID_ABSOLUTE))
-             != 0) {
-                process_pointer(hid, id, data, size);
-            }
-            if (hid_callbacks->control != NULL) {
-                process_controls(hid, id, data, size);
-            }
-            if (hid->dig != NULL) {
-                process_digitiser(hid, id, data, size);
             }
             break;
         }
@@ -1670,6 +1682,28 @@ static struct digitiser *digitiser_alloc(const struct tendril_hid_report_desc *r
     return dig;
 }
 
+static void hid_destroy(struct tendril_hid *hid) {
+    tendril_hid_free(hid->rd);
+    tendril_free(hid->desc_buf, hid->desc_len);
+    tendril_free(hid->in_buf, hid->in_size);
+    tendril_free(hid->mode_buf, hid->mode_len);
+    digitiser_free(hid->dig);
+    tendril_free(hid, sizeof(struct tendril_hid));
+}
+
+// Ends a callback that hid->calls counts: false where the interface was
+// disconnected meanwhile, its state freed once no callback is under way.
+static bool call_done(struct tendril_hid *hid) {
+    hid->calls--;
+    if (!hid->detached) {
+        return true;
+    }
+    if (hid->calls == 0) {
+        hid_destroy(hid);
+    }
+    return false;
+}
+
 static void hid_ready(struct tendril_hid *hid) {
     hid->kinds = classify(hid->rd);
     size_t report = largest_input(hid->rd);
@@ -1703,7 +1737,11 @@ static void hid_ready(struct tendril_hid *hid) {
         hid->boot ? " (boot protocol)" : ""
     );
     if (hid_callbacks->attach != NULL) {
+        hid->calls++;
         hid_callbacks->attach(hid);
+        if (!call_done(hid)) {
+            return;
+        }
     }
     if (!hid->stopped) {
         in_submit(hid);
@@ -2147,12 +2185,10 @@ static void hid_disconnect(struct tendril_interface *intf) {
     if (attached && hid_callbacks->detach != NULL) {
         hid_callbacks->detach(hid);
     }
-    tendril_hid_free(hid->rd);
-    tendril_free(hid->desc_buf, hid->desc_len);
-    tendril_free(hid->in_buf, hid->in_size);
-    tendril_free(hid->mode_buf, hid->mode_len);
-    digitiser_free(hid->dig);
-    tendril_free(hid, sizeof(struct tendril_hid));
+    hid->detached = true;
+    if (hid->calls == 0) {
+        hid_destroy(hid);
+    }
 }
 
 static bool hid_busy(struct tendril_interface *intf) {
