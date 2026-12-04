@@ -154,6 +154,10 @@ void fake_hc_fail_on_suspend(bool fail);
 // poll, rather than at once; until the controller is removed.
 void fake_hc_retire_later(bool deferred);
 
+// Transfers cancelled from here are never completed, as by a controller that
+// lost them, but as the controller stops; until the controller is removed.
+void fake_hc_cancel_hangs(bool hangs);
+
 // Runs the controller for `ms` of fake time.
 void fake_hc_run(struct tendril_hc *hc, uint64_t ms);
 // Runs it until `done(ctx)` holds, for at most `ms`; whether it held.

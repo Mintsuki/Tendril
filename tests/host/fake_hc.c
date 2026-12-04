@@ -48,6 +48,9 @@ struct fake_xfer {
     // Its model is not asked before then, as an interrupt endpoint is served
     // once an interval.
     uint64_t due;
+    // Cancelled while cancels hang: never completed but by the controller's
+    // stop.
+    bool lost;
 };
 
 static bool tracing;
@@ -76,6 +79,7 @@ struct fake {
     bool absent_silent;
     bool fail_on_suspend;
     bool retire_later;
+    bool cancel_hangs;
     struct fake_hc_options options;
     struct fake_op ops[FAKE_HC_OPS];
     void (*status_hook)(uint8_t port, struct tendril_port_status *st, void *ctx);
@@ -474,7 +478,9 @@ static void fake_poll(struct tendril_hc *hc) {
     while (*link != NULL) {
         struct fake_xfer *f = *link;
         bool done;
-        if (f->retiring) {
+        if (f->lost) {
+            done = false;
+        } else if (f->retiring) {
             f->retiring = false;
             done = false;
         } else if (f->cancelled) {
@@ -866,6 +872,10 @@ void fake_hc_retire_later(bool deferred) {
     fake.retire_later = deferred;
 }
 
+void fake_hc_cancel_hangs(bool hangs) {
+    fake.cancel_hangs = hangs;
+}
+
 bool fake_hc_wake(struct tendril_hc *hc, uint8_t port) {
     struct fake_hc_port *p = &fake.ports[port - 1];
     if (!p->suspended || p->model == NULL || !p->model->remote_wakeup) {
@@ -927,6 +937,7 @@ static void fake_cancel(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     for (struct fake_xfer *f = fake.xfers; f != NULL; f = f->next) {
         if (f->xfer == xfer) {
             f->cancelled = true;
+            f->lost = fake.cancel_hangs;
         }
     }
 }

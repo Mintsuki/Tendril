@@ -947,7 +947,7 @@ static void dymo(void) {
     if (hc == NULL) {
         return;
     }
-    for (size_t i = 0; i < 6; i++) {
+    for (size_t i = 0; i < 10; i++) {
         plain_init(TENDRIL_SPEED_FULL);
         device_desc[8] = 0x22;
         device_desc[9] = 0x09;
@@ -971,6 +971,26 @@ static void dymo(void) {
                 dymo_variant[2] = 9;
                 break;
             }
+            // The OUT endpoint first, bulk, isochronous, or isochronous of no
+            // bandwidth, which is not set up.
+            case 6: {
+                dymo_variant[20] = 0x02;
+                dymo_variant[27] = 0x81;
+                break;
+            }
+            case 7: {
+                dymo_variant[28] = TENDRIL_ENDPOINT_XFER_BULK;
+                break;
+            }
+            case 8: {
+                dymo_variant[28] = TENDRIL_ENDPOINT_XFER_ISOC;
+                break;
+            }
+            case 9: {
+                dymo_variant[28] = TENDRIL_ENDPOINT_XFER_ISOC;
+                dymo_variant[29] = 0;
+                break;
+            }
             default: {
                 break;
             }
@@ -980,8 +1000,9 @@ static void dymo(void) {
         dymo_writes = 0;
         dymo_answer = i == 1 ? TENDRIL_ERR_STALL : TENDRIL_OK;
         struct tendril_device *dev = plug(hc);
-        CHECK(dev != NULL && dymo_writes == (i < 2 ? 1 : 0));
-        if (i == 0) {
+        bool ejects = i < 2 || i == 6 || i == 7;
+        CHECK(dev != NULL && dymo_writes == (ejects ? 1 : 0));
+        if (ejects && i != 1) {
             CHECK(dymo_written[0] == 0x1b && dymo_written[1] == 0x5a && dymo_written[2] == 0x01);
             CHECK(dev != NULL && tendril_device_active_config(dev) == NULL);
         } else {
