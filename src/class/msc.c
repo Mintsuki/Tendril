@@ -2653,6 +2653,22 @@ static void probe_done(struct tendril_msc_lun *lun, bool present) {
     }
 }
 
+// Takes the capacity read, and asks a unit that reports write protection
+// whether it has it.
+static void probe_capacity_done(struct tendril_msc_lun *lun) {
+    if (lun->block_size == 0 || lun->block_size > 0x10000 || lun->blocks == 0) {
+        probe_done(lun, false);
+        return;
+    }
+    lun->tries = 0;
+    lun->write_protected = lun->type == TYPE_CDROM;
+    if ((lun->type == TYPE_DIRECT || lun->type == TYPE_RBC) && !lun->no_mode_sense) {
+        probe_mode_sense(lun);
+    } else {
+        probe_done(lun, true);
+    }
+}
+
 static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
     struct msc_cmd *cmd = &lun->cmd;
     struct tendril_msc *msc = lun->msc;
@@ -2778,28 +2794,15 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
                     lun->block_size = get_be32(b + 8);
                 }
                 lun->blocks = last + 1;
-                if (lun->block_size == 0 || lun->block_size > 0x10000
-                 || lun->blocks == 0) {
-                    probe_done(lun, false);
-                    return;
-                }
-                lun->tries = 0;
-                lun->write_protected = lun->type == TYPE_CDROM;
-                if ((lun->type == TYPE_DIRECT || lun->type == TYPE_RBC)
-                 && !lun->no_mode_sense) {
-                    probe_mode_sense(lun);
-                } else {
-                    probe_done(lun, true);
-                }
+                probe_capacity_done(lun);
                 return;
             }
             if (v == V_FAIL && lun->step == LUN_CAPACITY16
              && st == TENDRIL_ERR_INVALID) {
-                // Without READ CAPACITY (16), the first 2^32 blocks are all
-                // that can be reached.
+                // Without READ CAPACITY (16), the first 2^32 blocks, of the
+                // length READ CAPACITY (10) gave, are all that can be reached.
                 lun->blocks = (uint64_t)0x100000000;
-                lun->write_protected = false;
-                probe_mode_sense(lun);
+                probe_capacity_done(lun);
                 return;
             }
             if (v == V_CHANGED) {
