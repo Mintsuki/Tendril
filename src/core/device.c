@@ -2315,6 +2315,8 @@ static void op_finish(struct dev_op *op, int status) {
     tendril_device_unref(dev);
 }
 
+// The transfers queued on the interface's endpoints, and the clears of their
+// halts, which hold on to them.
 static size_t pending_on_interface(struct tendril_interface *intf) {
     size_t n = 0;
     for (size_t e = 0; e < intf->num_endpoints; e++) {
@@ -2322,6 +2324,7 @@ static size_t pending_on_interface(struct tendril_interface *intf) {
         LIST_FOR_EACH(it, &intf->endpoints[e].transfers) {
             n++;
         }
+        n += intf->endpoints[e].clearing ? 1 : 0;
     }
     return n;
 }
@@ -2555,8 +2558,28 @@ int tendril_interface_set_alt(
 
 // Halts
 
-#define HALT_CLEAR_FEATURE 0
-#define HALT_RESET 1
+#define HALT_WAIT 0
+#define HALT_CLEAR_FEATURE 1
+#define HALT_RESET 2
+
+static void halt_finish(struct dev_op *op, int status) {
+    hc_lock(op->dev->hc);
+    op->ep->clearing = false;
+    if (status == TENDRIL_OK) {
+        op->ep->halted = false;
+    }
+    hc_unlock(op->dev->hc);
+    op_finish(op, status);
+}
+
+static int halt_request(struct dev_op *op) {
+    op->step = HALT_CLEAR_FEATURE;
+    return tendril_control_async(
+        op->dev, &op->xfer, TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_ENDPOINT,
+        TENDRIL_REQ_CLEAR_FEATURE, TENDRIL_FEATURE_ENDPOINT_HALT, op->ep->address,
+        NULL, 0, &op->async
+    );
+}
 
 static void halt_work(struct tendril_work *work) {
     struct dev_op *op = CONTAINER_OF(work, struct dev_op, async.work);
@@ -2565,31 +2588,39 @@ static void halt_work(struct tendril_work *work) {
     int st = op->async.status;
 
     if (dev->gone) {
-        op_finish(op, TENDRIL_ERR_NO_DEVICE);
+        halt_finish(op, TENDRIL_ERR_NO_DEVICE);
         return;
     }
-    if (op->step == HALT_CLEAR_FEATURE) {
-        if (st != TENDRIL_OK) {
-            op_finish(op, st);
+    switch (op->step) {
+        case HALT_WAIT: {
+            // The transfers queued behind the halt are retired.
+            st = halt_request(op);
+            if (st != TENDRIL_OK) {
+                halt_finish(op, st);
+            }
             return;
         }
-        op->step = HALT_RESET;
-        hc_lock(hc);
-        st = hc->dead
-           ? TENDRIL_ERR_NO_DEVICE
-           : hc->ops->endpoint_reset(hc, op->ep, &op->async);
-        hc_unlock(hc);
-        if (st != TENDRIL_OK) {
-            op_finish(op, st);
+        case HALT_CLEAR_FEATURE: {
+            if (st != TENDRIL_OK) {
+                halt_finish(op, st);
+                return;
+            }
+            op->step = HALT_RESET;
+            hc_lock(hc);
+            st = hc->dead
+               ? TENDRIL_ERR_NO_DEVICE
+               : hc->ops->endpoint_reset(hc, op->ep, &op->async);
+            hc_unlock(hc);
+            if (st != TENDRIL_OK) {
+                halt_finish(op, st);
+            }
+            return;
         }
-        return;
+        default: {
+            halt_finish(op, st);
+            return;
+        }
     }
-    if (st == TENDRIL_OK) {
-        hc_lock(hc);
-        op->ep->halted = false;
-        hc_unlock(hc);
-    }
-    op_finish(op, st);
 }
 
 int tendril_endpoint_clear_halt(
@@ -2605,25 +2636,35 @@ int tendril_endpoint_clear_halt(
     if (dev->config_busy) {
         return TENDRIL_ERR_BUSY;
     }
-    // The data toggle cannot go back to DATA0 under queued transfers, but for
-    // those of other streams.
-    hc_lock(dev->hc);
-    bool queued = ep->streams == 0 && !list_empty(&ep->transfers);
-    hc_unlock(dev->hc);
-    if (queued) {
-        return TENDRIL_ERR_BUSY;
-    }
     struct dev_op *op = op_alloc(dev, halt_work, done, ctx);
     if (op == NULL) {
         return TENDRIL_ERR_NO_MEMORY;
     }
     op->ep = ep;
-    op->step = HALT_CLEAR_FEATURE;
-    int st = tendril_control_async(
-        dev, &op->xfer, TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_ENDPOINT,
-        TENDRIL_REQ_CLEAR_FEATURE, TENDRIL_FEATURE_ENDPOINT_HALT, ep->address,
-        NULL, 0, &op->async
-    );
+    op->step = HALT_WAIT;
+    // The data toggle cannot go back to DATA0 under queued transfers, but for
+    // those of other streams. Behind a halt they are being retired, without
+    // having run, and the clear waits for them.
+    hc_lock(dev->hc);
+    bool queued = ep->streams == 0 && !list_empty(&ep->transfers);
+    int st = TENDRIL_OK;
+    if (ep->clearing || (queued && !ep->halted)) {
+        st = TENDRIL_ERR_BUSY;
+    } else {
+        ep->clearing = true;
+        if (queued) {
+            ep->halt_wait = &op->async.work;
+        }
+    }
+    hc_unlock(dev->hc);
+    if (st == TENDRIL_OK && !queued) {
+        st = halt_request(op);
+        if (st != TENDRIL_OK) {
+            hc_lock(dev->hc);
+            ep->clearing = false;
+            hc_unlock(dev->hc);
+        }
+    }
     if (st != TENDRIL_OK) {
         op->done = NULL;
         op_finish(op, st);

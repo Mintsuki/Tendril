@@ -847,9 +847,9 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_INVALID` if there is no such setting;
   `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`; `TENDRIL_ERR_NO_MEMORY`;
-  `TENDRIL_ERR_BUSY` if transfers are pending on the interface, or a
-  configuration change, power operation, or reset is under way; or an error
-  from the controller.
+  `TENDRIL_ERR_BUSY` if transfers are pending on the interface, a halt on one
+  of its endpoints is being cleared, or a configuration change, power
+  operation, or reset is under way; or an error from the controller.
 - `done` receives the outcome, including errors from the controller such as
   `TENDRIL_ERR_BANDWIDTH`.
 - The interface's endpoint structures are replaced: look endpoints up again
@@ -877,11 +877,13 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
 
 Sends CLEAR_FEATURE(ENDPOINT_HALT), then resets the controller's data toggle or
 sequence number for the endpoint, which then takes transfers again (see
-[halts](#halts)).
+[halts](#halts)). On a halted endpoint, it first waits for the transfers queued
+behind the halt to complete with `TENDRIL_ERR_HALTED`.
 
 - **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_NO_MEMORY`,
-  `TENDRIL_ERR_BUSY` if transfers are queued on the endpoint, outside a stream,
-  as its data toggle could not be reset under them, or while a configuration
+  `TENDRIL_ERR_BUSY` while a clear of the endpoint's halt is under way, if
+  transfers are queued on an endpoint that is not halted, outside a stream, as
+  its data toggle could not be reset under them, or while a configuration
   change or reset is under way, or an error from submitting the request.
   `done` receives the outcome.
 

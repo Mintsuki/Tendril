@@ -385,6 +385,10 @@ struct tendril_endpoint {
     bool open;
     // A transfer halted the pipe: it takes none until the halt is cleared.
     bool halted;
+    // A clear of the halt is under way, or waits to start from `halt_wait`
+    // once the transfers queued behind the halt are retired.
+    bool clearing;
+    struct tendril_work *halt_wait;
 };
 
 // Whether a transfer failing with `status` halts its pipe (USB 2.0 5.3.2): a

@@ -471,6 +471,10 @@ void tendril_transfer_complete(
     if (tendril_endpoint_halts(xfer->endpoint, status)) {
         xfer->endpoint->halted = true;
     }
+    if (xfer->endpoint->halt_wait != NULL && list_empty(&xfer->endpoint->transfers)) {
+        tendril_queue_work(hc, xfer->endpoint->halt_wait);
+        xfer->endpoint->halt_wait = NULL;
+    }
     xfer->status = status;
     xfer->actual = actual;
     in->state = XFER_COMPLETING;
