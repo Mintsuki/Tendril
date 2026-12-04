@@ -1722,8 +1722,14 @@ static void dev_step(struct tendril_device *dev) {
             break;
         }
         case STEP_LANGID: {
-            if (!descriptor_ok(st) || actual < 4
+            if (!descriptor_ok(st) || actual < 2
              || dev->buf[1] != TENDRIL_DT_STRING) {
+                choose_and_configure(dev);
+                break;
+            }
+            size_t end = MIN(actual, (size_t)dev->buf[0]);
+            if (end < 4) {
+                dev->no_languages = true;
                 choose_and_configure(dev);
                 break;
             }
@@ -1731,7 +1737,6 @@ static void dev_step(struct tendril_device *dev) {
             // user expects of one that lists several languages, and its first
             // language otherwise.
             dev->langid = (uint16_t)(dev->buf[2] | dev->buf[3] << 8);
-            size_t end = MIN(actual, (size_t)dev->buf[0]);
             for (size_t i = 4; i + 1 < end; i += 2) {
                 if ((dev->buf[i] | dev->buf[i + 1] << 8) == LANGID_US_ENGLISH) {
                     dev->langid = LANGID_US_ENGLISH;
@@ -2831,6 +2836,11 @@ int tendril_device_read_string(
     }
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
+    }
+    // Nothing is asked of a device that hangs on string requests, nor of one
+    // without strings.
+    if ((dev->quirks & TENDRIL_DEV_QUIRK_NO_STRINGS) != 0 || dev->no_languages) {
+        return TENDRIL_ERR_UNSUPPORTED;
     }
     if (dev->config_busy) {
         return TENDRIL_ERR_BUSY;

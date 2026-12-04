@@ -447,7 +447,8 @@ int tendril_device_set_configuration(
 );
 
 // Reads string descriptor `index` as UTF-8, in US English where the device
-// lists it, and in its first language otherwise.
+// lists it, and in its first language otherwise. TENDRIL_ERR_UNSUPPORTED for a
+// device that lists no language, or has TENDRIL_DEV_QUIRK_NO_STRINGS.
 int tendril_device_read_string(
     struct tendril_device *dev,
     uint8_t index,

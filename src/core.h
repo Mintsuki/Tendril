@@ -454,6 +454,8 @@ struct tendril_device {
     uint8_t *bos;
     size_t bos_size;
     uint16_t langid;
+    // The device lists no language, and so has no strings (USB 2.0 9.6.7).
+    bool no_languages;
     char *manufacturer;
     char *product;
     char *serial;
