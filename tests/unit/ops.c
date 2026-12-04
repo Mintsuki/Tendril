@@ -285,13 +285,18 @@ static void alt_restores(void) {
     CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_IO);
     // Going back refused, at once and later, from a setting with endpoints and
     // from one without: the new setting's endpoints are dropped, which the
-    // controller may refuse too.
+    // controller may refuse too, leaving the interface in the new setting, its
+    // endpoints open, as the controller has them.
     for (size_t i = 0; i < 4; i++) {
         rule(&loop.device, INTF_OUT, TENDRIL_REQ_SET_INTERFACE, -1, 1, TENDRIL_ERR_STALL);
         fake_hc_fail_op(FAKE_HC_OP_CONFIGURE, 2, i == 3 ? 2 : 1, TENDRIL_ERR_IO, i == 1);
         uint8_t target = i == 2 ? 1 : 0;
         st = finish(hc, &op, tendril_interface_set_alt(intf, target, op_done, &op));
         CHECK(st == TENDRIL_ERR_STALL);
+        if (i == 3) {
+            struct tendril_endpoint *kept = endpoint(intf, 0x81);
+            CHECK(kept != NULL && kept->open);
+        }
         model_rules_clear();
         loop.device.intercept = NULL;
         CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 0, op_done, &op)) == TENDRIL_OK);

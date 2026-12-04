@@ -892,7 +892,9 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
   then receives the request's error. Where the controller cannot take the old
   setting's endpoints again, the interface is still in that setting, with its
   endpoints closed: transfers on them fail with `TENDRIL_ERR_INVALID` until a
-  setting is selected again.
+  setting is selected again. Where it cannot close the new setting's either,
+  the interface stays in the new setting, with its endpoints open, as the
+  controller has them, until a setting is selected again.
 
 ## Endpoints
 
