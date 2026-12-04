@@ -710,9 +710,20 @@ static bool has_input_report(const struct tendril_hid_report_desc *rd, uint8_t i
 
 static void in_submit(struct tendril_hid *hid);
 
+// Input failed, to be polled again shortly unless it keeps failing.
+static void in_failed(struct tendril_hid *hid, int status) {
+    struct tendril_hc *hc = hid->dev->hc;
+    if (++hid->errors > HID_MAX_ERRORS) {
+        LOG_WARN("HID: input keeps failing (%s), giving up", tendril_status_str(status));
+        return;
+    }
+    hc_lock(hc);
+    tendril_timer_arm(hc, &hid->retry, HID_RETRY_MS * NS_PER_MS);
+    hc_unlock(hc);
+}
+
 static void in_done(struct tendril_transfer *xfer) {
     struct tendril_hid *hid = xfer->context;
-    struct tendril_hc *hc = hid->dev->hc;
 
     if (hid->stopped) {
         return;
@@ -755,19 +766,10 @@ static void in_done(struct tendril_transfer *xfer) {
             return;
         }
         default: {
-            if (++hid->errors > HID_MAX_ERRORS) {
-                LOG_WARN(
-                    "HID: input keeps failing (%s), giving up",
-                    tendril_status_str(xfer->status)
-                );
-                return;
-            }
             if (tendril_endpoint_halts(hid->in_ep, xfer->status)) {
                 tendril_endpoint_clear_halt(hid->in_ep, NULL, NULL);
             }
-            hc_lock(hc);
-            tendril_timer_arm(hc, &hid->retry, HID_RETRY_MS * NS_PER_MS);
-            hc_unlock(hc);
+            in_failed(hid, xfer->status);
             return;
         }
     }
@@ -791,8 +793,10 @@ static void in_submit(struct tendril_hid *hid) {
     xfer->callback = in_done;
     xfer->context = hid;
     int st = tendril_transfer_submit(xfer);
-    if (st != TENDRIL_OK && st != TENDRIL_ERR_NO_DEVICE) {
-        LOG_WARN("HID: cannot poll input: %s", tendril_status_str(st));
+    // A refusal, such as for want of memory, may pass as a failed transfer
+    // may; a device gone or suspended is polled no more.
+    if (st != TENDRIL_OK && st != TENDRIL_ERR_NO_DEVICE && st != TENDRIL_ERR_SUSPENDED) {
+        in_failed(hid, st);
     }
 }
 
