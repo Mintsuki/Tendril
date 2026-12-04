@@ -375,8 +375,8 @@ struct tendril_hid {
     // The consumer and system controls held down.
     uint32_t controls[MAX_CONTROLS];
     size_t num_controls;
-    struct tendril_transfer led_xfer;
-    uint8_t led_buf[16];
+    // The output report an LED update is sending.
+    size_t led_report;
     bool led_busy;
     bool led_dirty;
     uint8_t leds;
@@ -1573,18 +1573,94 @@ int tendril_hid_set_report(
     return report_op_submit(op);
 }
 
+// The number, from 1, of the keyboard LED (TENDRIL_HID_LED_*) an element of a
+// field sets, or 0.
+static size_t led_number(const struct tendril_hid_field *f, size_t index) {
+    uint32_t usage = tendril_hid_field_usage(f, index);
+    size_t n = usage & 0xffff;
+    if (f->type != TENDRIL_HID_OUTPUT || (f->flags & TENDRIL_HID_VARIABLE) == 0) {
+        return 0;
+    }
+    if ((usage >> 16) != TENDRIL_HID_PAGE_LED || n < 1 || n > 5) {
+        return 0;
+    }
+    return n;
+}
+
+static bool has_leds(const struct tendril_hid_report_desc *rd, uint8_t id) {
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        for (size_t e = 0; f->report_id == id && e < f->count; e++) {
+            if (led_number(f, e) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void led_done(void *ctx, int status);
+
+// Sends the first output report with keyboard LEDs from rd->reports[from] on,
+// set to hid->leds; TENDRIL_ERR_UNSUPPORTED once there is none.
+static int led_send(struct tendril_hid *hid, size_t from) {
+    const struct tendril_hid_report_desc *rd = hid->rd;
+    for (size_t r = from; r < rd->num_reports; r++) {
+        uint8_t id = rd->reports[r].id;
+        if (rd->reports[r].type != TENDRIL_HID_OUTPUT || !has_leds(rd, id)) {
+            continue;
+        }
+        size_t size = (rd->reports[r].bits + 7) / 8;
+        uint8_t *buf = tendril_zalloc(size);
+        if (buf == NULL) {
+            return TENDRIL_ERR_NO_MEMORY;
+        }
+        for (size_t i = 0; i < rd->num_fields; i++) {
+            const struct tendril_hid_field *f = &rd->fields[i];
+            for (size_t e = 0; f->report_id == id && e < f->count; e++) {
+                size_t n = led_number(f, e);
+                if (n != 0) {
+                    tendril_hid_field_set(f, buf, size, e, (hid->leds >> (n - 1)) & 1);
+                }
+            }
+        }
+        hid->led_report = r;
+        hid->led_busy = true;
+        int st = tendril_hid_set_report(hid, TENDRIL_HID_OUTPUT, id, buf, size, led_done, hid);
+        tendril_free(buf, size);
+        if (st != TENDRIL_OK) {
+            hid->led_busy = false;
+        }
+        return st;
+    }
+    return TENDRIL_ERR_UNSUPPORTED;
+}
+
 static void led_done(void *ctx, int status) {
     struct tendril_hid *hid = ctx;
     if (status == TENDRIL_ERR_CANCELLED || status == TENDRIL_ERR_SUSPENDED) {
         hid->led_dirty = true;
     }
     hid->led_busy = false;
-    if (hid->led_dirty && !hid->stopped && !hid->suspended) {
+    if (hid->stopped) {
+        return;
+    }
+    if (hid->suspended) {
+        // The update is sent whole once the device resumes.
+        hid->led_dirty = true;
+        return;
+    }
+    if (hid->led_dirty) {
         hid->led_dirty = false;
         tendril_hid_set_leds(hid, hid->leds);
+        return;
     }
+    // The rest of the update; a report that cannot be sent is left as it is.
+    (void)led_send(hid, hid->led_report + 1);
 }
 
+// Sends every output report with keyboard LEDs, which a device may spread over
+// several.
 int tendril_hid_set_leds(struct tendril_hid *hid, uint8_t leds) {
     hid->leds = leds;
     if (hid->rd == NULL || hid->stopped) {
@@ -1595,42 +1671,5 @@ int tendril_hid_set_leds(struct tendril_hid *hid, uint8_t leds) {
         hid->led_dirty = true;
         return TENDRIL_OK;
     }
-    const struct tendril_hid_report_desc *rd = hid->rd;
-    for (size_t i = 0; i < rd->num_fields; i++) {
-        const struct tendril_hid_field *f = &rd->fields[i];
-        if (f->type != TENDRIL_HID_OUTPUT
-         || (f->usage_min >> 16) != TENDRIL_HID_PAGE_LED) {
-            continue;
-        }
-        uint8_t id = f->report_id;
-        size_t size = tendril_hid_report_size(rd, TENDRIL_HID_OUTPUT, id);
-        if (size == 0 || size > sizeof(hid->led_buf)) {
-            return TENDRIL_ERR_UNSUPPORTED;
-        }
-        memset(hid->led_buf, 0, sizeof(hid->led_buf));
-        for (size_t j = 0; j < rd->num_fields; j++) {
-            const struct tendril_hid_field *g = &rd->fields[j];
-            if (g->type != TENDRIL_HID_OUTPUT || g->report_id != id
-             || (g->flags & TENDRIL_HID_VARIABLE) == 0) {
-                continue;
-            }
-            for (size_t e = 0; e < g->count; e++) {
-                uint32_t usage = tendril_hid_field_usage(g, e);
-                size_t n = usage & 0xffff;
-                if ((usage >> 16) == TENDRIL_HID_PAGE_LED && n >= 1
-                 && n <= 5) {
-                    tendril_hid_field_set(g, hid->led_buf, size, e, (leds >> (n - 1)) & 1);
-                }
-            }
-        }
-        hid->led_busy = true;
-        int st = tendril_hid_set_report(
-            hid, TENDRIL_HID_OUTPUT, id, hid->led_buf, size, led_done, hid
-        );
-        if (st != TENDRIL_OK) {
-            hid->led_busy = false;
-        }
-        return st;
-    }
-    return TENDRIL_ERR_UNSUPPORTED;
+    return led_send(hid, 0);
 }
