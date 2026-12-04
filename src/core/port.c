@@ -204,6 +204,11 @@
 #define OP_RESUME 12
 #define OP_RESUME_STATUS 13
 #define OP_RESUME_CLEAR 14
+#define OP_INDICATOR 15
+
+// Port indicator selectors (USB 2.0 11.24.2.7.1.10).
+#define INDICATOR_AUTOMATIC 0
+#define INDICATOR_AMBER 1
 
 static struct tendril_hc *port_hc(struct tendril_port *port) {
     return port->hub->hc;
@@ -354,6 +359,19 @@ static void disconnect_device(struct tendril_port *port) {
         port->device = NULL;
         tendril_device_disconnect(dev);
     }
+}
+
+// Whether the port has an indicator the host sets: a USB 2.0 hub's that says
+// so (USB 2.0 11.5.3), the bit being reserved in a SuperSpeed hub's.
+static bool has_indicator(struct tendril_port *port) {
+    return port->hub->dev != NULL && !port->hub->superspeed
+        && (port->hub->characteristics & TENDRIL_HUB_CHAR_PORTIND) != 0;
+}
+
+static void set_indicator(struct tendril_port *port, int selector) {
+    port->op = OP_INDICATOR;
+    port->amber = selector == INDICATOR_AMBER;
+    port->hub->ops->set_feature(port, PORT_FEATURE(TENDRIL_PORT_FEAT_INDICATOR, selector));
 }
 
 static void give_up(struct tendril_port *port, int status) {
@@ -567,6 +585,12 @@ static void evaluate(struct tendril_port *port) {
         case PORT_DISABLED: {
             if (!conn) {
                 port->state = PORT_IDLE;
+                // The indicator shown for the device given up on goes back to
+                // the hub's own.
+                if (port->amber) {
+                    set_indicator(port, INDICATOR_AUTOMATIC);
+                    return;
+                }
             }
             break;
         }
@@ -1084,6 +1108,16 @@ static void port_work(struct tendril_work *work) {
             if (!clear_next(port, OP_RESUME_CLEAR)) {
                 port_wait(port, RESUME_RECOVERY_MS);
             }
+            break;
+        }
+        case OP_DISABLE: {
+            // Amber for a device given up on (USB 2.0 11.5.3), until it is
+            // unplugged.
+            if (has_indicator(port) && port->state == PORT_DISABLED) {
+                set_indicator(port, INDICATOR_AMBER);
+                break;
+            }
+            port_idle(port);
             break;
         }
         default: {

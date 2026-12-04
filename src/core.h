@@ -254,6 +254,8 @@ struct tendril_port {
     size_t restarts;
     // SET_CONFIGURATION failed during enumeration since the last connection.
     bool config_failed;
+    // The port's indicator shows amber, for a device given up on.
+    bool amber;
     // External hubs only.
     struct tendril_transfer xfer;
     uint8_t buf[4];
