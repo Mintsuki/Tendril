@@ -630,6 +630,25 @@ static void halt_queue(void) {
     stop();
 }
 
+// A clear of a halt brings the toggle carry back to DATA0 without changing
+// HeadP of a descriptor on its list and not skipped (OHCI 1.0a, 5.2.7.1.3).
+static void toggle_reset_in_use(void) {
+    struct tendril_device *dev = start(TENDRIL_SPEED_FULL);
+    if (data_interface(dev) != NULL) {
+        struct tendril_endpoint *out = endpoint(dev, 0x02);
+        uint8_t data[64];
+        fill(data, sizeof(data), 43);
+        CHECK(run_buffer(out, data, sizeof(data), 0) == TENDRIL_OK);
+        uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_VENDOR;
+        CHECK(control(dev, type, MODEL_LOOP_HALT, 0, 0x02, NULL, 0, NULL) == TENDRIL_OK);
+        CHECK(run_buffer(out, data, sizeof(data), 0) == TENDRIL_ERR_STALL);
+        CHECK(clear_halt(out) == TENDRIL_OK);
+        CHECK(run_buffer(out, data, sizeof(data), 0) == TENDRIL_OK);
+        CHECK(emu.head_writes == 0);
+    }
+    stop();
+}
+
 static const uint16_t bulk_eps[][4] = {
     { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 64, 0 },
     { 0x02, TENDRIL_ENDPOINT_XFER_BULK, 64, 0 },
@@ -1250,6 +1269,7 @@ static const struct check_case cases[] = {
     { "control_shapes", control_shapes },
     { "condition_codes", condition_codes },
     { "halt_queue", halt_queue },
+    { "toggle_reset_in_use", toggle_reset_in_use },
     { "cancels", cancels },
     { "cancel_part_way_actual", cancel_part_way_actual },
     { "interrupt_levels", interrupt_levels },

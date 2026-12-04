@@ -305,6 +305,8 @@ struct ohci_ed {
     size_t level;
     uint32_t wait_frame;
     struct ohci_close *close;
+    // An endpoint reset waiting for the controller to let go of HeadP.
+    struct tendril_async *reset;
     bool linked;
     bool waiting;
     bool closing;
@@ -1276,6 +1278,9 @@ static void fail_transfers(struct tendril_hc *hc, struct ohci_ed *ed, int status
 static void free_ed(struct tendril_hc *hc, struct ohci_ed *ed) {
     struct ohci_close *close = ed->close;
     fail_transfers(hc, ed, TENDRIL_ERR_NO_DEVICE);
+    if (ed->reset != NULL) {
+        tendril_async_complete(hc, ed->reset, TENDRIL_OK);
+    }
     list_del(&ed->node);
     if (ed->kind == KIND_ISO) {
         itd_free(hc, ed->dummy);
@@ -1300,6 +1305,14 @@ static void finish_wait(struct tendril_hc *hc, struct ohci_ed *ed) {
         return;
     }
     sweep_ed(hc, ed);
+    if (ed->reset != NULL) {
+        struct tendril_async *reset = ed->reset;
+        ed->reset = NULL;
+        if (list_empty(&ed->ep->transfers)) {
+            ed->head = le(le(ed->head) & ~(ED_CARRY | ED_HALTED));
+        }
+        tendril_async_complete(hc, reset, TENDRIL_OK);
+    }
     ed->flags = le(le(ed->flags) & ~ED_SKIP);
     dma_barrier();
     if (!list_empty(&ed->ep->transfers)) {
@@ -1570,12 +1583,24 @@ static int ohci_endpoint_reset(
     struct tendril_async *async
 ) {
     struct ohci_ed *ed = ep->hcd;
-    // With no TDs queued the controller leaves HeadP alone, so the carry can
-    // go back to DATA0.
-    if (ed != NULL && ed->kind != KIND_ISO && list_empty(&ep->transfers)) {
-        ed->head = le(le(ed->head) & ~(ED_CARRY | ED_HALTED));
-        dma_barrier();
+    if (ed == NULL || ed->kind == KIND_ISO || !list_empty(&ep->transfers)) {
+        tendril_async_complete(hc, async, TENDRIL_OK);
+        return TENDRIL_OK;
     }
+    // OHCI 1.0a, 5.2.7.1.3: HeadP is the controller's while the descriptor is
+    // on its list, neither halted nor skipped, so the carry goes back to DATA0
+    // only once a skipped descriptor's frame has passed.
+    if (ed->linked && !hc->dead && (le(ed->head) & ED_HALTED) == 0) {
+        ed->reset = async;
+        if (!ed->waiting) {
+            ed->flags = le(le(ed->flags) | ED_SKIP);
+            dma_barrier();
+            wait_frames(hc, ed);
+        }
+        return TENDRIL_OK;
+    }
+    ed->head = le(le(ed->head) & ~(ED_CARRY | ED_HALTED));
+    dma_barrier();
     tendril_async_complete(hc, async, TENDRIL_OK);
     return TENDRIL_OK;
 }
