@@ -557,6 +557,35 @@ static void registered_meanwhile(void) {
     fake_hc_remove(hc);
 }
 
+// A driver registered while a device changes configuration, which declines the
+// interfaces, is offered each of them once.
+static size_t decliner_probes;
+
+static bool decliner_probe(struct tendril_interface *intf) {
+    (void)intf;
+    decliner_probes++;
+    return false;
+}
+
+static struct tendril_driver decliner = {
+    .name = "decliner",
+    .probe = decliner_probe
+};
+
+static void declined_once(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        struct op op = { false, 0 };
+        decliner_probes = 0;
+        CHECK(tendril_device_set_configuration(dev, 1, op_done, &op) == TENDRIL_OK);
+        tendril_driver_register(&decliner);
+        CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_OK);
+        CHECK(fake_hc_settle(hc, 1000) && decliner_probes == dev->num_interfaces);
+    }
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "companions", companions },
     { "late_registration", late_registration },
@@ -564,7 +593,8 @@ static const struct check_case cases[] = {
     { "gone_in_hooks", gone_in_hooks },
     { "gone_mid_loops", gone_mid_loops },
     { "registered_meanwhile", registered_meanwhile },
-    { "port_failures", port_failures }
+    { "port_failures", port_failures },
+    { "declined_once", declined_once }
 };
 
 int main(int argc, char **argv) {

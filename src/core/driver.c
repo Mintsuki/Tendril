@@ -31,7 +31,6 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
 #include <tendril/tendril.h>
 
 #include "../core.h"
@@ -102,8 +101,10 @@ static void offer_interfaces(struct tendril_device *dev, size_t from, size_t to)
     }
 }
 
+// Drivers registered since the device was last offered to them are offered it
+// by tendril_offer_drivers(), which tells them it was added too.
 void tendril_bind_interfaces(struct tendril_device *dev) {
-    offer_interfaces(dev, 0, SIZE_MAX);
+    offer_interfaces(dev, 0, dev->drivers_offered);
 }
 
 void tendril_unbind_interfaces(struct tendril_device *dev) {
