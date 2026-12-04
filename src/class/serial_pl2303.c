@@ -253,6 +253,14 @@ static uint32_t nearest_quotient(uint64_t divisor) {
 static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
     uint32_t max;
 
+    // The G series takes every rate as it is (clean-room specification).
+    if (chip == PL2303_HXN) {
+        if (rate == 0 || rate > 12000000) {
+            return false;
+        }
+        *out = rate;
+        return true;
+    }
     // BEGIN FreeBSD sys/dev/usb/serial/uplcom.c
     switch (chip) {
         case PL2303_ORIGINAL: {
