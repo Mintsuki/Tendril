@@ -266,7 +266,10 @@
 #define EP_TYPE_BULK_IN 6
 #define EP_TYPE_INT_IN 7
 
-#define EVENT_RING_TRBS 256
+// One segment, which may hold up to 4096 (xHCI 1.2, 6.5): while it is full,
+// the controller waits for room (xHCI 1.2, 4.9.4), which stalls every
+// endpoint, and isochronous transfers have an event a packet.
+#define EVENT_RING_TRBS 1024
 #define CMD_RING_TRBS 256
 #define SMALL_RING_TRBS 256
 #define LARGE_RING_TRBS 1024
@@ -1705,7 +1708,9 @@ static int xhci_start(struct tendril_hc *hc) {
     }
     x->cmd_free = CMD_RING_TRBS - 2;
 
-    x->evt = tendril_dma_alloc(hc, EVENT_RING_TRBS * sizeof(struct xhci_trb), 4096, &x->evt_dma);
+    // Aligning the segment to its size keeps it inside a 64 KiB boundary.
+    size_t evt_size = EVENT_RING_TRBS * sizeof(struct xhci_trb);
+    x->evt = tendril_dma_alloc(hc, evt_size, evt_size, &x->evt_dma);
     x->erst = tendril_dma_alloc(hc, 64, 64, &x->erst_dma);
     if (x->evt == NULL || x->erst == NULL) {
         free_all(hc);
