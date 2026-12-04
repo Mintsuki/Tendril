@@ -2330,7 +2330,10 @@ static size_t uas_alloc_tag(struct tendril_msc *msc) {
 static void uas_kick(struct tendril_msc *msc) {
     uas_tm_kick(msc);
     while (!list_empty(&msc->queue) && !msc->stopped) {
-        if (msc->lun_reset || msc->resetting || msc->unhalting != 0) {
+        // A failed command waits for its ABORT TASK before it goes again, as
+        // the device may still hold it, and so do those after it, which may
+        // touch the same blocks.
+        if (msc->lun_reset || msc->resetting || msc->abort_mask != 0 || msc->unhalting != 0) {
             break;
         }
         // Without streams the status pipe is shared, so commands go one at a

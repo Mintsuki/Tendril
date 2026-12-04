@@ -1189,11 +1189,11 @@ counts, and a UAS device's those that REPORT LUNS lists, up to 16.
   5.3.4), or CBI's command block reset (CBI 1.1 section 2.2), and the bulk
   pipes' halts cleared, the device being reset with `tendril_device_reset()`
   where one of those requests fails. Over UAS, a command that failed gets ABORT
-  TASK, and where that fails, its logical unit gets LOGICAL UNIT RESET, which
-  ends the unit's other commands too, the device being reset where that fails
-  as well. A device its reset takes away is enumerated anew, and one whose
-  reset fails otherwise is given up on, its requests failing with
-  `TENDRIL_ERR_IO`.
+  TASK, which the commands after it wait for, and where that fails, its
+  logical unit gets LOGICAL UNIT RESET, which ends the unit's other commands
+  too, the device being reset where that fails as well. A device its reset
+  takes away is enumerated anew, and one whose reset fails otherwise is given
+  up on, its requests failing with `TENDRIL_ERR_IO`.
 - `int tendril_msc_submit(lun, struct tendril_msc_request *req)` queues a
   request: `op` (`TENDRIL_MSC_READ`, `TENDRIL_MSC_WRITE`, or
   `TENDRIL_MSC_FLUSH`), `lba`, `count` in blocks, `buffer`, `done`, and
