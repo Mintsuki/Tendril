@@ -168,8 +168,10 @@ struct hc_quirk {
 #define INTEL_LP \
     (TENDRIL_HC_QUIRK_INTEL_PORT_ROUTING | TENDRIL_HC_QUIRK_XHCI_CTRL_STEP \
    | TENDRIL_HC_QUIRK_XHCI_IMOD_LP)
+// END FreeBSD sys/dev/usb/controller/xhci_pci.c, ehci_pci.c
 
 static const struct hc_quirk hc_quirks[] = {
+    // BEGIN FreeBSD sys/dev/usb/controller/xhci_pci.c, ehci_pci.c
     { 0x1033, 0x0194, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_64BIT },
     { 0x1912, 0x0014, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_64BIT },
     { 0x1b73, 0x1000, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_MSI },
@@ -180,9 +182,20 @@ static const struct hc_quirk hc_quirks[] = {
     { 0x8086, 0x8cb1, TENDRIL_HC_XHCI, INTEL_LP },
     { 0x8086, 0x9cb1, TENDRIL_HC_XHCI, INTEL_LP },
     { 0x1002, ANY, TENDRIL_HC_EHCI, TENDRIL_HC_QUIRK_EHCI_LOST_INTR },
-    { 0x1106, ANY, TENDRIL_HC_EHCI, TENDRIL_HC_QUIRK_EHCI_LOST_INTR }
+    { 0x1106, ANY, TENDRIL_HC_EHCI, TENDRIL_HC_QUIRK_EHCI_LOST_INTR },
+    // END FreeBSD sys/dev/usb/controller/xhci_pci.c, ehci_pci.c
+    // xHCI controllers whose streams do not work: ASMedia, Etron, Fresco
+    // Logic, and VIA.
+    { 0x1b21, 0x1042, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_STREAMS },
+    { 0x1b6f, 0x7023, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_STREAMS },
+    { 0x1b6f, 0x7052, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_STREAMS },
+    { 0x1b73, 0x1000, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_STREAMS },
+    { 0x1b73, 0x1009, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_STREAMS },
+    { 0x1106, 0x3432, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_STREAMS },
+    // The ASMedia 1042A, which cannot address memory above 4 GiB, though it
+    // may claim AC64.
+    { 0x1b21, 0x1142, TENDRIL_HC_XHCI, TENDRIL_HC_QUIRK_NO_64BIT }
 };
-// END FreeBSD sys/dev/usb/controller/xhci_pci.c, ehci_pci.c
 
 // BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.c, sys/dev/usb/usbdevs
 // From FreeBSD's sys/dev/usb/quirk/usb_quirk.c (BSD-2-Clause), naming the IDs

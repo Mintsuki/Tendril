@@ -981,6 +981,43 @@ static void streams_twice(void) {
     done(0);
 }
 
+// Controllers whose streams do not work, which a request for streams finds
+// refused: ASMedia's, Etron's, Fresco Logic's, and VIA's.
+static void streams_quirk(void) {
+    static const uint16_t ids[][2] = {
+        { 0x1b21, 0x1042 },
+        { 0x1b6f, 0x7023 },
+        { 0x1b6f, 0x7052 },
+        { 0x1b73, 0x1000 },
+        { 0x1b73, 0x1009 },
+        { 0x1106, 0x3432 }
+    };
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+        uint32_t quirks = tendril_pci_hc_quirks(TENDRIL_HC_XHCI, ids[i][0], ids[i][1]);
+        CHECK((quirks & TENDRIL_HC_QUIRK_NO_STREAMS) != 0);
+    }
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 1024, 0, 0, 4, 0, 0, 100, 0, 0 }
+    };
+    emu_xhci_init(&emu, 2, 2);
+    emu.pci_mode = true;
+    emu.pci[0] = 0x21;
+    emu.pci[1] = 0x1b;
+    emu.pci[2] = 0x42;
+    emu.pci[3] = 0x10;
+    if (add()) {
+        emu_xhci_dev_init(&dev_model, TENDRIL_SPEED_SUPER, eps, 1);
+        struct tendril_device *dev = plug(3, &dev_model.device);
+        struct tendril_endpoint *ep = dev == NULL ? NULL : dev_ep(dev, 0x81);
+        if (ep != NULL) {
+            size_t n = 4;
+            int st = tendril_endpoint_alloc_streams(&ep, 1, &n, NULL, NULL);
+            CHECK(st == TENDRIL_ERR_UNSUPPORTED);
+        }
+    }
+    done(0);
+}
+
 // Streams on an endpoint with a transfer queued, and while another change to
 // the device's contexts is under way.
 static void streams_busy(void) {
@@ -1628,6 +1665,7 @@ static const struct check_case cases[] = {
     { "streams", streams },
     { "streams_limits", streams_limits },
     { "streams_twice", streams_twice },
+    { "streams_quirk", streams_quirk },
     { "streams_busy", streams_busy },
     { "hub_high", hub_high },
     { "hub_super", hub_super },

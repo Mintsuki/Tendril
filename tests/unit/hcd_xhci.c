@@ -461,21 +461,25 @@ static void intel(void) {
     done(0);
 }
 
-// A controller that cannot address memory above 4 GiB, whatever it says.
+// Controllers that cannot address memory above 4 GiB, whatever they say: NEC's
+// uPD720200, and the ASMedia 1042A.
 static void no_64bit(void) {
-    emu_xhci_init(&emu, 2, 2);
-    emu.pci_mode = true;
-    emu.pci[0] = 0x33;
-    emu.pci[1] = 0x10;
-    emu.pci[2] = 0x94;
-    emu.pci[3] = 0x01;
-    if (add()) {
-        CHECK((tendril_hc_quirks(hc) & TENDRIL_HC_QUIRK_NO_64BIT) != 0);
-        emu.ac64 = false;
-        model_loop_init(&loop, TENDRIL_SPEED_HIGH);
-        CHECK(store(plug(1, &loop.device)));
+    static const uint8_t ids[][4] = {
+        { 0x33, 0x10, 0x94, 0x01 },
+        { 0x21, 0x1b, 0x42, 0x11 }
+    };
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+        emu_xhci_init(&emu, 2, 2);
+        emu.pci_mode = true;
+        memcpy(emu.pci, ids[i], sizeof(ids[i]));
+        if (add()) {
+            CHECK((tendril_hc_quirks(hc) & TENDRIL_HC_QUIRK_NO_64BIT) != 0);
+            emu.ac64 = false;
+            model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+            CHECK(store(plug(1, &loop.device)));
+        }
+        done(0);
     }
-    done(0);
 }
 
 // Interrupts
