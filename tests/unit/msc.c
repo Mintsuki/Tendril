@@ -788,6 +788,25 @@ static void probe_mode_sense(void) {
     CHECK(m.counts[OP_MODE_SENSE10] == 1 && m.counts[OP_MODE_SENSE6] == 1);
 }
 
+// A unit without MODE SENSE whose write failed with DATA PROTECT: probed
+// again, with nothing changed, its medium stays write protected, and no change
+// is reported.
+static void write_protect_kept(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.no_mode_sense6 = true;
+    m.no_mode_sense10 = true;
+    m.luns[0].write_protected = true;
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *lun = seen.luns[0];
+    CHECK(run_io(hc, lun, TENDRIL_MSC_WRITE, 0, 1, data) == TENDRIL_ERR_WRITE_PROTECTED);
+    CHECK(tendril_msc_write_protected(lun));
+    CHECK(check_medium(hc, lun) == TENDRIL_OK);
+    CHECK(seen.changes == 0);
+    CHECK(tendril_msc_write_protected(lun));
+    finish(hc, &m);
+}
+
 // Optical memory and RBC units, which give write protection, and INQUIRY
 // strings with bytes that are not printable.
 static void unit_types(void) {
@@ -2419,6 +2438,7 @@ static const struct check_case cases[] = {
     { "probe_inquiry", probe_inquiry },
     { "probe_capacity", probe_capacity },
     { "probe_mode_sense", probe_mode_sense },
+    { "write_protect_kept", write_protect_kept },
     { "sense_formats", sense_formats },
     { "unit_types", unit_types },
     { "few_callbacks", few_callbacks },

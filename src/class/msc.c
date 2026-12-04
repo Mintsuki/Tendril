@@ -2950,7 +2950,13 @@ static void probe_capacity_done(struct tendril_msc_lun *lun) {
         return;
     }
     lun->tries = 0;
-    lun->write_protected = lun->type == TYPE_CDROM;
+    // A medium that did not change keeps the protection learned from a write
+    // that failed with DATA PROTECT, where the mode parameters cannot tell.
+    if (lun->type == TYPE_CDROM) {
+        lun->write_protected = true;
+    } else if (lun->changed || !lun->old_present) {
+        lun->write_protected = false;
+    }
     // Direct access, optical memory, and RBC units give write protection in
     // their mode parameter headers.
     if ((lun->type == TYPE_DIRECT || lun->type == TYPE_OPTICAL || lun->type == TYPE_RBC)
