@@ -1184,18 +1184,19 @@ static void sweep_ed(struct tendril_hc *hc, struct ohci_ed *ed) {
                         == TENDRIL_ENDPOINT_XFER_CONTROL;
             for (struct ohci_td *td = xfer_first(xfer); !iso && td != xfer_last(xfer)->sw_next;
                  td = td->sw_next) {
+                // A TD part way through has moved what its
+                // CurrentBufferPointer says, as have those before it.
+                if (!td->skipped
+                 && !(control && (td == xfer_first(xfer) || td == xfer_last(xfer)))) {
+                    actual += td_moved(td);
+                }
                 if ((uint32_t)td->dma == (head & ED_PTR_MASK)) {
-                    // A TD part way through holds a toggle the carry has not
-                    // caught up with.
+                    // It holds a toggle the carry has not caught up with.
                     uint32_t t = le(td->flags) & TD_TOGGLE_MASK;
                     if (!control && (t & TD_DATA0) == TD_DATA0) {
                         carry = (t & ((uint32_t)1 << 24)) != 0 ? ED_CARRY : 0;
                     }
                     break;
-                }
-                if (!td->skipped
-                 && !(control && (td == xfer_first(xfer) || td == xfer_last(xfer)))) {
-                    actual += td_moved(td);
                 }
             }
         }

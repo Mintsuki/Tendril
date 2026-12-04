@@ -741,6 +741,29 @@ static void cancels(void) {
     stop();
 }
 
+// A transfer cancelled part way through a TD reports what that TD moved too,
+// which the core copies back from a bounce buffer.
+static void cancel_part_way_actual(void) {
+    gadget_init(&gadget, TENDRIL_SPEED_FULL, bulk_eps, 4);
+    struct tendril_device *dev = start_with(&gadget.device);
+    if (dev != NULL) {
+        static uint8_t buf[8192];
+        struct tendril_transfer xfer;
+        gadget.in_size = SIZE_MAX - 1;
+        emu.td_packets = 1;
+        emu.td_budget = 1;
+        prepare(&xfer, endpoint(dev, 0x81), buf, sizeof(buf), 0);
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        size_t calls = 4096 / 64 + 3;
+        CHECK(emu_ohci_run_until(&emu, in_calls_reached, &calls, 1000));
+        tendril_transfer_cancel(&xfer);
+        CHECK(wait_xfer(&xfer) == TENDRIL_ERR_CANCELLED);
+        CHECK(xfer.actual == gadget.in_calls * 64);
+        CHECK(buf[4096] == (uint8_t)0x81 && buf[4097] == (uint8_t)0x82);
+    }
+    stop();
+}
+
 static const uint16_t interrupt_eps[][4] = {
     { 0x81, TENDRIL_ENDPOINT_XFER_INT, 8, 1 },
     { 0x82, TENDRIL_ENDPOINT_XFER_INT, 8, 2 },
@@ -1228,6 +1251,7 @@ static const struct check_case cases[] = {
     { "condition_codes", condition_codes },
     { "halt_queue", halt_queue },
     { "cancels", cancels },
+    { "cancel_part_way_actual", cancel_part_way_actual },
     { "interrupt_levels", interrupt_levels },
     { "unplug_busy", unplug_busy },
     { "reconfigure", reconfigure },
