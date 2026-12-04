@@ -832,6 +832,9 @@ and it carries on across a controller restart.
   on the endpoint (after whichever queued transfer ends last), or a few frames
   from now if nothing is queued. Transfers submitted back to back this way
   follow each other without a gap.
+- A transfer's packets go one service interval of the endpoint apart (USB 2.0
+  section 9.6.6), on every controller: at full speed, one every 2^(bInterval -
+  1) frames.
 - Without it, the transfer starts at `start_frame`, on every controller and
   whatever is queued. A start frame already begun fails with
   `TENDRIL_ERR_MISSED` on UHCI and OHCI, as does one less than 2 frames ahead

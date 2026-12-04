@@ -885,6 +885,7 @@ static size_t fill_itd(
     struct ohci_itd *itd,
     struct tendril_transfer *xfer,
     size_t p,
+    size_t max,
     struct cursor *c,
     uint32_t frame
 ) {
@@ -905,7 +906,7 @@ static size_t fill_itd(
             page1 = 0;
         }
     }
-    while (p + n < xfer->num_iso_packets && n < ITD_PACKETS) {
+    while (p + n < xfer->num_iso_packets && n < max) {
         size_t len = xfer->iso_packets[p + n].length;
         if (used + len > room) {
             break;
@@ -935,6 +936,11 @@ static size_t fill_itd(
 
 static int submit_iso(struct tendril_hc *hc, struct ohci_ed *ed, struct tendril_transfer *xfer) {
     uint32_t now = current_frame(hc);
+    // Packets go a service interval apart (USB 2.0 9.6.6), as on the other
+    // controllers, while an ITD's go in consecutive frames (OHCI 1.0a,
+    // 4.3.2.3): an interval longer than a frame takes an ITD a packet.
+    uint32_t spacing = MAX(xfer->endpoint->interval / 8, (uint32_t)1);
+    size_t per_itd = spacing == 1 ? ITD_PACKETS : 1;
     uint32_t frame;
     struct cursor c;
 
@@ -956,7 +962,7 @@ static int submit_iso(struct tendril_hc *hc, struct ohci_ed *ed, struct tendril_
     cursor_init(&c, xfer);
     itd->sw_next = NULL;
     for (;;) {
-        size_t n = fill_itd(itd, xfer, p, &c, frame + (uint32_t)p);
+        size_t n = fill_itd(itd, xfer, p, per_itd, &c, frame + (uint32_t)p * spacing);
         struct ohci_itd *next = n != 0 ? itd_alloc(hc) : NULL;
         if (next == NULL) {
             free_itd_chain(hc, first->sw_next, NULL);
@@ -976,8 +982,9 @@ static int submit_iso(struct tendril_hc *hc, struct ohci_ed *ed, struct tendril_
             ed->dummy = next;
             ed->dummy_dma = next->dma;
             // What is queued ends with whichever transfer ends last.
-            if (!ed->streaming || (int32_t)(frame + (uint32_t)p - ed->next_frame) > 0) {
-                ed->next_frame = frame + (uint32_t)p;
+            uint32_t end = frame + (uint32_t)p * spacing;
+            if (!ed->streaming || (int32_t)(end - ed->next_frame) > 0) {
+                ed->next_frame = end;
             }
             ed->streaming = true;
             dma_barrier();

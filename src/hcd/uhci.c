@@ -847,6 +847,9 @@ static int submit_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     bool in = is_in(xfer);
     uint32_t now = current_frame(hc);
     size_t n = xfer->num_iso_packets;
+    // Packets go a service interval apart (USB 2.0 9.6.6), as on the other
+    // controllers.
+    uint32_t spacing = MAX(ep->interval / 8, (uint32_t)1);
     uint32_t frame;
     struct cursor c;
 
@@ -859,7 +862,8 @@ static int submit_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
         frame = now + ISO_LEAD_FRAMES;
     }
     // Everything must land within the frame list, and in the future.
-    if ((int32_t)(frame - now) <= 0 || frame + n - now >= FRAMES) {
+    if ((int32_t)(frame - now) <= 0 || n > FRAMES
+     || (size_t)(frame - now) + (n - 1) * spacing >= FRAMES) {
         return TENDRIL_ERR_MISSED;
     }
     struct uhci_iso_xfer *ix = tendril_zalloc(sizeof(struct uhci_iso_xfer));
@@ -881,7 +885,7 @@ static int submit_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
             return got == len ? TENDRIL_ERR_NO_MEMORY : TENDRIL_ERR_BOUNCE;
         }
         td->sw_next = NULL;
-        td->frame = frame + (uint32_t)i;
+        td->frame = frame + (uint32_t)i * spacing;
         td->buffer = le((uint32_t)addr);
         td->token = le(td_token(ep, in ? PID_IN : PID_OUT, len, 0));
         td->status = le(TD_ACTIVE | TD_IOS | (i == n - 1 ? TD_IOC : 0));
@@ -902,16 +906,16 @@ static int submit_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
         u->frame_list[idx] = le((uint32_t)td->dma);
     }
     ix->xfer = xfer;
-    ix->last_frame = frame + (uint32_t)n - 1;
+    ix->last_frame = frame + (uint32_t)(n - 1) * spacing;
     list_add_tail(&u->iso_active, &ix->node);
     xfer->internal.hcd_data[XD_FIRST] = (uintptr_t)first;
     xfer->internal.hcd_data[XD_NODE] = (uintptr_t)ix;
     xfer->internal.hcd_data[XD_FLAGS] = 0;
     xfer->start_frame = frame;
     // What is queued ends with whichever transfer ends last.
-    if (!iep->streaming
-     || (int32_t)(frame + (uint32_t)n - iep->next_frame) > 0) {
-        iep->next_frame = frame + (uint32_t)n;
+    uint32_t end = frame + (uint32_t)n * spacing;
+    if (!iep->streaming || (int32_t)(end - iep->next_frame) > 0) {
+        iep->next_frame = end;
     }
     iep->streaming = true;
     tendril_timer_arm(hc, &u->timer, 2 * NS_PER_MS);
