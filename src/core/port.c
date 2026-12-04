@@ -601,9 +601,17 @@ static void evaluate(struct tendril_port *port) {
         int ls = link_state(port);
         if (ls == TENDRIL_SS_LINK_INACTIVE
          || ls == TENDRIL_SS_LINK_COMPLIANCE) {
-            LOG_INFO("%s: link failed, recovering", port_name(port, name, sizeof(name)));
+            // Counted as the port errors above, the failures of a link that
+            // keeps failing end with the device given up on.
             disconnect_device(port);
-            port->state = PORT_IDLE;
+            if (++port->restarts > MAX_RESTARTS) {
+                LOG_WARN("%s: link failed, giving up", port_name(port, name, sizeof(name)));
+                port->state = PORT_DISABLED;
+                tendril_notify_port_failed(port, TENDRIL_ERR_IO);
+            } else {
+                LOG_INFO("%s: link failed, recovering", port_name(port, name, sizeof(name)));
+                port->state = PORT_IDLE;
+            }
         }
     } else if (port->state == PORT_SUSPENDED && port->device != NULL && !enabled(port)
             && !link_suspended(port)) {
