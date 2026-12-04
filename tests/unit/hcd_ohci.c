@@ -1187,6 +1187,20 @@ static void pool_exhaustion(void) {
     stop();
 }
 
+// A device unplugged as an allocation fails: its endpoint descriptors are
+// freed only once the controller is done with them, before the device.
+static void device_free_no_memory(void) {
+    struct tendril_device *dev = start(TENDRIL_SPEED_FULL);
+    if (data_interface(dev) != NULL) {
+        glue_fail_alloc(1);
+        emu_ohci_plug(&emu, 1, NULL);
+        emu_ohci_run(&emu, 300);
+        glue_fail_alloc(0);
+        CHECK(tendril_hc_port_device(emu.hc, 1) == NULL);
+    }
+    stop();
+}
+
 static const struct check_case cases[] = {
     { "enumerate", enumerate },
     { "low_speed", low_speed },
@@ -1204,7 +1218,8 @@ static const struct check_case cases[] = {
     { "iso_layouts", iso_layouts },
     { "iso_faults", iso_faults },
     { "allocations", allocations },
-    { "pool_exhaustion", pool_exhaustion }
+    { "pool_exhaustion", pool_exhaustion },
+    { "device_free_no_memory", device_free_no_memory }
 };
 
 int main(int argc, char **argv) {
