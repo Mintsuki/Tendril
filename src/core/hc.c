@@ -755,6 +755,7 @@ uint64_t tendril_hc_poll(struct tendril_hc *hc) {
             (void)restart(hc);
             hc_lock(hc);
             hc->polling++;
+            hc_unlock(hc);
             continue;
         }
         struct tendril_work *w = CONTAINER_OF(hc->work.next, struct tendril_work, node);

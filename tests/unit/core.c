@@ -552,6 +552,31 @@ static void references(void) {
     fake_hc_remove(hc);
 }
 
+static void controller_failure(void) {
+    struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
+    struct tendril_interface *intf = data_interface(hc);
+    if (intf != NULL) {
+        struct tendril_endpoint *in = endpoint(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        static uint8_t buf[512];
+        bool done = false;
+        struct tendril_transfer xfer;
+        tendril_transfer_init(&xfer, in);
+        xfer.buffer = buf;
+        xfer.length = sizeof(buf);
+        xfer.callback = transfer_done;
+        xfer.context = &done;
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        fake_hc_fail(hc);
+        CHECK(fake_hc_run_until(hc, flag_set, &done, 1000));
+        CHECK(xfer.status == TENDRIL_ERR_NO_DEVICE);
+        // The controller is started again, and its devices come back.
+        fake_hc_run(hc, 100);
+        CHECK(fake_hc_settle(hc, 5000));
+        CHECK(tendril_hc_port_device(hc, 1) != NULL);
+    }
+    fake_hc_remove(hc);
+}
+
 static void names(void) {
     // Each in range, and one past it.
     for (size_t st = TENDRIL_OK; st <= TENDRIL_ERR_RESET + 1; st++) {
@@ -582,6 +607,7 @@ static const struct check_case cases[] = {
     { "port_failed", port_failed },
     { "quirks", quirks },
     { "references", references },
+    { "controller_failure", controller_failure },
     { "names", names }
 };
 
