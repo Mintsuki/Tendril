@@ -292,7 +292,8 @@ bool tendril_hc_irq(struct tendril_hc *hc);
 // nested from within callbacks. The outermost call resets and starts again a
 // controller that failed, its devices enumerated anew, up to three times in a
 // row, a failure ten minutes or more after its last start ending the row; it
-// then stays dead.
+// then stays dead, as a controller taken away, whose registers read as all
+// ones, does once it is seen to be.
 uint64_t tendril_hc_poll(struct tendril_hc *hc);
 
 // Calls tendril_hc_poll() until *flag becomes true.

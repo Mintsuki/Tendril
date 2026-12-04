@@ -501,8 +501,10 @@ runs callbacks, one at a time.
   and started again by the outermost call, once the callbacks of the failure
   have run: drivers see `disconnect` for every device, and its devices are
   enumerated anew. It is restarted up to three times in a row, a failure ten
-  minutes or more after its last start ending the row, and then stays dead.
-  Each restart takes as long as `tendril_hc_add()`.
+  minutes or more after its last start ending the row, and then stays dead,
+  while one whose registers read as all ones, as those of a controller taken
+  away do, is not restarted, or not again once a restart finds it so. Each
+  restart takes as long as `tendril_hc_add()`.
 
 #### `void tendril_hc_wait(struct tendril_hc *hc, volatile bool *flag)`
 

@@ -621,6 +621,9 @@ struct tendril_hc {
     bool dma32;
     bool data32;
     bool dead;
+    // Its registers read as all ones, as those of a controller taken away do:
+    // it is not started again.
+    bool gone;
     bool removing;
     // Stopped for system sleep by tendril_hc_suspend().
     bool suspended;

@@ -639,6 +639,8 @@ static int restart(struct tendril_hc *hc) {
     if (st != TENDRIL_OK) {
         LOG_ERROR("%s controller failed to restart: %s", hc->ops->name, tendril_status_str(st));
         hc->dead = true;
+        // One whose registers read as all ones was taken away.
+        hc->gone = st == TENDRIL_ERR_NO_DEVICE;
         return st;
     }
     hc_lock(hc);
@@ -688,13 +690,13 @@ bool tendril_hc_irq(struct tendril_hc *hc) {
 
 // A controller that fails is started again up to MAX_RESTARTS times in a row,
 // a failure RESTART_CALM_MS or more after its last start ending the row, and
-// stays dead past that.
+// stays dead past that, as does one seen to have been taken away.
 #define MAX_RESTARTS 3
 #define RESTART_CALM_MS 600000
 
 // Whether a controller that failed is to be started again. Lock held.
 static bool restart_due(struct tendril_hc *hc) {
-    if (!hc->dead || hc->removing || hc->suspended || hc->polling != 0
+    if (!hc->dead || hc->gone || hc->removing || hc->suspended || hc->polling != 0
      || hc->restarts == MAX_RESTARTS) {
         return false;
     }

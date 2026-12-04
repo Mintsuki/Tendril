@@ -1736,6 +1736,7 @@ static void ohci_poll(struct tendril_hc *hc) {
     struct ohci *o = ohci_of(hc);
     uint32_t sts = reg_read(hc, REG_INTR_STATUS);
     if (sts == 0xffffffff) {
+        hc->gone = true;
         controller_died(hc, "controller removed");
         return;
     }

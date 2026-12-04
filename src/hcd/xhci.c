@@ -1453,6 +1453,7 @@ static uint32_t xhci_frame_number(struct tendril_hc *hc);
 static void xhci_poll(struct tendril_hc *hc) {
     uint32_t sts = op_read(hc, OP_USBSTS);
     if (sts == 0xffffffff) {
+        hc->gone = true;
         controller_died(hc, "controller removed");
         return;
     }

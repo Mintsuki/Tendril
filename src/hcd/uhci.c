@@ -1621,6 +1621,7 @@ static void uhci_poll(struct tendril_hc *hc) {
     struct uhci *u = uhci_of(hc);
     uint16_t sts = reg_read16(hc, REG_USBSTS);
     if (sts == 0xffff) {
+        hc->gone = true;
         controller_died(hc, "controller removed");
         return;
     }
