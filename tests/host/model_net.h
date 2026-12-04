@@ -75,6 +75,14 @@
 #define MODEL_NET_DATA_ALT1 ((uint32_t)1 << 13)
 // The bulk IN endpoint is numbered 0, which the core leaves out.
 #define MODEL_NET_EP_ZERO ((uint32_t)1 << 14)
+// The bulk OUT endpoint is numbered 0.
+#define MODEL_NET_EP_ZERO_OUT ((uint32_t)1 << 15)
+// Descriptors too short for what they are come before the real ones, and a
+// 2-byte one ends the communications interface's.
+#define MODEL_NET_ODD_DESCS ((uint32_t)1 << 16)
+// A second ECM or NCM function, of interfaces 2 and 3, iMACAddress 3, and
+// endpoints that never answer.
+#define MODEL_NET_TWO_FUNCTIONS ((uint32_t)1 << 17)
 
 // Class requests (CDC 1.2, 6.2; CDC ECM 1.2, 6.2; CDC NCM 1.1 Errata 1, 7.2)
 #define MODEL_NET_SEND_ENCAPSULATED 0x00
@@ -160,6 +168,14 @@
 #define MODEL_NET_FAULT_LATE 12
 // RNDIS: answered with a completion of another type.
 #define MODEL_NET_FAULT_WRONG_TYPE 13
+// RNDIS: a REMOTE_NDIS_INDICATE_STATUS_MSG of status `value`, or a
+// REMOTE_NDIS_HALT_MSG, comes before the answer.
+#define MODEL_NET_FAULT_INDICATE_FIRST 14
+#define MODEL_NET_FAULT_HALT_FIRST 15
+// RNDIS: a query answered with its data's length past the message.
+#define MODEL_NET_FAULT_BAD_INFO_LENGTH 16
+// The transfer fails with status `value`.
+#define MODEL_NET_FAULT_ERROR 17
 
 struct model_net_fault {
     int target;
@@ -227,6 +243,13 @@ struct model_net_fault {
 #define MODEL_NET_BAD_DATA_LENGTH 20
 // ECM: the CRC is wrong.
 #define MODEL_NET_BAD_CRC 21
+// wNdpIndex past the block.
+#define MODEL_NET_BAD_NDP_INDEX_PAST 22
+// The NDP's wLength leaves its null entry out.
+#define MODEL_NET_BAD_NDP_NO_NULL 23
+// wDatagramLength 0, which ends the list, or wDatagramIndex past the block.
+#define MODEL_NET_BAD_DATAGRAM_EMPTY 24
+#define MODEL_NET_BAD_DATAGRAM_PAST 25
 
 // GET_NTB_PARAMETERS (CDC NCM 1.1 Errata 1, 7.2.1, Table 7-3)
 struct model_net_ntb_params {
@@ -319,8 +342,14 @@ struct model_net {
     uint8_t codes[3];
     // iMACAddress, 0 for none.
     uint8_t mac_index;
-    // The interface the Union or Call Management descriptor names.
+    // The numbers of the communications and data interfaces, the interface the
+    // Union or Call Management descriptor names, and the interface
+    // association's first interface and count.
+    uint8_t comm_number;
+    uint8_t data_iface;
     uint8_t data_number;
+    uint8_t iad_first;
+    uint8_t iad_count;
     uint16_t max_segment;
     uint16_t mc_filters;
     uint8_t ncm_caps;

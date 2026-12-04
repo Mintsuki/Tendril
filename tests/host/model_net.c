@@ -37,8 +37,13 @@
 #define EP_BULK_IN 0x81
 #define EP_BULK_OUT 0x02
 #define EP_INTR 0x83
+// The second function's.
+#define EP2_BULK_IN 0x84
+#define EP2_BULK_OUT 0x05
+#define EP2_INTR 0x86
 
 #define SERIAL_INDEX 2
+#define MAC_INDEX2 3
 #define NS_PER_MS ((uint64_t)1000000)
 
 // CDC 1.2, 4.3 and 5.2.3
@@ -154,7 +159,7 @@ static bool single(const struct model_net *net) {
 }
 
 static uint8_t data_interface(const struct model_net *net) {
-    return single(net) ? 0 : 1;
+    return single(net) ? net->comm_number : net->data_iface;
 }
 
 static size_t bulk_packet(const struct model_net *net) {
@@ -198,9 +203,9 @@ static void put_endpoint(struct builder *b, uint8_t address, uint8_t type, size_
 
 // An interrupt endpoint served every millisecond: 2^(4 - 1) microframes at
 // high speed, 1 frame at full speed (USB 2.0, 9.6.6).
-static void put_interrupt(struct model_net *net, struct builder *b) {
+static void put_interrupt(struct model_net *net, struct builder *b, uint8_t address) {
     uint8_t d[] = {
-        7, TENDRIL_DT_ENDPOINT, EP_INTR, TENDRIL_ENDPOINT_XFER_INT, net->intr_packet, 0, 1
+        7, TENDRIL_DT_ENDPOINT, address, TENDRIL_ENDPOINT_XFER_INT, net->intr_packet, 0, 1
     };
     if (net->device.speed == TENDRIL_SPEED_HIGH) {
         d[6] = 4;
@@ -226,9 +231,37 @@ static void put_ethernet(struct model_net *net, struct builder *b) {
 
 static void put_bulk_pair(struct model_net *net, struct builder *b) {
     uint8_t in = (net->layout & MODEL_NET_EP_ZERO) != 0 ? 0x80 : EP_BULK_IN;
+    uint8_t out = (net->layout & MODEL_NET_EP_ZERO_OUT) != 0 ? 0x00 : EP_BULK_OUT;
+    if ((net->layout & MODEL_NET_ODD_DESCS) != 0) {
+        static const uint8_t short_endpoint[] = {
+            6, TENDRIL_DT_ENDPOINT, 0x87, TENDRIL_ENDPOINT_XFER_BULK, 0x00, 0x02
+        };
+        put(b, short_endpoint, sizeof(short_endpoint));
+    }
     put_endpoint(b, in, TENDRIL_ENDPOINT_XFER_BULK, bulk_packet(net));
     if ((net->layout & MODEL_NET_NO_BULK) == 0) {
-        put_endpoint(b, EP_BULK_OUT, TENDRIL_ENDPOINT_XFER_BULK, bulk_packet(net));
+        put_endpoint(b, out, TENDRIL_ENDPOINT_XFER_BULK, bulk_packet(net));
+    }
+}
+
+// What ODD_DESCS puts among a communications interface's descriptors, before
+// the real ones, and to end them.
+static void put_odd_head(struct model_net *net, struct builder *b) {
+    static const uint8_t short_union[] = { 4, TENDRIL_DT_CS_INTERFACE, CDC_UNION, 0 };
+    static const uint8_t short_ethernet[12] = { 12, TENDRIL_DT_CS_INTERFACE, CDC_ETHERNET };
+    static const uint8_t short_ncm[] = { 5, TENDRIL_DT_CS_INTERFACE, CDC_NCM, 0x00, 0x01 };
+    if ((net->layout & MODEL_NET_ODD_DESCS) == 0) {
+        return;
+    }
+    put(b, short_union, sizeof(short_union));
+    put(b, short_ethernet, sizeof(short_ethernet));
+    put(b, short_ncm, sizeof(short_ncm));
+}
+
+static void put_odd_tail(struct model_net *net, struct builder *b) {
+    static const uint8_t tail[] = { 2, TENDRIL_DT_CS_INTERFACE };
+    if ((net->layout & MODEL_NET_ODD_DESCS) != 0) {
+        put(b, tail, sizeof(tail));
     }
 }
 
@@ -241,10 +274,10 @@ static void put_data_interface(struct model_net *net, struct builder *b) {
     }
     bool rndis_alt0 = net->kind == MODEL_NET_RNDIS && (net->layout & MODEL_NET_DATA_ALT1) == 0;
     if (rndis_alt0 || (net->layout & MODEL_NET_DATA_ALT0) != 0) {
-        put_interface(b, 1, 0, endpoints, codes);
+        put_interface(b, net->data_iface, 0, endpoints, codes);
     } else {
-        put_interface(b, 1, 0, 0, codes);
-        put_interface(b, 1, 1, endpoints, codes);
+        put_interface(b, net->data_iface, 0, 0, codes);
+        put_interface(b, net->data_iface, 1, endpoints, codes);
     }
     put_bulk_pair(net, b);
 }
@@ -256,8 +289,9 @@ static void put_cdc_functions(struct model_net *net, struct builder *b, const ui
     if (single(net)) {
         endpoints = (uint8_t)(endpoints + 2);
     }
-    put_interface(b, 0, 0, endpoints, codes);
+    put_interface(b, net->comm_number, 0, endpoints, codes);
     put_cs(b, CDC_HEADER, 0x10, 0x01);
+    put_odd_head(net, b);
     if ((layout & MODEL_NET_MDLM) != 0) {
         static const uint8_t mdlm[] = {
             21, TENDRIL_DT_CS_INTERFACE, CDC_MDLM, 0x00, 0x01, 0x5d, 0x34, 0xcf, 0x66, 0x11, 0x18,
@@ -276,11 +310,12 @@ static void put_cdc_functions(struct model_net *net, struct builder *b, const ui
         put(b, ncm, sizeof(ncm));
     }
     if (intr) {
-        put_interrupt(net, b);
+        put_interrupt(net, b, EP_INTR);
     }
     if (single(net)) {
         put_bulk_pair(net, b);
     } else {
+        put_odd_tail(net, b);
         put_data_interface(net, b);
     }
     if ((layout & MODEL_NET_ETH_ELSEWHERE) != 0) {
@@ -291,8 +326,9 @@ static void put_cdc_functions(struct model_net *net, struct builder *b, const ui
 static void put_rndis_functions(struct model_net *net, struct builder *b) {
     uint32_t layout = net->layout;
     bool intr = (layout & MODEL_NET_NO_INTERRUPT) == 0;
-    put_interface(b, 0, 0, intr ? 1 : 0, net->codes);
+    put_interface(b, net->comm_number, 0, intr ? 1 : 0, net->codes);
     put_cs(b, CDC_HEADER, 0x10, 0x01);
+    put_odd_head(net, b);
     if ((layout & MODEL_NET_CALL_MGMT) != 0) {
         put_cs(b, CDC_CALL_MGMT, 0, net->data_number);
     }
@@ -301,9 +337,32 @@ static void put_rndis_functions(struct model_net *net, struct builder *b) {
         put_cs(b, CDC_UNION, 0, net->data_number);
     }
     if (intr) {
-        put_interrupt(net, b);
+        put_interrupt(net, b, EP_INTR);
     }
+    put_odd_tail(net, b);
     put_data_interface(net, b);
+}
+
+// Interfaces 2 and 3, a function of the same kind whose endpoints never
+// answer.
+static void put_second_function(struct model_net *net, struct builder *b, const uint8_t *codes) {
+    uint8_t data_codes[] = { TENDRIL_CLASS_CDC_DATA, 0, 0 };
+    uint8_t ethernet[13] = { 13, TENDRIL_DT_CS_INTERFACE, CDC_ETHERNET, MAC_INDEX2 };
+    put_le16(ethernet + 8, net->max_segment);
+    put_interface(b, 2, 0, 1, codes);
+    put_cs(b, CDC_HEADER, 0x10, 0x01);
+    put_cs(b, CDC_UNION, 2, 3);
+    put(b, ethernet, sizeof(ethernet));
+    if (net->kind == MODEL_NET_NCM) {
+        uint8_t ncm[] = { 6, TENDRIL_DT_CS_INTERFACE, CDC_NCM, 0x00, 0x01, net->ncm_caps };
+        put(b, ncm, sizeof(ncm));
+        data_codes[2] = 0x01;
+    }
+    put_interrupt(net, b, EP2_INTR);
+    put_interface(b, 3, 0, 0, data_codes);
+    put_interface(b, 3, 1, 2, data_codes);
+    put_endpoint(b, EP2_BULK_IN, TENDRIL_ENDPOINT_XFER_BULK, bulk_packet(net));
+    put_endpoint(b, EP2_BULK_OUT, TENDRIL_ENDPOINT_XFER_BULK, bulk_packet(net));
 }
 
 void model_net_build(struct model_net *net) {
@@ -340,7 +399,8 @@ void model_net_build(struct model_net *net) {
     memset(net->config, 0, sizeof(net->config));
     if (iad) {
         uint8_t assoc[] = {
-            8, TENDRIL_DT_INTERFACE_ASSOCIATION, 0, 2, codes[0], codes[1], codes[2], 0
+            8, TENDRIL_DT_INTERFACE_ASSOCIATION, net->iad_first, net->iad_count, codes[0],
+            codes[1], codes[2], 0
         };
         put(&b, assoc, sizeof(assoc));
     }
@@ -355,6 +415,11 @@ void model_net_build(struct model_net *net) {
         put_cs(&b, CDC_UNION, 2, net->data_number);
         put_ethernet(net, &b);
         num_interfaces = 3;
+    }
+    if (net->kind != MODEL_NET_RNDIS && !single(net)
+     && (net->layout & MODEL_NET_TWO_FUNCTIONS) != 0) {
+        put_second_function(net, &b, codes);
+        num_interfaces = 4;
     }
     uint8_t head[] = { 9, TENDRIL_DT_CONFIGURATION, 0, 0, num_interfaces, 1, 0, 0x80, 50 };
     put_le16(head + 2, b.size);
@@ -410,6 +475,9 @@ static int fault_status(const struct model_net_fault *f) {
         }
         case MODEL_NET_FAULT_IO: {
             return TENDRIL_ERR_IO;
+        }
+        case MODEL_NET_FAULT_ERROR: {
+            return (int)f->value;
         }
         default: {
             return TENDRIL_OK;
@@ -474,6 +542,27 @@ static void rndis_reply(
         case MODEL_NET_FAULT_WRONG_TYPE: {
             uint32_t set = MODEL_NET_RNDIS_SET | MODEL_NET_RNDIS_CMPLT;
             put_le32(msg, type == set ? MODEL_NET_RNDIS_QUERY | MODEL_NET_RNDIS_CMPLT : set);
+            break;
+        }
+        case MODEL_NET_FAULT_INDICATE_FIRST: {
+            uint8_t first[RNDIS_INDICATE_LEN] = { 0 };
+            put_le32(first, MODEL_NET_RNDIS_INDICATE);
+            put_le32(first + 4, sizeof(first));
+            put_le32(first + 8, f->value);
+            response_push(net, first, sizeof(first));
+            break;
+        }
+        case MODEL_NET_FAULT_HALT_FIRST: {
+            uint8_t first[12] = { 0 };
+            put_le32(first, MODEL_NET_RNDIS_HALT);
+            put_le32(first + 4, sizeof(first));
+            response_push(net, first, sizeof(first));
+            break;
+        }
+        case MODEL_NET_FAULT_BAD_INFO_LENGTH: {
+            if (type == (MODEL_NET_RNDIS_QUERY | MODEL_NET_RNDIS_CMPLT)) {
+                put_le32(msg + 16, len);
+            }
             break;
         }
         default: {
@@ -731,7 +820,7 @@ static int string_request(
         d[3] = 0x04;
         size = d[0];
     } else {
-        if (index == net->mac_index) {
+        if (index == net->mac_index || index == MAC_INDEX2) {
             s = net->mac_text;
         } else if (index == SERIAL_INDEX && net->serial[0] != '\0') {
             s = net->serial;
@@ -969,10 +1058,12 @@ static size_t ncm_sent_ndp(
 ) {
     const struct model_net_ntb_params *ntb = &net->ntb;
 
-    if (ndp < NTH16_LEN || ndp > len || len - ndp < NDP16_MIN_LEN
-     || (power_of_two(ntb->out_align) && ndp % ntb->out_align != 0)) {
+    if (ndp < NTH16_LEN || ndp > len || len - ndp < NDP16_MIN_LEN) {
         net->sent_errors++;
         return 0;
+    }
+    if (power_of_two(ntb->out_align) && ndp % ntb->out_align != 0) {
+        net->sent_errors++;
     }
     const uint8_t *p = b + ndp;
     uint32_t signature = get_le32(p);
@@ -1362,6 +1453,14 @@ static void ntb_bad_entry(const struct ntb_plan *p, uint8_t *entry, size_t i, in
             }
             break;
         }
+        case MODEL_NET_BAD_DATAGRAM_EMPTY: {
+            ntb_entry(p, entry, p->pos[i], 0);
+            break;
+        }
+        case MODEL_NET_BAD_DATAGRAM_PAST: {
+            ntb_entry(p, entry, p->total + 4, get_le16(entry + 2));
+            break;
+        }
         default: {
             break;
         }
@@ -1407,6 +1506,14 @@ static size_t ntb_bad(const struct ntb_plan *p, uint8_t *b, int bad) {
         }
         case MODEL_NET_BAD_NDP_LOOP: {
             put_le16(b + last + 6, last);
+            break;
+        }
+        case MODEL_NET_BAD_NDP_INDEX_PAST: {
+            put_le16(b + 10, p->total + 4);
+            break;
+        }
+        case MODEL_NET_BAD_NDP_NO_NULL: {
+            put_le16(b + p->ndp[0] + 4, p->ndp_len[0] - 4);
             break;
         }
         default: {
@@ -1721,6 +1828,14 @@ static int net_transfer(
         case EP_INTR: {
             return interrupt_in(net, data, length, actual);
         }
+        case EP2_BULK_OUT: {
+            *actual = length;
+            return TENDRIL_OK;
+        }
+        case EP2_BULK_IN:
+        case EP2_INTR: {
+            return MODEL_PENDING;
+        }
         default: {
             return TENDRIL_ERR_STALL;
         }
@@ -1788,7 +1903,9 @@ void model_net_init(struct model_net *net, int kind, uint32_t layout, int speed)
         memcpy(net->codes, rndis_codes, sizeof(rndis_codes));
     }
     net->mac_index = 1;
+    net->data_iface = 1;
     net->data_number = 1;
+    net->iad_count = 2;
     net->max_segment = 1514;
     net->mc_filters = 16;
     // Packet filter, network address, and maximum datagram size requests.

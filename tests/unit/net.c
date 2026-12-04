@@ -47,6 +47,7 @@
 #define STATUSES 32
 #define FRAME_ROOM 9100
 #define SETTLE_MS 30000
+#define NS_PER_MS ((uint64_t)1000000)
 
 #define FILTER_DEFAULT \
     (TENDRIL_NET_FILTER_DIRECTED | TENDRIL_NET_FILTER_BROADCAST | TENDRIL_NET_FILTER_ALL_MULTICAST)
@@ -72,35 +73,52 @@ struct seen {
     bool op_at_detach;
 };
 
+// What the attach, link, and receive callbacks do once, from inside the
+// driver: send a frame, suspend the device, set the packet filter, or send a
+// frame and wait for it.
+#define HOOK_NONE 0
+#define HOOK_SEND 1
+#define HOOK_SUSPEND 2
+#define HOOK_FILTER 3
+#define HOOK_SEND_SYNC 4
+
 static struct seen seen;
 // A call into the driver is under way, which no completion may run inside.
 static bool in_call;
 static int op_status;
+// The hook to run, what its call returned, and what it completed with.
+static int hook;
+static int hook_status;
+static int hook_done;
 // The allocations of the last run of alloc_run().
 static size_t alloc_count;
 // The models, too large for the stack.
 static struct model_net model;
 static struct model_stream stream;
 
+static void run_hook(struct tendril_net *net);
+
 static void on_attach(struct tendril_net *net) {
     seen.net = net;
     seen.attaches++;
+    run_hook(net);
 }
 
 static void on_detach(struct tendril_net *net) {
-    CHECK(net == seen.net);
     seen.detaches++;
     seen.done_at_detach = seen.done;
     seen.op_at_detach = op_status != -1;
-    seen.net = NULL;
+    if (net == seen.net) {
+        seen.net = NULL;
+    }
 }
 
 static void on_link(struct tendril_net *net, bool up, uint32_t rx_bps, uint32_t tx_bps) {
-    (void)net;
     seen.links++;
     seen.up = up;
     seen.rx_bps = rx_bps;
     seen.tx_bps = tx_bps;
+    run_hook(net);
 }
 
 // A frame to the broadcast address whose payload counts up from its first
@@ -128,7 +146,6 @@ static bool frame_ok(const uint8_t *frame, size_t len) {
 }
 
 static void on_receive(struct tendril_net *net, const uint8_t *frame, size_t len) {
-    (void)net;
     if (seen.frames < MAX_SEEN) {
         seen.lens[seen.frames] = len;
         seen.seeds[seen.frames] = len > 14 ? frame[14] : 0;
@@ -137,6 +154,7 @@ static void on_receive(struct tendril_net *net, const uint8_t *frame, size_t len
         seen.corrupt++;
     }
     seen.frames++;
+    run_hook(net);
 }
 
 static const struct tendril_net_callbacks callbacks = {
@@ -184,6 +202,56 @@ static int set_multicast(struct tendril_net *net, const uint8_t *addrs, size_t c
     return st;
 }
 
+static void run_hook(struct tendril_net *net) {
+    static uint8_t frame[60];
+    int what = hook;
+
+    hook = HOOK_NONE;
+    switch (what) {
+        case HOOK_SEND: {
+            hook_status = queue_frame(net, frame, sizeof(frame));
+            break;
+        }
+        case HOOK_SUSPEND: {
+            struct tendril_device *dev = tendril_net_device(net);
+            hook_done = -1;
+            in_call = true;
+            hook_status = tendril_device_suspend(dev, false, on_op, &hook_done);
+            in_call = false;
+            break;
+        }
+        case HOOK_FILTER: {
+            hook_status = set_filter(net, TENDRIL_NET_FILTER_BROADCAST, &hook_done);
+            break;
+        }
+        case HOOK_SEND_SYNC: {
+            hook_status = tendril_net_send_sync(net, frame, sizeof(frame));
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+}
+
+// How many reads for an RNDIS message the model is to have answered.
+static size_t reads_wanted;
+
+static bool reads_done(void *ctx) {
+    return model_net_requests(ctx, MODEL_NET_GET_ENCAPSULATED) >= reads_wanted;
+}
+
+// Whether the model's faults have all been used up.
+static bool faults_spent(void *ctx) {
+    const struct model_net *m = ctx;
+    for (size_t i = 0; i < m->num_faults; i++) {
+        if (m->faults[i].action != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static struct tendril_hc *start(struct model_net *m) {
     memset(&seen, 0, sizeof(struct seen));
     op_status = -1;
@@ -195,6 +263,7 @@ static struct tendril_hc *start(struct model_net *m) {
 }
 
 static void finish(struct tendril_hc *hc) {
+    hook = HOOK_NONE;
     fake_hc_remove(hc);
     CHECK(seen.attaches == seen.detaches);
     CHECK(seen.corrupt == 0);
@@ -349,6 +418,10 @@ static void ecm_send(void) {
         CHECK(sent_is(&model, 3 + i, 100 + i, (uint8_t)(i + 1)));
     }
     CHECK(model.sent_most == 1 && model.sent_errors == 0);
+    // No completion function.
+    CHECK(tendril_net_send(net, frames[0], 60, NULL, NULL) == TENDRIL_OK);
+    fake_hc_run(hc, 20);
+    CHECK(model.sent_count == 16 && seen.done == 15);
     finish(hc);
 }
 
@@ -430,6 +503,7 @@ static void ecm_mac(void) {
     mac_case("000000000000", 1, 0, true, NULL);
     mac_case("010000000001", 1, 0, true, NULL);
     mac_case("0123456789abcdef0123456789abcdef0123", 1, 0, true, NULL);
+    mac_case("02000000000-", 1, 0, true, NULL);
 }
 
 static void ecm_layouts(void) {
@@ -594,6 +668,7 @@ static void notifications(void) {
     model_net_speed(&model, 10000000, 10000000, 0);
     model_net_link(&model, true, 5);
     model_net_speed(&model, 10000000, 10000000, 5);
+    model_net_speed(&model, 100000000, 10000000, 5);
     model_net_speed(&model, 100000000, 20000000, 5);
     static const uint8_t short_speed[] = { 0xa1, 0x2a, 0, 0, 0, 0, 4, 0, 1, 2, 3, 4 };
     model_net_notify(&model, short_speed, sizeof(short_speed), 5);
@@ -618,7 +693,7 @@ static void notifications(void) {
     CHECK(seen.links == 0);
     fake_hc_run(hc, 400);
     CHECK(model.ev_count == 0);
-    CHECK(seen.links == 5 && !seen.up);
+    CHECK(seen.links == 6 && !seen.up);
     CHECK(seen.rx_bps == 100000000 && seen.tx_bps == 20000000);
     finish(hc);
 
@@ -631,6 +706,20 @@ static void notifications(void) {
     hc = start(&model);
     fake_hc_run(hc, 50);
     CHECK(seen.links == 2 && seen.up && seen.rx_bps == 1000000000);
+    finish(hc);
+
+    // One too long for the driver, skipped, then another in the same packet.
+    static uint8_t long_then_up[212];
+    static const uint8_t up[] = { 0xa1, 0x00, 1, 0, 0, 0, 0, 0 };
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    memset(long_then_up, 0, sizeof(long_then_up));
+    long_then_up[0] = 0xa1;
+    long_then_up[6] = 196;
+    memcpy(long_then_up + 204, up, sizeof(up));
+    model_net_notify(&model, long_then_up, sizeof(long_then_up), 0);
+    hc = start(&model);
+    fake_hc_run(hc, 50);
+    CHECK(seen.links == 1 && seen.up);
     finish(hc);
 }
 
@@ -652,6 +741,19 @@ static void rx_errors(void) {
     hc = start(&model);
     fake_hc_run(hc, 200);
     CHECK(seen.frames == 1);
+    finish(hc);
+
+    // Errors that do not halt the pipe, so many that receiving is given up on,
+    // while a transfer still waits for a frame.
+    model_net_init(&model, MODEL_NET_ECM, MODEL_NET_NO_INTERRUPT, HIGH);
+    struct model_net_fault overrun = {
+        MODEL_NET_ON_BULK_IN, MODEL_NET_ANY, 0, MODEL_NET_FAULT_ERROR, TENDRIL_ERR_OVERRUN, 0, 51
+    };
+    model_net_fault(&model, &overrun);
+    model_net_receive(&model, frame, sizeof(frame), 0);
+    hc = start(&model);
+    fake_hc_run(hc, 500);
+    CHECK(seen.frames == 1 && glue_logged("receiving keeps failing"));
     finish(hc);
 
     // A function that keeps failing is given up on.
@@ -848,22 +950,71 @@ static void dead_controller(void) {
         CHECK(op_status == TENDRIL_ERR_NO_DEVICE);
         finish(hc);
     }
+
+    // RNDIS: an adapter stopped by the controller's death while a request
+    // waits to read its answer again, suspended before it does: the request
+    // stays outstanding through the suspend and the resume, until the removal.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    hc = worn_controller(&model);
+    inject(&model, MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, MODEL_NET_FAULT_PENDING, 0);
+    inject_rndis(&model, MODEL_NET_RNDIS_SET, 0, MODEL_NET_FAULT_SILENT, 0, 0);
+    if (CHECK(seen.net != NULL)) {
+        CHECK(queue_frame(seen.net, frame, sizeof(frame)) == TENDRIL_OK);
+        CHECK(set_filter(seen.net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+        reads_wanted = model_net_requests(&model, MODEL_NET_GET_ENCAPSULATED) + 2;
+        CHECK(fake_hc_run_until(hc, reads_done, &model, 1000));
+        fake_hc_fail(hc);
+        fake_hc_run(hc, 1);
+        struct tendril_device *dev = tendril_net_device(seen.net);
+        int st = -1;
+        int resumed = -1;
+        CHECK(tendril_device_suspend(dev, false, on_op, &st) == TENDRIL_OK);
+        fake_hc_run(hc, 100);
+        if (tendril_device_suspended(dev)) {
+            CHECK(tendril_device_resume(dev, on_op, &resumed) == TENDRIL_OK);
+            fake_hc_run(hc, 100);
+        }
+        CHECK(op_status == -1 && seen.done == 1);
+    }
+    finish(hc);
+    CHECK(op_status == TENDRIL_ERR_NO_DEVICE);
+
+    // Receive and notification errors wait for a retry as the controller dies,
+    // and the retry finds the adapter stopped.
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    hc = worn_controller(&model);
+    inject(&model, MODEL_NET_ON_BULK_IN, MODEL_NET_ANY, MODEL_NET_FAULT_IO, 1);
+    inject(&model, MODEL_NET_ON_INTERRUPT, MODEL_NET_ANY, MODEL_NET_FAULT_IO, 1);
+    model_net_receive(&model, frame, sizeof(frame), 0);
+    model_net_link(&model, true, 0);
+    CHECK(fake_hc_run_until(hc, faults_spent, &model, 1000));
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 5);
+    if (CHECK(seen.net != NULL)) {
+        CHECK(queue_frame(seen.net, frame, sizeof(frame)) == TENDRIL_OK);
+    }
+    fake_hc_run(hc, 50);
+    CHECK(seen.done == 1 && seen.statuses[TENDRIL_ERR_NO_DEVICE] == 1);
+    CHECK(seen.frames == 0 && seen.links == 0);
+    finish(hc);
 }
 
 // Removed while setup waits on the function.
 static void setup_removed(void) {
     static const struct {
         int kind;
+        uint32_t layout;
         int target;
         uint32_t code;
     } waits[] = {
-        { MODEL_NET_ECM, MODEL_NET_ON_STRING, 1 },
-        { MODEL_NET_NCM, MODEL_NET_ON_REQUEST, MODEL_NET_GET_NTB_PARAMETERS },
-        { MODEL_NET_RNDIS, MODEL_NET_ON_REQUEST, MODEL_NET_SEND_ENCAPSULATED },
-        { MODEL_NET_RNDIS, MODEL_NET_ON_REQUEST, MODEL_NET_GET_ENCAPSULATED }
+        { MODEL_NET_ECM, 0, MODEL_NET_ON_STRING, 1 },
+        { MODEL_NET_NCM, 0, MODEL_NET_ON_REQUEST, MODEL_NET_GET_NTB_PARAMETERS },
+        { MODEL_NET_RNDIS, 0, MODEL_NET_ON_REQUEST, MODEL_NET_SEND_ENCAPSULATED },
+        { MODEL_NET_RNDIS, 0, MODEL_NET_ON_REQUEST, MODEL_NET_GET_ENCAPSULATED },
+        { MODEL_NET_RNDIS, MODEL_NET_DATA_ALT1, MODEL_NET_ON_STANDARD, TENDRIL_REQ_SET_INTERFACE }
     };
     for (size_t i = 0; i < sizeof(waits) / sizeof(waits[0]); i++) {
-        model_net_init(&model, waits[i].kind, 0, HIGH);
+        model_net_init(&model, waits[i].kind, waits[i].layout, HIGH);
         inject(&model, waits[i].target, waits[i].code, MODEL_NET_FAULT_PENDING, 0);
         memset(&seen, 0, sizeof(struct seen));
         struct tendril_hc *hc = fake_hc_add(1);
@@ -930,10 +1081,19 @@ static void suspend_resume(void) {
     fake_hc_run(hc, 100);
     CHECK(seen.frames == 2 && seen.attaches == 1);
 
-    // Refused while a frame is in flight.
+    // Refused while a request is outstanding, while frames are in flight, and
+    // while frames wait for a transfer.
+    inject(&model, MODEL_NET_ON_REQUEST, MODEL_NET_SET_PACKET_FILTER, MODEL_NET_FAULT_PENDING, 0);
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+    fake_hc_run(hc, 10);
+    CHECK(tendril_device_suspend(dev, false, on_op, &st) == TENDRIL_ERR_BUSY);
     inject(&model, MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, MODEL_NET_FAULT_PENDING, 0);
     CHECK(queue_frame(net, frame, sizeof(frame)) == TENDRIL_OK);
     fake_hc_run(hc, 10);
+    CHECK(tendril_device_suspend(dev, false, on_op, &st) == TENDRIL_ERR_BUSY);
+    for (size_t i = 0; i < 8; i++) {
+        CHECK(queue_frame(net, frame, sizeof(frame)) == TENDRIL_OK);
+    }
     CHECK(tendril_device_suspend(dev, false, on_op, &st) == TENDRIL_ERR_BUSY);
     finish(hc);
 
@@ -993,6 +1153,16 @@ static void ecm_filters(void) {
     glue_fail_alloc(1);
     CHECK(queue_frame(net, addrs, 14) == TENDRIL_ERR_NO_MEMORY);
     glue_fail_alloc(0);
+    finish(hc);
+
+    // More addresses than one request carries.
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    model.mc_filters = 20000;
+    model_net_build(&model);
+    hc = start(&model);
+    if (CHECK(seen.net != NULL)) {
+        CHECK(set_multicast(seen.net, addrs, 11000, &st) == TENDRIL_ERR_INVALID);
+    }
     finish(hc);
 }
 
@@ -1108,6 +1278,15 @@ static void ncm_receive(void) {
     CHECK(ncm_story(0, three, null, 3) == 1);
     static const int overlap[] = { 0, MODEL_NET_BAD_DATAGRAM_OVERLAP, 0 };
     CHECK(ncm_story(0, three, overlap, 3) == 1);
+    static const int empty[] = { 0, MODEL_NET_BAD_DATAGRAM_EMPTY, 0 };
+    CHECK(ncm_story(0, three, empty, 3) == 1);
+    static const int past[] = { 0, 0, MODEL_NET_BAD_DATAGRAM_PAST };
+    CHECK(ncm_story(0, three, past, 3) == 2);
+    static const int ndp_past[] = { MODEL_NET_BAD_NDP_INDEX_PAST, 0, 0 };
+    CHECK(ncm_story(0, three, ndp_past, 3) == 0);
+    // An NDP whose length leaves its null entry out ends with its last entry.
+    static const int no_null[] = { MODEL_NET_BAD_NDP_NO_NULL, 0, 0 };
+    CHECK(ncm_story(0, three, no_null, 3) == 3);
 
     // Raw transfers: empty, and shorter than an NTH.
     model_net_init(&model, MODEL_NET_NCM, MODEL_NET_NO_INTERRUPT, HIGH);
@@ -1154,6 +1333,24 @@ static void ncm_setup(void) {
     fake_hc_run(hc, 20);
     CHECK(seen.attaches == 1 && model.ntb_input_size == 0 && seen.frames == 30);
     finish(hc);
+    model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
+    model.ntb.in_max = 32768;
+    model_net_receive(&model, frame, 1514, 0);
+    inject(&model, MODEL_NET_ON_REQUEST, MODEL_NET_SET_NTB_INPUT_SIZE, MODEL_NET_FAULT_STALL, 0);
+    hc = start(&model);
+    fake_hc_run(hc, 20);
+    CHECK(seen.attaches == 1 && model.ntb_input_size == 0 && seen.frames == 1);
+    finish(hc);
+
+    // NTBs smaller than 16 KiB: taken without asking.
+    model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
+    model.ntb.in_max = 4096;
+    model_net_receive(&model, frame, 1514, 0);
+    hc = start(&model);
+    fake_hc_run(hc, 20);
+    CHECK(seen.attaches == 1 && seen.frames == 1);
+    CHECK(model_net_requests(&model, MODEL_NET_SET_NTB_INPUT_SIZE) == 0);
+    finish(hc);
 
     // No parameters, short ones, or sizes too small: no adapter.
     model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
@@ -1175,22 +1372,37 @@ static void ncm_setup(void) {
     CHECK(plug_count(&model) == 0);
     CHECK(glue_logged("leaves no room"));
 
-    // Odd OUT parameters fall back to the least; a datagram limit holds.
-    static const struct model_net_ntb_params odd[] = {
-        { 1, 16384, 4, 0, 4, 16384, 6, 7, 3, 0 },
-        { 1, 16384, 4, 0, 4, 16384, 8, 2, 8, 2 }
+    model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
+    model.ntb.out_max = 32;
+    CHECK(plug_count(&model) == 0);
+
+    // Odd OUT parameters fall back to the least; a datagram limit holds. The
+    // model checks the alignment of what it receives against what it gave,
+    // which the driver cannot follow where it falls back for a divisor too
+    // large.
+    static const struct {
+        struct model_net_ntb_params ntb;
+        size_t most;
+        bool aligned;
+    } odd[] = {
+        { { 1, 16384, 4, 0, 4, 16384, 6, 7, 3, 0 }, 6, true },
+        { { 1, 16384, 4, 0, 4, 16384, 8, 2, 8, 2 }, 2, true },
+        { { 1, 16384, 4, 0, 4, 16384, 0, 0, 0, 40 }, 6, true },
+        { { 1, 16384, 4, 0, 4, 16384, 2, 0, 2, 0 }, 6, true },
+        { { 1, 16384, 4, 0, 4, 16384, 16384, 0, 16384, 0 }, 6, false }
     };
-    for (size_t p = 0; p < sizeof(odd) / sizeof(struct model_net_ntb_params); p++) {
+    for (size_t p = 0; p < sizeof(odd) / sizeof(odd[0]); p++) {
         model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
-        model.ntb = odd[p];
+        model.ntb = odd[p].ntb;
         hc = start(&model);
         for (size_t i = 0; seen.net != NULL && i < 8; i++) {
             make_frame(frame, 60, (uint8_t)i);
             CHECK(queue_frame(seen.net, frame, 60 + i) == TENDRIL_OK);
         }
         fake_hc_run(hc, 20);
-        CHECK(seen.done == 8 && model.sent_count == 8 && model.sent_errors == 0);
-        CHECK(model.sent_most == (p == 0 ? 6 : 2));
+        CHECK(seen.done == 8 && model.sent_count == 8);
+        CHECK(!odd[p].aligned || model.sent_errors == 0);
+        CHECK(model.sent_most == odd[p].most);
         finish(hc);
     }
 
@@ -1554,9 +1766,10 @@ static void rndis_queries(void) {
 
     // The station address: permanent, else current, else none.
     static const int perm_faults[] = {
-        MODEL_NET_FAULT_STATUS, MODEL_NET_FAULT_SHORT, MODEL_NET_FAULT_BAD_INFO
+        MODEL_NET_FAULT_STATUS, MODEL_NET_FAULT_SHORT, MODEL_NET_FAULT_BAD_INFO,
+        MODEL_NET_FAULT_BAD_INFO_LENGTH
     };
-    static const uint32_t perm_values[] = { MODEL_NET_RNDIS_NOT_SUPPORTED, 5, 0 };
+    static const uint32_t perm_values[] = { MODEL_NET_RNDIS_NOT_SUPPORTED, 5, 0, 0 };
     for (size_t i = 0; i < sizeof(perm_faults) / sizeof(int); i++) {
         model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
         inject_rndis(
@@ -1590,17 +1803,20 @@ static void rndis_queries(void) {
     static const struct {
         uint32_t frame_size;
         int action;
+        uint32_t value;
         size_t want;
     } frames[] = {
-        { 3000, 0, 2046 }, { 10, 0, 64 }, { 1500, MODEL_NET_FAULT_STATUS, 1514 }
+        { 3000, 0, 0, 2046 }, { 10, 0, 0, 64 },
+        { 1500, MODEL_NET_FAULT_STATUS, MODEL_NET_RNDIS_FAILURE, 1514 },
+        { 1000, MODEL_NET_FAULT_BAD_INFO, 0, 1514 }, { 1000, MODEL_NET_FAULT_SHORT, 2, 1514 }
     };
     for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
         model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
         model.frame_size = frames[i].frame_size;
         if (frames[i].action != 0) {
             inject_rndis(
-                &model, query, MODEL_NET_OID_MAXIMUM_FRAME_SIZE, frames[i].action,
-                MODEL_NET_RNDIS_FAILURE, 0
+                &model, query, MODEL_NET_OID_MAXIMUM_FRAME_SIZE, frames[i].action, frames[i].value,
+                0
             );
         }
         hc = start(&model);
@@ -1655,6 +1871,16 @@ static void rndis_queries(void) {
     );
     hc = start(&model);
     CHECK(seen.links == 1 && seen.up && seen.rx_bps == 0);
+    finish(hc);
+
+    // An indication read during setup, before the adapter is attached.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    inject_rndis(
+        &model, MODEL_NET_RNDIS_INIT, 0, MODEL_NET_FAULT_INDICATE_FIRST,
+        MODEL_NET_RNDIS_MEDIA_CONNECT, 0
+    );
+    hc = start(&model);
+    CHECK(seen.attaches == 1 && seen.links == 1 && seen.up);
     finish(hc);
 
     // The packet filter refused.
@@ -1766,6 +1992,55 @@ static void rndis_keepalive(void) {
     CHECK(model.keepalive_replies == 2);
     finish(hc);
 
+    // Answers that wait behind a request the embedder made while messages were
+    // being read.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    hc = start(&model);
+    hook = HOOK_FILTER;
+    model_net_link(&model, false, 0);
+    model_net_rndis_keepalive(&model, 0x4001, 0);
+    model_net_rndis_keepalive(&model, 0x4002, 0);
+    fake_hc_run(hc, 100);
+    CHECK(hook_status == TENDRIL_OK && hook_done == TENDRIL_OK && model.filter == 0x08);
+    CHECK(model.keepalive_replies == 1 && model.keepalive_reply_id == 0x4002);
+    finish(hc);
+
+    // No keepalive while a message is being read, however long it takes.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    hc = start(&model);
+    inject(&model, MODEL_NET_ON_REQUEST, MODEL_NET_GET_ENCAPSULATED, MODEL_NET_FAULT_PENDING, 0);
+    model_net_rndis_status(&model, MODEL_NET_RNDIS_MEDIA_CONNECT, 100);
+    fake_hc_run(hc, 5500);
+    CHECK(model.keepalives == 0);
+    finish(hc);
+
+    // Unplugged while a keepalive, or the filter set again after a reset, goes
+    // unanswered.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    inject_rndis(&model, MODEL_NET_RNDIS_KEEPALIVE, 0, MODEL_NET_FAULT_SILENT, 0, 0);
+    hc = start(&model);
+    fake_hc_run(hc, 6000);
+    CHECK(model.keepalives == 1);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 500);
+    CHECK(seen.detaches == 1);
+    finish(hc);
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    struct model_net_fault quiet = {
+        MODEL_NET_ON_RNDIS, MODEL_NET_RNDIS_SET, MODEL_NET_OID_PACKET_FILTER,
+        MODEL_NET_FAULT_SILENT, 0, 1,
+        0
+    };
+    model_net_fault(&model, &quiet);
+    model_net_lose_state(&model, 0);
+    hc = start(&model);
+    fake_hc_run(hc, 6000);
+    CHECK(model.rndis_resets == 1);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 500);
+    CHECK(seen.detaches == 1);
+    finish(hc);
+
     // A keepalive unanswered, refused, or failed is followed by a reset.
     uint32_t ka = MODEL_NET_RNDIS_KEEPALIVE;
     struct model_net_fault silent = { MODEL_NET_ON_RNDIS, ka, 0, MODEL_NET_FAULT_SILENT, 0, 0, 1 };
@@ -1777,6 +2052,11 @@ static void rndis_keepalive(void) {
     };
     CHECK(keepalive_story(&failed, 1, false) == 1);
     CHECK(model.filter_sets == 1);
+    // Ended as for a suspended device: no reset.
+    struct model_net_fault suspended = {
+        MODEL_NET_ON_RNDIS, ka, 0, MODEL_NET_FAULT_ERROR, TENDRIL_ERR_SUSPENDED, 0, 1
+    };
+    CHECK(keepalive_story(&suspended, 1, false) == 0);
 
     // The reset itself failing, or going unanswered.
     uint32_t reset = MODEL_NET_RNDIS_RESET;
@@ -1969,6 +2249,748 @@ static void rndis_suspend(void) {
     finish(hc);
 }
 
+// Callbacks the embedder leaves out are not called.
+static void null_callbacks(void) {
+    static const struct tendril_net_callbacks none = { 0 };
+    static const int kinds[] = { MODEL_NET_ECM, MODEL_NET_RNDIS, MODEL_NET_ECM };
+    static const uint32_t layouts[] = { 0, 0, MODEL_NET_NO_INTERRUPT };
+    static uint8_t frame[60];
+    make_frame(frame, sizeof(frame), 2);
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(int); k++) {
+        model_net_init(&model, kinds[k], layouts[k], HIGH);
+        model_net_link(&model, true, 0);
+        model_net_link(&model, false, 5);
+        model_net_receive(&model, frame, sizeof(frame), 0);
+        tendril_net_register(&none);
+        struct tendril_hc *hc = fake_hc_add(1);
+        fake_hc_plug(hc, 1, &model.device);
+        CHECK(fake_hc_settle(hc, SETTLE_MS));
+        fake_hc_run(hc, 50);
+        CHECK(model.rx_frames == 1 && model.filter_sets == 1);
+        CHECK(model.ev_count == 0 || (layouts[k] & MODEL_NET_NO_INTERRUPT) != 0);
+        fake_hc_plug(hc, 1, NULL);
+        fake_hc_run(hc, 100);
+        fake_hc_remove(hc);
+        CHECK(glue_outstanding() == 0);
+    }
+}
+
+// Descriptors out of the ordinary: too short for what they are, interface
+// numbers other than 0 and 1, associations that do not lead to the data
+// interface, and endpoints the core leaves out.
+static void odd_descriptors(void) {
+    static const int kinds[] = { MODEL_NET_ECM, MODEL_NET_NCM, MODEL_NET_RNDIS };
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(int); k++) {
+        model_net_init(&model, kinds[k], MODEL_NET_ODD_DESCS, HIGH);
+        CHECK(plug_count(&model) == 1);
+    }
+
+    // The communications interface numbered 1, and the data interface 0.
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    model.comm_number = 1;
+    model.data_iface = 0;
+    model.data_number = 0;
+    model_net_build(&model);
+    struct tendril_hc *hc = start(&model);
+    CHECK(seen.net != NULL && tendril_net_interface(seen.net) == 1);
+    finish(hc);
+    // Without a Union descriptor, the association has to start with it.
+    model.layout = MODEL_NET_IAD | MODEL_NET_NO_UNION_DESC;
+    model_net_build(&model);
+    CHECK(plug_count(&model) == 0);
+    // An association of one interface, or of the last interface number.
+    model_net_init(&model, MODEL_NET_ECM, MODEL_NET_IAD | MODEL_NET_NO_UNION_DESC, HIGH);
+    model.iad_count = 1;
+    model_net_build(&model);
+    CHECK(plug_count(&model) == 0);
+    model.iad_count = 2;
+    model.iad_first = 0xff;
+    model.comm_number = 0xff;
+    model.data_iface = 0;
+    model_net_build(&model);
+    CHECK(plug_count(&model) == 0);
+    // RNDIS on the last interface number, with nothing to name the next.
+    model_net_init(&model, MODEL_NET_RNDIS, MODEL_NET_NO_UNION_DESC, HIGH);
+    model.comm_number = 0xff;
+    model.data_iface = 0;
+    model_net_build(&model);
+    CHECK(plug_count(&model) == 0);
+
+    // A bulk OUT endpoint numbered 0.
+    model_net_init(&model, MODEL_NET_ECM, MODEL_NET_EP_ZERO_OUT, HIGH);
+    CHECK(plug_count(&model) == 0);
+    CHECK(glue_logged("finding the bulk endpoints"));
+
+    // Vendor codes Huawei does not use for NCM, and the Fujitsu vendor's other
+    // products.
+    model_net_init(&model, MODEL_NET_NCM, MODEL_NET_HUAWEI, HIGH);
+    model.codes[1] = 0x03;
+    model.codes[2] = 0x01;
+    model_net_build(&model);
+    CHECK(plug_count(&model) == 0);
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    model.vendor = 0x0430;
+    model.product = 0x0001;
+    model_net_build(&model);
+    CHECK(plug_count(&model) == 1);
+}
+
+// A device of two functions: one still setting up refuses a suspend, and the
+// other, suspended first, carries on.
+static void two_functions(void) {
+    static uint8_t frame[60];
+    make_frame(frame, sizeof(frame), 4);
+    model_net_init(&model, MODEL_NET_ECM, MODEL_NET_TWO_FUNCTIONS, HIGH);
+    inject(&model, MODEL_NET_ON_STRING, 3, MODEL_NET_FAULT_PENDING, 0);
+    model_net_link(&model, true, 0);
+    memset(&seen, 0, sizeof(struct seen));
+    tendril_net_register(&callbacks);
+    struct tendril_hc *hc = fake_hc_add(1);
+    fake_hc_plug(hc, 1, &model.device);
+    fake_hc_run(hc, 500);
+    CHECK(seen.attaches == 1 && seen.up);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    int st = -1;
+    if (CHECK(dev != NULL)) {
+        CHECK(tendril_device_suspend(dev, false, on_op, &st) == TENDRIL_ERR_BUSY);
+    }
+    model_net_receive(&model, frame, sizeof(frame), 0);
+    fake_hc_run(hc, 50);
+    CHECK(seen.frames == 1);
+    CHECK(fake_hc_settle(hc, SETTLE_MS) && seen.attaches == 2);
+    finish(hc);
+}
+
+// A change of configuration: what is submitted meanwhile is refused, what is
+// under way is cancelled, and the adapter goes and comes back.
+static void reconfigure(void) {
+    static uint8_t frame[60];
+    make_frame(frame, sizeof(frame), 5);
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    struct tendril_hc *hc = start(&model);
+    struct tendril_net *net = seen.net;
+    int st = -1;
+    if (CHECK(net != NULL)) {
+        struct tendril_device *dev = tendril_net_device(net);
+        CHECK(tendril_device_set_configuration(dev, 1, on_op, &st) == TENDRIL_OK);
+        CHECK(queue_frame(net, frame, sizeof(frame)) == TENDRIL_OK);
+        CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+        CHECK(seen.done == 0 && op_status == -1);
+    }
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(st == TENDRIL_OK && op_status == TENDRIL_ERR_BUSY);
+    CHECK(seen.done == 1 && seen.statuses[TENDRIL_ERR_BUSY] == 1);
+    CHECK(seen.detaches == 1 && seen.attaches == 2);
+    finish(hc);
+
+    // RNDIS: a request rereading for its answer.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    hc = start(&model);
+    net = seen.net;
+    if (CHECK(net != NULL)) {
+        inject_rndis(&model, MODEL_NET_RNDIS_SET, 0, MODEL_NET_FAULT_SILENT, 0, 1);
+        CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+        fake_hc_run(hc, 25);
+        st = -1;
+        struct tendril_device *dev = tendril_net_device(net);
+        CHECK(tendril_device_set_configuration(dev, 1, on_op, &st) == TENDRIL_OK);
+    }
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(st == TENDRIL_OK && op_status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(seen.detaches == 1 && seen.attaches == 2);
+    finish(hc);
+}
+
+// Clearing a halt fails for want of memory: the endpoint stays halted, and
+// what goes to it meanwhile is refused until a later clear.
+static void clear_fails(void) {
+    static uint8_t frames[3][60];
+    for (size_t i = 0; i < 3; i++) {
+        make_frame(frames[i], 60, (uint8_t)(i + 1));
+    }
+
+    model_net_init(&model, MODEL_NET_ECM, MODEL_NET_NO_INTERRUPT, HIGH);
+    inject(&model, MODEL_NET_ON_BULK_IN, MODEL_NET_ANY, MODEL_NET_FAULT_STALL, 1);
+    model_net_receive(&model, frames[0], 60, 50);
+    struct tendril_hc *hc = start(&model);
+    glue_fail_alloc(1);
+    fake_hc_run(hc, 300);
+    glue_fail_alloc(0);
+    CHECK(seen.frames == 1);
+    finish(hc);
+
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    inject(&model, MODEL_NET_ON_INTERRUPT, MODEL_NET_ANY, MODEL_NET_FAULT_STALL, 1);
+    model_net_link(&model, true, 50);
+    hc = start(&model);
+    glue_fail_alloc(1);
+    fake_hc_run(hc, 300);
+    glue_fail_alloc(0);
+    CHECK(seen.links == 1 && seen.up);
+    finish(hc);
+
+    // The first frame halts the pipe, the second is refused as the clear
+    // failed, and the third goes out after a clear that worked.
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    inject(&model, MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, MODEL_NET_FAULT_STALL, 1);
+    hc = start(&model);
+    struct tendril_net *net = seen.net;
+    if (CHECK(net != NULL)) {
+        glue_fail_alloc(2);
+        CHECK(queue_frame(net, frames[0], 60) == TENDRIL_OK);
+        fake_hc_run(hc, 20);
+        glue_fail_alloc(0);
+        CHECK(queue_frame(net, frames[1], 60) == TENDRIL_OK);
+        fake_hc_run(hc, 20);
+        CHECK(queue_frame(net, frames[2], 60) == TENDRIL_OK);
+        fake_hc_run(hc, 20);
+    }
+    CHECK(seen.done == 3 && seen.statuses[TENDRIL_ERR_STALL] == 1);
+    CHECK(seen.statuses[TENDRIL_ERR_HALTED] == 1 && seen.statuses[TENDRIL_OK] == 1);
+    CHECK(model.sent_count == 1 && sent_is(&model, 0, 60, 3));
+    finish(hc);
+}
+
+// The controller fails just after answering a setup request: the next request
+// cannot be submitted, so setup stops, and starts again on the restarted
+// controller.
+static void setup_dies(void) {
+    model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
+    inject(&model, MODEL_NET_ON_REQUEST, MODEL_NET_GET_NTB_PARAMETERS, MODEL_NET_FAULT_PENDING, 3);
+    memset(&seen, 0, sizeof(struct seen));
+    tendril_net_register(&callbacks);
+    struct tendril_hc *hc = fake_hc_add(1);
+    fake_hc_plug(hc, 1, &model.device);
+    CHECK(fake_hc_run_until(hc, faults_spent, &model, 5000));
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 10);
+    CHECK(seen.attaches == 0);
+    CHECK(fake_hc_settle(hc, SETTLE_MS) && seen.attaches == 1);
+    finish(hc);
+}
+
+// The controller fails just after notifications or frames arrive, and the
+// embedder sends from the callback: the send fails, the adapter stops, and the
+// rest of what arrived is left.
+static void callback_stops(void) {
+    static const uint8_t two[] = {
+        0xa1, 0x00, 1, 0, 0, 0, 0, 0, 0xa1, 0x00, 0, 0, 0, 0, 0, 0
+    };
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    inject(&model, MODEL_NET_ON_INTERRUPT, MODEL_NET_ANY, MODEL_NET_FAULT_PENDING, 3);
+    model_net_notify(&model, two, sizeof(two), 0);
+    struct tendril_hc *hc = start(&model);
+    hook = HOOK_SEND;
+    CHECK(fake_hc_run_until(hc, faults_spent, &model, 1000));
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 10);
+    CHECK(seen.links == 1 && seen.up && hook_status == TENDRIL_OK);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    finish(hc);
+
+    // In packets of 64 bytes: two notifications of 100 bytes, which fill the
+    // buffer, then the link's, then one more, which the transfer that ends
+    // them has no room for until the adapter stops.
+    static uint8_t run[256];
+    memset(run, 0, sizeof(run));
+    run[0] = 0xa1;
+    run[1] = 0x55;
+    run[6] = 92;
+    run[100] = 0xa1;
+    run[101] = 0x55;
+    run[106] = 92;
+    run[200] = 0xa1;
+    run[202] = 1;
+    run[208] = 0xa1;
+    run[209] = 0x55;
+    run[214] = 40;
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    model.intr_packet = 64;
+    model_net_build(&model);
+    struct model_net_fault last = {
+        MODEL_NET_ON_INTERRUPT, MODEL_NET_ANY, 0, MODEL_NET_FAULT_PENDING, 0, 3, 3
+    };
+    model_net_fault(&model, &last);
+    model_net_notify(&model, run, sizeof(run), 0);
+    hc = start(&model);
+    hook = HOOK_SEND;
+    CHECK(fake_hc_run_until(hc, faults_spent, &model, 1000));
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 10);
+    CHECK(seen.links == 1 && seen.up && hook_status == TENDRIL_OK);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    finish(hc);
+
+    // Several frames in one NTB, and in one RNDIS transfer. Each poll asks
+    // every receive transfer, 2 of NCM and 8 of RNDIS, so the device NAKs two
+    // polls' worth.
+    static uint8_t frame[60];
+    make_frame(frame, sizeof(frame), 6);
+    static const int kinds[] = { MODEL_NET_NCM, MODEL_NET_RNDIS };
+    static const size_t naks[] = { 4, 16 };
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(int); k++) {
+        model_net_init(&model, kinds[k], MODEL_NET_NO_INTERRUPT, HIGH);
+        model.rx_batch = 3;
+        inject(&model, MODEL_NET_ON_BULK_IN, MODEL_NET_ANY, MODEL_NET_FAULT_PENDING, naks[k]);
+        for (size_t i = 0; i < 3; i++) {
+            model_net_receive(&model, frame, sizeof(frame), 0);
+        }
+        hc = start(&model);
+        hook = HOOK_SEND;
+        CHECK(fake_hc_run_until(hc, faults_spent, &model, 1000));
+        fake_hc_fail(hc);
+        fake_hc_run(hc, 10);
+        CHECK(seen.frames == 1 && hook_status == TENDRIL_OK);
+        CHECK(fake_hc_settle(hc, SETTLE_MS));
+        finish(hc);
+    }
+
+    // RNDIS: a frame arrives with the answer to a request.
+    model_net_init(&model, MODEL_NET_RNDIS, MODEL_NET_NO_INTERRUPT, HIGH);
+    hc = start(&model);
+    if (CHECK(seen.net != NULL)) {
+        uint8_t read = MODEL_NET_GET_ENCAPSULATED;
+        inject(&model, MODEL_NET_ON_REQUEST, read, MODEL_NET_FAULT_PENDING, 3);
+        CHECK(set_filter(seen.net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+        hook = HOOK_SEND;
+        CHECK(fake_hc_run_until(hc, faults_spent, &model, 1000));
+        model_net_receive(&model, frame, sizeof(frame), 0);
+        fake_hc_fail(hc);
+        fake_hc_run(hc, 10);
+        CHECK(seen.frames == 1 && op_status == TENDRIL_ERR_NO_DEVICE);
+    }
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    finish(hc);
+}
+
+// Suspends from inside the callbacks, and suspends and resumes of adapters
+// that stopped.
+static void suspend_hooks(void) {
+    static uint8_t frame[60];
+    make_frame(frame, sizeof(frame), 7);
+    int st = -1;
+
+    // From the attach callback: nothing starts until the resume.
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    model_net_link(&model, true, 0);
+    model_net_receive(&model, frame, sizeof(frame), 0);
+    hook = HOOK_SUSPEND;
+    struct tendril_hc *hc = start(&model);
+    fake_hc_run(hc, 100);
+    CHECK(seen.attaches == 1 && hook_status == TENDRIL_OK && hook_done == TENDRIL_OK);
+    CHECK(seen.frames == 0 && seen.links == 0);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (CHECK(dev != NULL)) {
+        CHECK(tendril_device_resume(dev, on_op, &st) == TENDRIL_OK);
+    }
+    fake_hc_run(hc, 100);
+    CHECK(st == TENDRIL_OK && seen.frames == 1 && seen.up);
+    finish(hc);
+
+    // From the receive callback, with a notification due at the same time,
+    // whose transfer comes after the receive transfers.
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    model_net_link(&model, true, 0);
+    model_net_receive(&model, frame, sizeof(frame), 0);
+    hc = start(&model);
+    hook = HOOK_SUSPEND;
+    fake_hc_run(hc, 100);
+    CHECK(seen.frames == 1);
+    CHECK(hook_status == TENDRIL_OK);
+    CHECK(hook_done == TENDRIL_OK);
+    dev = tendril_hc_port_device(hc, 1);
+    st = -1;
+    if (CHECK(dev != NULL)) {
+        CHECK(tendril_device_resume(dev, on_op, &st) == TENDRIL_OK);
+    }
+    fake_hc_run(hc, 100);
+    CHECK(st == TENDRIL_OK && seen.up);
+    finish(hc);
+
+    // RNDIS: from the receive callback, with an indication due at the same
+    // time, whose announcement then finds the adapter suspended.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    model_net_receive(&model, frame, sizeof(frame), 0);
+    model_net_rndis_status(&model, MODEL_NET_RNDIS_MEDIA_DISCONNECT, 0);
+    hc = start(&model);
+    hook = HOOK_SUSPEND;
+    fake_hc_run(hc, 100);
+    CHECK(seen.frames == 1 && hook_status == TENDRIL_OK && hook_done == TENDRIL_OK);
+    CHECK(seen.links == 1 && seen.up);
+    dev = tendril_hc_port_device(hc, 1);
+    st = -1;
+    if (CHECK(dev != NULL)) {
+        CHECK(tendril_device_resume(dev, on_op, &st) == TENDRIL_OK);
+    }
+    fake_hc_run(hc, 100);
+    CHECK(st == TENDRIL_OK);
+    finish(hc);
+
+    // Stopped, then suspended and resumed: an RNDIS adapter that halted, and
+    // RNDIS and ECM adapters whose setup failed.
+    for (size_t i = 0; i < 3; i++) {
+        if (i == 0) {
+            model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+            model_net_rndis_halt(&model, 10);
+        } else if (i == 1) {
+            model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+            inject_rndis(
+                &model, MODEL_NET_RNDIS_INIT, 0, MODEL_NET_FAULT_STATUS, MODEL_NET_RNDIS_FAILURE, 0
+            );
+        } else {
+            model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+            uint8_t request = TENDRIL_REQ_SET_INTERFACE;
+            inject(&model, MODEL_NET_ON_STANDARD, request, MODEL_NET_FAULT_IO, 0);
+        }
+        hc = start(&model);
+        fake_hc_run(hc, 100);
+        dev = tendril_hc_port_device(hc, 1);
+        st = -1;
+        if (CHECK(dev != NULL)) {
+            CHECK(tendril_device_suspend(dev, false, on_op, &st) == TENDRIL_OK);
+            fake_hc_run(hc, 100);
+            CHECK(st == TENDRIL_OK);
+            st = -1;
+            CHECK(tendril_device_resume(dev, on_op, &st) == TENDRIL_OK);
+            fake_hc_run(hc, 100);
+            CHECK(st == TENDRIL_OK);
+        }
+        finish(hc);
+    }
+
+    // RNDIS: from the link callback while messages are being read, refused,
+    // with a keepalive's answer waiting to go out, and without.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    hc = start(&model);
+    hook = HOOK_SUSPEND;
+    model_net_rndis_keepalive(&model, 0x5001, 0);
+    model_net_link(&model, false, 0);
+    fake_hc_run(hc, 100);
+    CHECK(hook_status == TENDRIL_ERR_BUSY && model.keepalive_replies == 1);
+    hook = HOOK_SUSPEND;
+    model_net_link(&model, true, 0);
+    fake_hc_run(hc, 100);
+    CHECK(hook_status == TENDRIL_ERR_BUSY && seen.up);
+    finish(hc);
+}
+
+// The device halting at awkward moments: before answering a request, a reset,
+// or a keepalive, and with traffic under way.
+static void rndis_halts(void) {
+    static uint8_t frame[60];
+    make_frame(frame, sizeof(frame), 8);
+
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    struct tendril_hc *hc = start(&model);
+    if (CHECK(seen.net != NULL)) {
+        inject_rndis(
+            &model, MODEL_NET_RNDIS_SET, MODEL_NET_OID_PACKET_FILTER, MODEL_NET_FAULT_HALT_FIRST,
+            0, 1
+        );
+        CHECK(set_filter(seen.net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+        fake_hc_run(hc, 50);
+        CHECK(op_status == TENDRIL_ERR_IO && glue_logged("the RNDIS device halted"));
+    }
+    finish(hc);
+
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    inject_rndis(&model, MODEL_NET_RNDIS_RESET, 0, MODEL_NET_FAULT_HALT_FIRST, 0, 1);
+    model_net_lose_state(&model, 0);
+    hc = start(&model);
+    fake_hc_run(hc, 7000);
+    CHECK(model.keepalives == 1 && model.rndis_resets == 1 && model.filter == 0);
+    finish(hc);
+
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    inject_rndis(&model, MODEL_NET_RNDIS_KEEPALIVE, 0, MODEL_NET_FAULT_HALT_FIRST, 0, 1);
+    hc = start(&model);
+    fake_hc_run(hc, 7000);
+    CHECK(model.keepalives == 1 && model.rndis_resets == 0);
+    finish(hc);
+
+    // A frame waiting to go out, which stalls once the device has halted, and
+    // frames coming in, the first of which stalls.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    inject(&model, MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, MODEL_NET_FAULT_PENDING, 30);
+    inject(&model, MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, MODEL_NET_FAULT_STALL, 1);
+    inject(&model, MODEL_NET_ON_BULK_IN, MODEL_NET_ANY, MODEL_NET_FAULT_STALL, 1);
+    model_net_receive(&model, frame, sizeof(frame), 50);
+    model_net_rndis_halt(&model, 10);
+    hc = start(&model);
+    if (CHECK(seen.net != NULL)) {
+        CHECK(queue_frame(seen.net, frame, sizeof(frame)) == TENDRIL_OK);
+    }
+    fake_hc_run(hc, 200);
+    CHECK(seen.done == 1 && seen.statuses[TENDRIL_ERR_STALL] == 1 && seen.frames == 0);
+    finish(hc);
+}
+
+// The embedder waits for a frame from the link callback, running the
+// controller, while an indication is read for a request the device does not
+// answer: the request times out meanwhile, followed by a reset, and the read
+// that brought the indication goes no further.
+static void rndis_nested(void) {
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    struct tendril_hc *hc = start(&model);
+    if (CHECK(seen.net != NULL)) {
+        inject(&model, MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, MODEL_NET_FAULT_PENDING, 0);
+        inject_rndis(
+            &model, MODEL_NET_RNDIS_SET, MODEL_NET_OID_PACKET_FILTER, MODEL_NET_FAULT_SILENT, 0, 1
+        );
+        model_net_rndis_status(&model, MODEL_NET_RNDIS_MEDIA_DISCONNECT, 3500);
+        CHECK(set_filter(seen.net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+        hook = HOOK_SEND_SYNC;
+        fake_hc_run(hc, 10000);
+        CHECK(hook_status == TENDRIL_ERR_TIMEOUT && op_status == TENDRIL_ERR_TIMEOUT);
+        CHECK(seen.links == 2 && !seen.up && model.rndis_resets == 1);
+    }
+    finish(hc);
+}
+
+// No memory to bounce the buffer of a read for an answer: the read is tried
+// again later.
+static void rndis_no_bounce(void) {
+    model_net_init(&model, MODEL_NET_RNDIS, MODEL_NET_NO_INTERRUPT, HIGH);
+    struct tendril_hc *hc = start(&model);
+    if (CHECK(seen.net != NULL)) {
+        inject_rndis(&model, MODEL_NET_RNDIS_SET, 0, MODEL_NET_FAULT_LATE, 0, 1);
+        CHECK(set_filter(seen.net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+        fake_hc_run(hc, 5);
+        glue_map_split(16);
+        glue_fail_alloc(1);
+        fake_hc_run(hc, 50);
+        glue_fail_alloc(0);
+        glue_map_split(0);
+        CHECK(op_status == TENDRIL_OK && model.filter == 0x01);
+    }
+    finish(hc);
+}
+
+// The driver registered once the device sits suspended by the idle policy,
+// with no driver: setup wakes it, and the resume finds the adapter running. A
+// driver stays registered, so this case runs first.
+static void late_driver(void) {
+    memset(&seen, 0, sizeof(struct seen));
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    tendril_set_idle_suspend(50);
+    struct tendril_hc *hc = fake_hc_add(1);
+    fake_hc_plug(hc, 1, &model.device);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    fake_hc_run(hc, 500);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(dev != NULL && tendril_device_suspended(dev));
+    tendril_net_register(&callbacks);
+    fake_hc_run(hc, 500);
+    CHECK(seen.attaches == 1 && dev != NULL && !tendril_device_suspended(dev));
+    tendril_set_idle_suspend(0);
+    finish(hc);
+}
+
+// Transfers refused or ended with TENDRIL_ERR_SUSPENDED, as for a suspended
+// device: frames and requests go with the next, and a receive transfer goes
+// idle.
+static void suspended_status(void) {
+    static uint8_t frames[4][60];
+    for (size_t i = 0; i < 4; i++) {
+        make_frame(frames[i], sizeof(frames[i]), (uint8_t)(i + 1));
+    }
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    struct tendril_hc *hc = start(&model);
+    struct tendril_net *net = seen.net;
+    if (!CHECK(net != NULL)) {
+        finish(hc);
+        return;
+    }
+
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_SUSPENDED, false);
+    CHECK(queue_frame(net, frames[0], sizeof(frames[0])) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(seen.done == 0 && model.sent_count == 0);
+    CHECK(queue_frame(net, frames[1], sizeof(frames[1])) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(seen.statuses[TENDRIL_OK] == 2 && model.sent_count == 2);
+    CHECK(sent_is(&model, 0, sizeof(frames[0]), 1) && sent_is(&model, 1, sizeof(frames[1]), 2));
+    struct model_net_fault out = {
+        MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, 0, MODEL_NET_FAULT_ERROR, TENDRIL_ERR_SUSPENDED, 0, 1
+    };
+    model_net_fault(&model, &out);
+    CHECK(queue_frame(net, frames[2], sizeof(frames[2])) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(seen.statuses[TENDRIL_OK] == 3 && model.sent_count == 3);
+    CHECK(sent_is(&model, 2, sizeof(frames[2]), 3));
+
+    int first = -1;
+    int second = -1;
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_SUSPENDED, false);
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &first) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(first == -1 && model.filter_sets == 1);
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_BROADCAST, &second) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(first == TENDRIL_OK && second == TENDRIL_OK && model.filter_sets == 3);
+    struct model_net_fault request = {
+        MODEL_NET_ON_REQUEST, MODEL_NET_SET_PACKET_FILTER, 0, MODEL_NET_FAULT_ERROR,
+        TENDRIL_ERR_SUSPENDED, 0, 1
+    };
+    model_net_fault(&model, &request);
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &first) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(first == -1 && model.filter_sets == 3);
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_BROADCAST, &second) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(first == TENDRIL_OK && second == TENDRIL_OK && model.filter_sets == 5);
+    CHECK(model.filter == TENDRIL_NET_FILTER_BROADCAST);
+
+    struct model_net_fault in = {
+        MODEL_NET_ON_BULK_IN, MODEL_NET_ANY, 0, MODEL_NET_FAULT_ERROR, TENDRIL_ERR_SUSPENDED, 0, 1
+    };
+    model_net_fault(&model, &in);
+    model_net_receive(&model, frames[3], sizeof(frames[3]), 0);
+    fake_hc_run(hc, 50);
+    CHECK(seen.frames == 1 && seen.seeds[0] == 4);
+
+    // A transfer retired behind a halt completes just after one whose frame's
+    // callback suspends the device: its retry finds the adapter suspended, and
+    // it goes again on the resume.
+    struct model_net_fault halted = {
+        MODEL_NET_ON_BULK_IN, MODEL_NET_ANY, 0, MODEL_NET_FAULT_ERROR, TENDRIL_ERR_HALTED, 1, 1
+    };
+    model_net_fault(&model, &halted);
+    model_net_receive(&model, frames[0], sizeof(frames[0]), 0);
+    model_net_receive(&model, frames[1], sizeof(frames[1]), 0);
+    hook = HOOK_SUSPEND;
+    fake_hc_run(hc, 100);
+    CHECK(hook_status == TENDRIL_OK && hook_done == TENDRIL_OK);
+    struct tendril_device *dev = tendril_net_device(net);
+    CHECK(tendril_device_suspended(dev));
+    int st = -1;
+    CHECK(tendril_device_resume(dev, on_op, &st) == TENDRIL_OK);
+    fake_hc_run(hc, 100);
+    CHECK(st == TENDRIL_OK && seen.frames == 3);
+    finish(hc);
+}
+
+// GET_DESCRIPTOR of the device descriptor and SET_CONFIGURATION, while
+// `slow_left` is not 0, answered after 4.5 seconds each.
+static size_t slow_left;
+static uint64_t slow_until;
+
+static int slow_requests(
+    struct model_device *m,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)m;
+    (void)data;
+    (void)length;
+    (void)actual;
+    bool descriptor = setup->request == TENDRIL_REQ_GET_DESCRIPTOR
+                   && setup->value >> 8 == TENDRIL_DT_DEVICE;
+    if (slow_left == 0 || (!descriptor && setup->request != TENDRIL_REQ_SET_CONFIGURATION)) {
+        return MODEL_PASS;
+    }
+    if (slow_until == 0) {
+        slow_until = glue_time() + 4500 * NS_PER_MS;
+    }
+    if (glue_time() < slow_until) {
+        return MODEL_PENDING;
+    }
+    slow_until = 0;
+    slow_left--;
+    return MODEL_PASS;
+}
+
+// The link callback moves the fake clock: 6 seconds on as the link goes down,
+// past the keepalive's time, and 1 second back as it comes up again, in the
+// read after, so that the keepalive due then finds the device heard from
+// later.
+static int clock_stage;
+
+static void on_link_clock(struct tendril_net *net, bool up, uint32_t rx_bps, uint32_t tx_bps) {
+    on_link(net, up, rx_bps, tx_bps);
+    if (!up && clock_stage == 0) {
+        clock_stage = 1;
+        glue_set_now(glue_time() + 6000 * NS_PER_MS);
+    } else if (up && clock_stage == 1) {
+        clock_stage = 2;
+        glue_set_now(glue_time() - 1000 * NS_PER_MS);
+    }
+}
+
+static const struct tendril_net_callbacks clock_callbacks = {
+    .attach = on_attach,
+    .detach = on_detach,
+    .link = on_link_clock,
+    .receive = on_receive
+};
+
+// RNDIS requests that time out at awkward moments, and a keepalive due as a
+// message is read.
+static void rndis_timeouts(void) {
+    static uint8_t frame[60];
+    make_frame(frame, sizeof(frame), 5);
+
+    // The adapter stopped, a frame having found the device gone, while the
+    // read for the answer waits: no reset follows the timeout.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    struct tendril_hc *hc = start(&model);
+    struct tendril_net *net = seen.net;
+    if (!CHECK(net != NULL)) {
+        finish(hc);
+        return;
+    }
+    inject_rndis(
+        &model, MODEL_NET_RNDIS_SET, MODEL_NET_OID_PACKET_FILTER, MODEL_NET_FAULT_SILENT, 0, 1
+    );
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+    fake_hc_run(hc, 4000);
+    inject(&model, MODEL_NET_ON_REQUEST, MODEL_NET_GET_ENCAPSULATED, MODEL_NET_FAULT_PENDING, 0);
+    fake_hc_run(hc, 100);
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_NO_DEVICE, false);
+    CHECK(queue_frame(net, frame, sizeof(frame)) == TENDRIL_OK);
+    fake_hc_run(hc, 5000);
+    CHECK(seen.statuses[TENDRIL_ERR_NO_DEVICE] == 1);
+    CHECK(op_status == TENDRIL_ERR_TIMEOUT && model.rndis_resets == 0);
+    finish(hc);
+
+    // A request made while the embedder resets the device waits for the reset,
+    // which takes long enough for the request to time out: a reset message
+    // follows, until the adapter goes, its driver having no reset hook.
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    hc = start(&model);
+    net = seen.net;
+    if (!CHECK(net != NULL)) {
+        finish(hc);
+        return;
+    }
+    slow_left = 2;
+    slow_until = 0;
+    model.device.intercept = slow_requests;
+    int st = -1;
+    CHECK(tendril_device_reset(tendril_net_device(net), on_op, &st) == TENDRIL_OK);
+    CHECK(set_filter(net, TENDRIL_NET_FILTER_DIRECTED, &op_status) == TENDRIL_OK);
+    fake_hc_run(hc, 12000);
+    CHECK(op_status == TENDRIL_ERR_TIMEOUT && st == TENDRIL_ERR_NO_DEVICE);
+    CHECK(slow_left == 0 && seen.attaches == 2 && seen.detaches == 1);
+    finish(hc);
+
+    model_net_init(&model, MODEL_NET_RNDIS, 0, HIGH);
+    hc = start(&model);
+    tendril_net_register(&clock_callbacks);
+    clock_stage = 0;
+    model_net_rndis_status(&model, MODEL_NET_RNDIS_MEDIA_DISCONNECT, 0);
+    model_net_rndis_status(&model, MODEL_NET_RNDIS_MEDIA_CONNECT, 0);
+    fake_hc_run(hc, 100);
+    fake_hc_run(hc, 100);
+    CHECK(clock_stage == 2 && seen.up && model.keepalives == 0);
+    fake_hc_run(hc, 7000);
+    CHECK(model.keepalives == 1);
+    tendril_net_register(&callbacks);
+    finish(hc);
+}
+
 // Plugs an adapter of `kind` and `layout` in, with allocation `n` from the
 // plug on failing, and uses it: everything is given back.
 static void alloc_run(int kind, uint32_t layout, size_t n) {
@@ -2044,7 +3066,7 @@ static void exercise(void) {
         model_net_receive(&model, frame, sizeof(frame), 0);
         model_net_receive(&model, frame, sizeof(frame), 0);
         model.device.tape = &tape;
-        exercise_device(&model.device);
+        CHECK(exercise_device(&model.device));
         CHECK(!tape.full && tape.size != 0);
         CHECK(model.sent_count == 2 && model.rx_frames == 2);
         size_t size = model_stream_head(
@@ -2053,18 +3075,21 @@ static void exercise(void) {
         CHECK(size != 0 && size + tape.size <= sizeof(input));
         memcpy(input + size, tape.data, tape.size);
         model_stream_init(&stream, input, size + tape.size);
-        exercise_device(&stream.device);
+        CHECK(exercise_device(&stream.device));
         CHECK(stream.pos == stream.size);
     }
 }
 
 static const struct check_case cases[] = {
+    { "late_driver", late_driver },
     { "ecm_attach", ecm_attach },
     { "ecm_receive", ecm_receive },
     { "ecm_send", ecm_send },
     { "send_limits", send_limits },
     { "ecm_mac", ecm_mac },
     { "ecm_layouts", ecm_layouts },
+    { "odd_descriptors", odd_descriptors },
+    { "null_callbacks", null_callbacks },
     { "ecm_silent_link", ecm_silent_link },
     { "quirk_rows", quirk_rows },
     { "notifications", notifications },
@@ -2076,6 +3101,13 @@ static const struct check_case cases[] = {
     { "setup_removed", setup_removed },
     { "device_reset", device_reset },
     { "suspend_resume", suspend_resume },
+    { "suspend_hooks", suspend_hooks },
+    { "suspended_status", suspended_status },
+    { "two_functions", two_functions },
+    { "reconfigure", reconfigure },
+    { "clear_fails", clear_fails },
+    { "setup_dies", setup_dies },
+    { "callback_stops", callback_stops },
     { "ecm_filters", ecm_filters },
     { "ncm_attach", ncm_attach },
     { "ncm_receive", ncm_receive },
@@ -2090,6 +3122,10 @@ static const struct check_case cases[] = {
     { "rndis_keepalive", rndis_keepalive },
     { "rndis_reset_memory", rndis_reset_memory },
     { "rndis_messages", rndis_messages },
+    { "rndis_halts", rndis_halts },
+    { "rndis_no_bounce", rndis_no_bounce },
+    { "rndis_nested", rndis_nested },
+    { "rndis_timeouts", rndis_timeouts },
     { "rndis_receive", rndis_receive },
     { "rndis_suspend", rndis_suspend },
     { "alloc_ecm", alloc_ecm },
