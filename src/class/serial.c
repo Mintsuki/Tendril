@@ -426,6 +426,9 @@
 // the line control goes through CH_REG_LCR1 (clean-room specification).
 #define CH_VERSION_28 0x28
 #define CH_VERSION_30 0x30
+// Modem control: RTS/CTS flow control, which drives RTS (CH343DS1 version 2.0,
+// 5.3; the bit from the clean-room specification).
+#define CH343_RTSCTS 0x80
 
 #define CH_341 0
 #define CH_343 1
@@ -1947,6 +1950,24 @@ static void ch_write_reg(
     );
 }
 
+static void ch_lines(struct tendril_serial *port, struct serial_op *op) {
+    // The lines are active low.
+    uint16_t on = (uint16_t)((port->dtr ? CH_DTR : 0) | (port->rts ? CH_RTS : 0));
+    if (port->chip == CH_343) {
+        // Flow control takes RTS on, and the 16 bits go inverted (clean-room
+        // specification).
+        if (port->config.rtscts) {
+            on |= CH343_RTSCTS | CH_RTS;
+        }
+        tendril_serial_op_add(op, REQ_VENDOR_OUT, CH_SET_DTRRTS, (uint16_t)~on, 0, NULL, 0);
+    } else if (port->ch_version < CH_VERSION_20) {
+        uint8_t bits = (uint8_t)~on;
+        ch_write_reg(port, op, CH_REG_STAT1, bits, CH_REG_STAT1, bits);
+    } else {
+        tendril_serial_op_add(op, REQ_VENDOR_OUT, CH_SET_DTRRTS, (uint8_t)~on, 0, NULL, 0);
+    }
+}
+
 static void ch_line(struct tendril_serial *port, struct serial_op *op) {
     const struct tendril_serial_config *c = &port->config;
     uint32_t clk = 12000000;
@@ -1958,9 +1979,9 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
         return;
     }
     // The chips have one or two stop bits, and odd, even, mark, and space
-    // parity (WCH's CH340DS1 version 3D and CH341DS1 version 3C, 5.4, and
-    // CH343DS1 version 2.0, 5.3), and nothing sets flow control.
-    if (c->stop_bits == TENDRIL_SERIAL_STOP_1_5 || c->rtscts) {
+    // parity, and the CH343 alone has flow control (WCH's CH340DS1 version 3D
+    // and CH341DS1 version 3C, 5.4, and CH343DS1 version 2.0, 5.3).
+    if (c->stop_bits == TENDRIL_SERIAL_STOP_1_5 || (c->rtscts && port->chip != CH_343)) {
         op->status = TENDRIL_ERR_UNSUPPORTED;
         return;
     }
@@ -2017,6 +2038,7 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
         uint16_t value = (uint16_t)(CH_T | CH_CL | CH343_CT | lcr << 8);
         uint16_t index = (uint16_t)(factor << 8 | divisor);
         tendril_serial_op_add(op, REQ_VENDOR_OUT, CH_RESET, value, index, NULL, 0);
+        ch_lines(port, op);
         return;
     }
     // BEGIN OpenBSD sys/dev/usb/uchcom.c
@@ -2032,17 +2054,6 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
         ch_write_reg(port, op, CH_REG_LCR1, lcr, CH_REG_LCR2, 0);
     }
     // END OpenBSD sys/dev/usb/uchcom.c
-}
-
-static void ch_lines(struct tendril_serial *port, struct serial_op *op) {
-    // The lines are active low.
-    uint8_t bits = (uint8_t)~((port->dtr ? CH_DTR : 0)
-                            | (port->rts ? CH_RTS : 0));
-    if (port->ch_version < CH_VERSION_20 && port->chip != CH_343) {
-        ch_write_reg(port, op, CH_REG_STAT1, bits, CH_REG_STAT1, bits);
-    } else {
-        tendril_serial_op_add(op, REQ_VENDOR_OUT, CH_SET_DTRRTS, bits, 0, NULL, 0);
-    }
 }
 
 static void ch_break_after(
@@ -2605,7 +2616,10 @@ static void ch_version_after(
         ch_write_reg(port, op, 0x2c, 0x07, CH_REG_BPS_PAD, 0);
     }
     ch_line(port, op);
-    ch_lines(port, op);
+    // ch_line() sets the CH343's lines, with its flow control.
+    if (port->chip != CH_343) {
+        ch_lines(port, op);
+    }
 }
 // END FreeBSD sys/dev/usb/serial/uchcom.c
 

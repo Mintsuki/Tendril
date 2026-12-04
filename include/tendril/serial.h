@@ -133,7 +133,8 @@ struct tendril_serial_config {
     uint8_t data_bits;
     uint8_t parity;
     uint8_t stop_bits;
-    // RTS/CTS flow control, which CDC ACM and CH34x adapters cannot do.
+    // RTS/CTS flow control, which CDC ACM adapters, and CH34x ones but the
+    // CH343, cannot do. RTS is then the adapter's to drive.
     bool rtscts;
 };
 
