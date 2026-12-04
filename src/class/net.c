@@ -605,16 +605,18 @@ static bool find_data_alt(struct tendril_interface *intf, size_t *alt) {
 }
 
 // The Ethernet Networking Functional Descriptor (CDC ECM 1.2, 5.4, Table 3) of
-// a communications interface.
-static const uint8_t *find_ethernet_desc(struct tendril_interface *intf) {
-    struct tendril_device *dev = intf->dev;
+// a communications interface, among its own descriptors.
+static const uint8_t *own_ethernet_desc(struct tendril_interface *intf) {
     size_t size = 0;
     const uint8_t *desc = tendril_interface_descriptors(intf, &size);
-    const uint8_t *eth = NULL;
+    return desc != NULL ? find_cs_desc(desc, desc + size, CDC_DESC_ETHERNET, 13) : NULL;
+}
 
-    if (desc != NULL) {
-        eth = find_cs_desc(desc, desc + size, CDC_DESC_ETHERNET, 13);
-    }
+// That descriptor, or one elsewhere in the configuration.
+static const uint8_t *find_ethernet_desc(struct tendril_interface *intf) {
+    struct tendril_device *dev = intf->dev;
+    const uint8_t *eth = own_ethernet_desc(intf);
+
     if (eth == NULL && dev->active_config < dev->num_configs) {
         // Some devices put it elsewhere in the configuration (clean-room
         // specification).
@@ -651,9 +653,10 @@ static bool match_class(
                 // function so, with ECM's descriptors and protocol (clean-room
                 // specification). MDLM carries other functions too, which the
                 // GUID of its own functional descriptor tells apart (CDC WMC
-                // 1.1 Errata 1, 6.7), so one without ECM's is not taken.
+                // 1.1 Errata 1, 6.7), so one without ECM's among its own
+                // descriptors is not taken.
                 *kind = TENDRIL_NET_ECM;
-                return find_ethernet_desc(intf) != NULL;
+                return own_ethernet_desc(intf) != NULL;
             }
             default: {
                 return false;
