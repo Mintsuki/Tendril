@@ -2143,7 +2143,11 @@ const struct tendril_config_descriptor *tendril_device_config_descriptor(
 }
 
 int tendril_device_config_status(struct tendril_device *dev) {
-    return dev->active_config == SIZE_MAX ? dev->config_status : TENDRIL_OK;
+    // A hub left unused is configured all the same.
+    if (dev->active_config == SIZE_MAX || (is_hub(dev) && dev->hub == NULL)) {
+        return dev->config_status;
+    }
+    return TENDRIL_OK;
 }
 
 const struct tendril_config_descriptor *tendril_device_active_config(struct tendril_device *dev) {

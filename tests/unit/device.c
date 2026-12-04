@@ -741,6 +741,10 @@ static void hub_kinds(void) {
     fake_hc_plug(hc, 1, &chain[0].device);
     fake_hc_run(hc, 3000);
     CHECK(fake_hc_settle(hc, 10000) && glue_logged("bus-powered behind a bus-powered hub"));
+    struct tendril_device *d = tendril_hc_port_device(hc, 1);
+    CHECK(d != NULL && tendril_device_config_status(d) == TENDRIL_OK);
+    d = d != NULL ? tendril_device_child(d, 1) : NULL;
+    CHECK(d != NULL && tendril_device_config_status(d) == TENDRIL_ERR_NO_POWER);
     unplug_hub(hc);
     // Six hubs deep: the last is too deep to use.
     for (size_t i = 0; i < 6; i++) {
@@ -752,6 +756,11 @@ static void hub_kinds(void) {
     fake_hc_plug(hc, 1, &chain[0].device);
     fake_hc_run(hc, 8000);
     CHECK(fake_hc_settle(hc, 20000) && glue_logged("hub ignored: too deep"));
+    d = tendril_hc_port_device(hc, 1);
+    for (size_t i = 1; i < 6 && d != NULL; i++) {
+        d = tendril_device_child(d, 1);
+    }
+    CHECK(d != NULL && tendril_device_config_status(d) == TENDRIL_ERR_UNSUPPORTED);
     unplug_hub(hc);
     fake_hc_remove(hc);
 }
