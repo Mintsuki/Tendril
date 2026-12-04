@@ -320,6 +320,21 @@ static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
     }
     // END FreeBSD sys/dev/usb/serial/uplcom.c
 
+    // rate = 384000000 / (m * 2^e), 11-bit m and 4-bit e, whose low bit goes
+    // apart (clean-room specification).
+    if (chip == PL2303_TA || chip == PL2303_TB) {
+        uint32_t e = 0;
+        uint32_t m = nearest_quotient(rate);
+        while (m >= 2048) {
+            if (e == 15) {
+                return false;
+            }
+            e++;
+            m = nearest_quotient((uint64_t)rate << e);
+        }
+        *out = DIVISOR_FORM | (e & 1) << 16 | (e >> 1) << 13 | m;
+        return true;
+    }
     // rate = 384000000 / (m * 4^e), 9-bit m and 3-bit e (clean-room
     // specification): m rounded to the nearest, with the smallest e that
     // leaves it under 512. Rates under 46 baud need more.
