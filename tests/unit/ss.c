@@ -806,6 +806,57 @@ static void given_up(void) {
     fake_hc_remove(hc);
 }
 
+// A SuperSpeed device is told its isochronous delay as it is enumerated, and
+// again after a reset: a link's for each hop, and each hub's wHubDelay (USB
+// 3.2 revision 1.1, 9.4.11).
+static size_t isoch_delays;
+static uint16_t isoch_delay_ns;
+
+static int note_isoch_delay(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)model;
+    (void)data;
+    (void)length;
+    (void)actual;
+    if (setup->request == TENDRIL_REQ_SET_ISOCH_DELAY) {
+        isoch_delays++;
+        isoch_delay_ns = setup->value;
+    }
+    return MODEL_PASS;
+}
+
+static void isoch_delay(void) {
+    struct tendril_hc *hc = add(NULL);
+    if (hc == NULL) {
+        return;
+    }
+    isoch_delays = 0;
+    g.device.intercept = note_isoch_delay;
+    fake_hc_plug(hc, 1, &g.device);
+    CHECK(attached(hc) && isoch_delays == 1 && isoch_delay_ns == 40);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        struct op op = { false, 0 };
+        CHECK(finish(hc, &op, tendril_device_reset(dev, op_done, &op)) == TENDRIL_OK);
+        CHECK(isoch_delays == 2);
+    }
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 200);
+    model_hub_init(&hub, 4, TENDRIL_SPEED_SUPER);
+    hub.hub_desc[8] = 100;
+    model_hub_plug(&hub, 2, &g.device);
+    fake_hc_plug(hc, 1, &hub.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    CHECK(isoch_delays == 3 && isoch_delay_ns == 180);
+    g.device.intercept = NULL;
+    fake_hc_remove(hc);
+}
+
 // A SuperSpeed hub: its depth set, its ports SuperSpeed ones, a child
 // suspended and woken through it.
 static void ss_hub(void) {
@@ -908,6 +959,7 @@ static void power(void) {
 
 static const struct check_case cases[] = {
     { "enumeration", enumeration },
+    { "isoch_delay", isoch_delay },
     { "streams", streams },
     { "stream_edges", stream_edges },
     { "short_companions", short_companions },

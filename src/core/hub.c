@@ -490,6 +490,9 @@ static size_t parse_hub_descriptor(struct tendril_hub *hub, size_t actual) {
     // END FreeBSD sys/dev/usb/usb_hub.c
     hub->characteristics = (uint16_t)(d[3] | d[4] << 8);
     hub->power_on_delay_ms = (uint16_t)(d[5] * 2);
+    if (hub->superspeed && actual >= 10 && d[0] >= 10) {
+        hub->hub_delay = (uint16_t)(d[8] | d[9] << 8);
+    }
     if (hub->superspeed && num_ports > 15) {
         num_ports = 15;
     }

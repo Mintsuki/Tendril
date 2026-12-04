@@ -266,6 +266,7 @@
 #define STEP_TEARDOWN_WAIT 24
 #define STEP_TEARDOWN_FREE 25
 #define STEP_FREED 26
+#define STEP_ISOCH_DELAY 27
 
 static void dev_async_work(struct tendril_work *work);
 static void dev_timer_work(struct tendril_work *work);
@@ -743,6 +744,35 @@ static void read_device_descriptor(struct tendril_device *dev) {
     get_descriptor(
         dev, STEP_DESC18, TENDRIL_DT_DEVICE, 0, 0, sizeof(struct tendril_device_descriptor)
     );
+}
+
+// USB 3.2 revision 1.1, 9.4.11: the delay from the host to a SuperSpeed
+// device, in ns, each hub's wHubDelay and tLMPTransmissionDelay (Table 8-36)
+// for each link on the way.
+#define LINK_DELAY_NS 40
+
+static uint16_t isoch_delay(struct tendril_device *dev) {
+    uint32_t ns = LINK_DELAY_NS;
+    for (struct tendril_device *p = dev->parent; p != NULL; p = p->parent) {
+        if (p->hub != NULL) {
+            ns += p->hub->hub_delay + LINK_DELAY_NS;
+        }
+    }
+    return (uint16_t)MIN(ns, (uint32_t)0xffff);
+}
+
+static void set_isoch_delay(struct tendril_device *dev) {
+    uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+    uint16_t delay = isoch_delay(dev);
+    dev->step = STEP_ISOCH_DELAY;
+    dev->op_busy = true;
+    int st = tendril_control_async(
+        dev, &dev->xfer, type, TENDRIL_REQ_SET_ISOCH_DELAY, delay, 0, NULL, 0, &dev->async
+    );
+    if (st != TENDRIL_OK) {
+        dev->op_busy = false;
+        enum_fail(dev, st, "SET_ISOCH_DELAY");
+    }
 }
 
 static void next_config(struct tendril_device *dev);
@@ -1660,6 +1690,19 @@ static void dev_step(struct tendril_device *dev) {
                 break;
             }
             dev->index = 0;
+            if (tendril_device_is_ss(dev)) {
+                set_isoch_delay(dev);
+            } else {
+                next_config(dev);
+            }
+            break;
+        }
+        case STEP_ISOCH_DELAY: {
+            // A device that refuses it is used all the same.
+            if (st == TENDRIL_ERR_NO_DEVICE) {
+                enum_fail(dev, st, "SET_ISOCH_DELAY");
+                break;
+            }
             next_config(dev);
             break;
         }
@@ -3220,6 +3263,7 @@ int tendril_device_set_configuration(
 #define RST_SET_CONFIGURATION 11
 #define RST_SET_INTERFACE 12
 #define RST_STREAMS 13
+#define RST_ISOCH_DELAY 14
 
 static void reset_step(struct dev_op *op);
 
@@ -3437,6 +3481,19 @@ static void reset_next_streams(struct dev_op *op) {
     reset_done(op);
 }
 
+// The device came back with the descriptor it had: its serial number, where it
+// has one, says it is the same device.
+static void reset_identify(struct dev_op *op) {
+    struct tendril_device *dev = op->dev;
+    if (dev->serial == NULL) {
+        reset_configure(op);
+        return;
+    }
+    uint8_t type = TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+    uint16_t value = (uint16_t)(TENDRIL_DT_STRING << 8 | dev->desc.serial_string);
+    reset_request(op, RST_SERIAL, type, TENDRIL_REQ_GET_DESCRIPTOR, value, dev->langid, 255);
+}
+
 static void reset_step(struct dev_op *op) {
     struct tendril_device *dev = op->dev;
     struct tendril_hc *hc = dev->hc;
@@ -3561,15 +3618,22 @@ static void reset_step(struct dev_op *op) {
                 reset_lost(op, "another device came back", TENDRIL_OK);
                 return;
             }
-            if (dev->serial == NULL) {
-                reset_configure(op);
+            if (tendril_device_is_ss(dev)) {
+                uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+                reset_request(
+                    op, RST_ISOCH_DELAY, type, TENDRIL_REQ_SET_ISOCH_DELAY, isoch_delay(dev), 0, 0
+                );
                 return;
             }
-            uint8_t type = TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
-            uint16_t value = (uint16_t)(TENDRIL_DT_STRING << 8 | dev->desc.serial_string);
-            reset_request(
-                op, RST_SERIAL, type, TENDRIL_REQ_GET_DESCRIPTOR, value, dev->langid, 255
-            );
+            reset_identify(op);
+            return;
+        }
+        case RST_ISOCH_DELAY: {
+            if (st == TENDRIL_ERR_NO_DEVICE) {
+                reset_finish(op, st);
+                return;
+            }
+            reset_identify(op);
             return;
         }
         case RST_SERIAL: {

@@ -313,6 +313,8 @@ struct tendril_hub {
     uint8_t think_time;
     uint16_t power_on_delay_ms;
     uint16_t characteristics;
+    // A SuperSpeed hub's wHubDelay, in ns.
+    uint16_t hub_delay;
     // External hubs only.
     struct tendril_transfer status_xfer;
     uint8_t status_buf[32];
