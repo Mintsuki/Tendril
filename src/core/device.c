@@ -1302,6 +1302,7 @@ static void choose_and_configure(struct tendril_device *dev) {
         // FreeBSD's usb_alloc_device keeps a device without configurations
         // too, unconfigured.
         LOG_WARN("%s: no usable configuration; left unconfigured", name);
+        dev->config_status = TENDRIL_ERR_UNSUPPORTED;
         enum_finish(dev);
         return;
     }
@@ -1315,6 +1316,7 @@ static void choose_and_configure(struct tendril_device *dev) {
             "%s: configuration %u needs more power than the port has; left unconfigured",
             name, cd->configuration_value
         );
+        dev->config_status = TENDRIL_ERR_NO_POWER;
         enum_finish(dev);
         return;
     }
@@ -1785,6 +1787,7 @@ static void dev_step(struct tendril_device *dev) {
                     "%s: SET_CONFIGURATION failed again (%s); left unconfigured",
                     name, tendril_status_str(st)
                 );
+                dev->config_status = st;
                 control_step(
                     dev,
                     STEP_UNCONFIGURE,
@@ -2044,6 +2047,10 @@ const struct tendril_config_descriptor *tendril_device_config_descriptor(
         return NULL;
     }
     return (const void *)dev->configs[index];
+}
+
+int tendril_device_config_status(struct tendril_device *dev) {
+    return dev->active_config == SIZE_MAX ? dev->config_status : TENDRIL_OK;
 }
 
 const struct tendril_config_descriptor *tendril_device_active_config(struct tendril_device *dev) {
@@ -2942,6 +2949,7 @@ int tendril_device_set_configuration(
     }
     tendril_timer_init(&op->timer, config_timer_work);
     dev->config_busy = true;
+    dev->config_status = TENDRIL_OK;
     dev->config_xfer = &op->xfer;
     op->value = value;
     op->step = CFG_WAIT;

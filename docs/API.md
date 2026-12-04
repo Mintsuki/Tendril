@@ -621,6 +621,7 @@ is held.
 | `struct tendril_interface *tendril_device_find_interface(dev, uint8_t number)` | The interface with `bInterfaceNumber` `number`, or NULL |
 | `bool tendril_device_suspended(dev)` | Whether it is suspended |
 | `bool tendril_device_can_wake(dev)` | Whether its active configuration supports remote wakeup |
+| `int tendril_device_config_status(dev)` | Why an unconfigured device was left so: `TENDRIL_ERR_NO_POWER` where the port can power none of its configurations, `TENDRIL_ERR_UNSUPPORTED` where it has none usable, or the error SET_CONFIGURATION failed with; `TENDRIL_OK` where it is configured, or was left unconfigured on purpose |
 
 The device quirks, from FreeBSD's `sys/dev/usb/quirk/usb_quirk.h`
 (BSD-2-Clause) and meaning the same as there: `TENDRIL_DEV_QUIRK_NO_STRINGS`
@@ -943,6 +944,7 @@ controller is added. Registering the same structure again does nothing.
 | `bool (*suspend)(struct tendril_interface *intf)` | The device is being suspended: stop submitting; the core cancels what is still outstanding. False refuses, failing the suspend with `TENDRIL_ERR_BUSY`. A device bound to a driver without this hook cannot be suspended |
 | `void (*resume)(struct tendril_interface *intf)` | The device resumed, or a suspend failed after `suspend` was called |
 | `void (*device_woke)(struct tendril_device *dev)` | The device resumed because it signalled remote wakeup, after the `resume` hooks ran |
+| `void (*port_failed)(struct tendril_hc *hc, struct tendril_device *hub, uint8_t port, int status)` | Called on every registered driver when the device on a port could not be enumerated, after its retries, or kept getting lost, and the port was given up on until the device is unplugged: `hub` is NULL for a root port, and `status` the last error |
 | `next` | The library's |
 
 #### `bool tendril_interface_claim(struct tendril_interface *intf, struct tendril_driver *driver)`

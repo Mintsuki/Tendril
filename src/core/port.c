@@ -356,10 +356,11 @@ static void disconnect_device(struct tendril_port *port) {
     }
 }
 
-static void give_up(struct tendril_port *port) {
+static void give_up(struct tendril_port *port, int status) {
     char name[32];
     LOG_WARN("%s: giving up on the device", port_name(port, name, sizeof(name)));
     port->state = PORT_DISABLED;
+    tendril_notify_port_failed(port, status);
     if (!port->superspeed) {
         port->op = OP_DISABLE;
         port->hub->ops->clear_feature(port, TENDRIL_PORT_FEAT_ENABLE);
@@ -368,10 +369,10 @@ static void give_up(struct tendril_port *port) {
     port_idle(port);
 }
 
-static void retry_later(struct tendril_port *port) {
+static void retry_later(struct tendril_port *port, int status) {
     port->attempts++;
     if (port->attempts >= MAX_ATTEMPTS) {
-        give_up(port);
+        give_up(port, status);
         return;
     }
     port->state = PORT_WAIT_ENUM;
@@ -493,6 +494,9 @@ static void evaluate(struct tendril_port *port) {
             port->state = PORT_IDLE;
         }
         // END FreeBSD sys/dev/usb/usb_hub.c
+        if (port->state == PORT_DISABLED) {
+            tendril_notify_port_failed(port, TENDRIL_ERR_IO);
+        }
     } else if (port->superspeed && port->device != NULL) {
         int ls = link_state(port);
         if (ls == TENDRIL_SS_LINK_INACTIVE
@@ -609,11 +613,14 @@ static void clear_done(struct tendril_port *port) {
 
 // Reset
 
-static void reset_failed(struct tendril_port *port, const char *why) {
+static void reset_failed(struct tendril_port *port, int status) {
     char name[32];
-    LOG_WARN("%s: reset failed: %s", port_name(port, name, sizeof(name)), why);
+    LOG_WARN(
+        "%s: reset failed: %s",
+        port_name(port, name, sizeof(name)), tendril_status_str(status)
+    );
     release_slot(port);
-    retry_later(port);
+    retry_later(port, status);
 }
 
 static void issue_reset(struct tendril_port *port) {
@@ -661,7 +668,7 @@ static void reset_complete(struct tendril_port *port) {
             issue_reset(port);
             return;
         }
-        reset_failed(port, "port not enabled");
+        reset_failed(port, TENDRIL_ERR_IO);
         return;
     }
     port->warm = false;
@@ -671,7 +678,7 @@ static void reset_complete(struct tendril_port *port) {
 
 static void reset_status_done(struct tendril_port *port) {
     if (port->async.status != TENDRIL_OK) {
-        reset_failed(port, tendril_status_str(port->async.status));
+        reset_failed(port, port->async.status);
         return;
     }
 
@@ -702,7 +709,7 @@ static void reset_status_done(struct tendril_port *port) {
 
     if (!done) {
         if (elapsed_ms(port->reset_start) > RESET_TIMEOUT_MS) {
-            reset_failed(port, "timed out");
+            reset_failed(port, TENDRIL_ERR_TIMEOUT);
             return;
         }
         port_wait(port, RESET_POLL_MS);
@@ -728,7 +735,7 @@ static void handle_enum_failure(struct tendril_port *port) {
         port_idle(port);
         return;
     }
-    retry_later(port);
+    retry_later(port, port->enum_status);
 }
 
 void tendril_enum_done(struct tendril_port *port, struct tendril_device *dev, int status) {
@@ -981,7 +988,7 @@ static void port_timer(struct tendril_work *work) {
             struct tendril_device *dev = tendril_device_alloc(hc, port, port->st.speed);
             if (dev == NULL) {
                 release_slot(port);
-                give_up(port);
+                give_up(port, TENDRIL_ERR_NO_MEMORY);
                 break;
             }
             port->device = dev;
@@ -1019,7 +1026,7 @@ static void port_work(struct tendril_work *work) {
         }
         case OP_RESET: {
             if (port->async.status != TENDRIL_OK) {
-                reset_failed(port, tendril_status_str(port->async.status));
+                reset_failed(port, port->async.status);
                 break;
             }
             port_wait(port, RESET_POLL_MS);

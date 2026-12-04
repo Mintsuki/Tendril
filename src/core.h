@@ -434,8 +434,9 @@ struct tendril_device {
     char *manufacturer;
     char *product;
     char *serial;
-    // SIZE_MAX while the device is unconfigured.
+    // SIZE_MAX while the device is unconfigured, and why it was left so.
     size_t active_config;
+    int config_status;
     // Configuration index 0 was chosen with others left to try, which msc.c
     // checks for an auto-install CD-ROM.
     bool cdrom_check;
@@ -748,6 +749,7 @@ void tendril_unbind_interfaces(struct tendril_device *dev);
 void tendril_notify_added(struct tendril_device *dev);
 void tendril_notify_removed(struct tendril_device *dev);
 void tendril_notify_woke(struct tendril_device *dev);
+void tendril_notify_port_failed(struct tendril_port *port, int status);
 // Calls the drivers' suspend() hooks; false if one refused or is missing, with
 // those already called resumed.
 bool tendril_suspend_interfaces(struct tendril_device *dev, int *status);

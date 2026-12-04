@@ -129,6 +129,15 @@ void tendril_notify_removed(struct tendril_device *dev) {
     }
 }
 
+void tendril_notify_port_failed(struct tendril_port *port, int status) {
+    struct tendril_hc *hc = port->hub->hc;
+    for (struct tendril_driver *drv = tendril_drivers; drv != NULL; drv = drv->next) {
+        if (drv->port_failed != NULL) {
+            drv->port_failed(hc, port->hub->dev, port->number, status);
+        }
+    }
+}
+
 void tendril_notify_woke(struct tendril_device *dev) {
     for (struct tendril_driver *drv = tendril_drivers; drv != NULL && !dev->gone;
          drv = drv->next) {

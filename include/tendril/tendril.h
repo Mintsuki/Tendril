@@ -410,6 +410,11 @@ const struct tendril_config_descriptor *tendril_device_config_descriptor(
 );
 // The active configuration, or NULL if unconfigured.
 const struct tendril_config_descriptor *tendril_device_active_config(struct tendril_device *dev);
+// Why an unconfigured device was left so: TENDRIL_ERR_NO_POWER where the port
+// can power none of its configurations, TENDRIL_ERR_UNSUPPORTED where it has
+// none usable, or the error SET_CONFIGURATION failed with; TENDRIL_OK where it
+// is configured, or was left unconfigured on purpose.
+int tendril_device_config_status(struct tendril_device *dev);
 const struct tendril_bos_descriptor *tendril_device_bos(struct tendril_device *dev);
 // UTF-8 strings read at enumeration, or NULL.
 const char *tendril_device_manufacturer(struct tendril_device *dev);
@@ -660,6 +665,15 @@ struct tendril_driver {
     // A device resumed because it signalled remote wakeup, after the resume()
     // hooks ran.
     void (*device_woke)(struct tendril_device *dev);
+    // The device on a port could not be enumerated, or kept getting lost, and
+    // the port was given up on until it is unplugged: `hub` is NULL for a root
+    // port, and `status` the last error.
+    void (*port_failed)(
+        struct tendril_hc *hc,
+        struct tendril_device *hub,
+        uint8_t port,
+        int status
+    );
     struct tendril_driver *next;
 };
 
