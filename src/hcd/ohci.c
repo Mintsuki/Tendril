@@ -129,6 +129,7 @@
 #define CTL_HCFS_RESET ((uint32_t)0 << 6)
 #define CTL_HCFS_RESUME ((uint32_t)1 << 6)
 #define CTL_HCFS_OPERATIONAL ((uint32_t)2 << 6)
+#define CTL_HCFS_SUSPEND ((uint32_t)3 << 6)
 #define CTL_IR ((uint32_t)1 << 8)
 #define CTL_RWC ((uint32_t)1 << 9)
 
@@ -237,6 +238,8 @@
 // USB 2.0 7.1.7.5: TDRSTR, how long a root port resets, which a reset of the
 // controller's, 10 ms long (OHCI 1.0a, 7.4.4), falls short of.
 #define ROOT_TDRSTR_MS 50
+// USB 2.0 7.1.7.7: TDRSMDN, how long the controller signals resume.
+#define RESUME_MS 20
 // END FreeBSD sys/dev/usb/usb.h, sys/dev/usb/controller/ohci.c
 // OHCI 1.0a, 5.1.1.3.3 gives no time: SMM gets as long as the EHCI and xHCI
 // handoffs give firmware.
@@ -328,6 +331,8 @@ struct ohci {
     uint32_t port_power_mask;
     // The over-current is the whole root hub's, in HcRhStatus.
     bool global_over_current;
+    // Bit n: port n was suspended when the controller went to sleep.
+    uint32_t sleep_suspended;
     struct ohci_hcca *hcca;
     uint64_t hcca_dma;
     // Where isochronous packets of no data aim that no data of theirs places,
@@ -2112,18 +2117,42 @@ static void ohci_destroy(struct tendril_hc *hc) {
     }
 }
 
-// No suspend step: entering USBRESUME would clear every port's suspend (OHCI
-// 1.0a, HcRhPortStatus PSS), so the controller stays operational while its
-// ports are suspended.
+// USBSUSPEND stops the lists and the frames (OHCI 1.0a, 7.1.2). Leaving it
+// through USBRESUME ends every port's suspend (7.4.4, PSS), so the ports
+// suspended now are suspended again once the controller is operational.
+static int ohci_suspend(struct tendril_hc *hc) {
+    struct ohci *o = ohci_of(hc);
+    o->sleep_suspended = 0;
+    for (size_t p = 1; p <= o->num_ports; p++) {
+        if ((reg_read(hc, REG_RH_PORT(p)) & PS_PSS) != 0) {
+            o->sleep_suspended |= (uint32_t)1 << p;
+        }
+    }
+    reg_write(hc, REG_CONTROL, (o->control & ~CTL_HCFS_MASK) | CTL_HCFS_SUSPEND);
+    return TENDRIL_OK;
+}
+
 static int ohci_resume(struct tendril_hc *hc) {
+    struct ohci *o = ohci_of(hc);
     uint32_t ctl = reg_read(hc, REG_CONTROL);
     if (ctl == 0xffffffff) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    // An HCCA that no longer reads back means the controller lost power.
-    if (reg_read(hc, REG_HCCA) != (uint32_t)ohci_of(hc)->hcca_dma
-     || (ctl & CTL_HCFS_MASK) != CTL_HCFS_OPERATIONAL) {
+    // An HCCA that no longer reads back, or a controller out of USBSUSPEND and
+    // the USBRESUME a remote wakeup takes it to, lost power.
+    uint32_t state = ctl & CTL_HCFS_MASK;
+    if (reg_read(hc, REG_HCCA) != (uint32_t)o->hcca_dma
+     || (state != CTL_HCFS_SUSPEND && state != CTL_HCFS_RESUME)) {
         return TENDRIL_ERR_IO;
+    }
+    reg_write(hc, REG_CONTROL, (o->control & ~CTL_HCFS_MASK) | CTL_HCFS_RESUME);
+    tendril_delay_us(RESUME_MS * 1000);
+    set_list_enables(hc);
+    for (size_t p = 1; p <= o->num_ports; p++) {
+        uint32_t ps = reg_read(hc, REG_RH_PORT(p));
+        if ((o->sleep_suspended & (uint32_t)1 << p) != 0 && (ps & PS_CCS) != 0) {
+            reg_write(hc, REG_RH_PORT(p), PS_SET_SUSPEND);
+        }
     }
     return TENDRIL_OK;
 }
@@ -2144,6 +2173,7 @@ const struct tendril_hcd_ops tendril_ohci_ops = {
     .configure = ohci_configure,
     .endpoint_reset = ohci_endpoint_reset,
     .device_free = ohci_device_free,
+    .suspend = ohci_suspend,
     .resume = ohci_resume,
     .submit = ohci_submit,
     .cancel = ohci_cancel

@@ -371,6 +371,27 @@ static void system_sleep(void) {
     stop();
 }
 
+// System sleep stops the controller in USBSUSPEND, and its resume, which ends
+// every port's suspend, leaves a device suspended before as it was.
+static void sleep_stops_controller(void) {
+    setup(EMU_OHCI_HCFS_RESET);
+    struct tendril_device *dev = add();
+    if (dev != NULL) {
+        struct op op = { false, -1 };
+        CHECK(tendril_device_suspend(dev, false, op_done, &op) == TENDRIL_OK);
+        CHECK(emu_ohci_run_until(&emu, op_finished, &op, 1000) && op.status == TENDRIL_OK);
+        CHECK(tendril_hc_suspend(emu.hc, false) == TENDRIL_OK);
+        size_t frames = emu.frames;
+        emu_ohci_advance(&emu, 100);
+        CHECK((emu.control & EMU_OHCI_HCFS_MASK) == EMU_OHCI_HCFS_SUSPEND);
+        CHECK(emu.frames == frames);
+        CHECK(tendril_hc_resume(emu.hc) == TENDRIL_OK);
+        CHECK((emu.control & EMU_OHCI_HCFS_MASK) == EMU_OHCI_HCFS_OPERATIONAL);
+        CHECK(tendril_device_suspended(dev) && emu.ports[0].suspended);
+    }
+    stop();
+}
+
 // Added through PCI: decoding and bus mastering on, and quirks by IDs, of
 // which OHCI controllers have none built in.
 static void pci_side(void) {
@@ -425,6 +446,7 @@ static const struct check_case cases[] = {
     { "fail_while_cancelling", fail_while_cancelling },
     { "remove_busy", remove_busy },
     { "system_sleep", system_sleep },
+    { "sleep_stops_controller", sleep_stops_controller },
     { "pci_side", pci_side },
     { "start_allocations", start_allocations }
 };
