@@ -714,6 +714,28 @@ static void port_errors(void) {
     done(0);
 }
 
+// USB 3 links stuck where only a warm reset brings their devices back (xHCI
+// 1.2, 4.19.1.2 and 4.19.8): one fallen to SS.Inactive with CCS clear, and one
+// that a cold attach left in Compliance with CAS set, found on resume.
+static void ss_stuck(void) {
+    emu_xhci_init(&emu, 2, 2);
+    smoke(TENDRIL_SPEED_SUPER);
+    if (hc != NULL) {
+        emu.ports[2].sc &= ~(uint32_t)1;
+        emu_xhci_link(&emu, 3, EMU_XHCI_PLS_INACTIVE);
+        emu_xhci_run(&emu, 100);
+        CHECK(store(settled(3)) && (emu.ports[2].sc & 1) != 0);
+        CHECK(tendril_hc_suspend(hc, false) == TENDRIL_OK);
+        emu.ports[3].cas = true;
+        model_loop_init(&loop3, TENDRIL_SPEED_SUPER);
+        emu_xhci_plug(&emu, 4, &loop3.device);
+        CHECK(tendril_hc_resume(hc) == TENDRIL_OK);
+        emu_xhci_run(&emu, 100);
+        CHECK(store(settled(4)));
+    }
+    done(0);
+}
+
 // Devices given up on: a USB 3 port's link goes off until a USB 2 port loses
 // its device, and a USB 2 port is disabled, unless a quirk keeps either.
 static void give_up(void) {
@@ -923,6 +945,7 @@ static const struct check_case cases[] = {
     { "suspend_resume", suspend_resume },
     { "over_current", over_current },
     { "port_errors", port_errors },
+    { "ss_stuck", ss_stuck },
     { "give_up", give_up },
     { "reset_failures", reset_failures },
     { "device_reset", device_reset },

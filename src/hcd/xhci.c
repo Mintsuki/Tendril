@@ -167,6 +167,8 @@
 #define PLS_U3 ((uint32_t)3)
 #define PLS_DISABLED ((uint32_t)4)
 #define PLS_RX_DETECT ((uint32_t)5)
+#define PLS_INACTIVE ((uint32_t)6)
+#define PLS_COMPLIANCE ((uint32_t)10)
 #define PLS_RESUME ((uint32_t)15)
 // USB 2.0 7.1.7.7: TDRSMDN, the resume signalling software times on USB2
 // ports.
@@ -2346,10 +2348,16 @@ static void xhci_port_status(struct tendril_hc *hc, uint8_t port, struct tendril
     uint32_t pls = (sc & PORTSC_PLS_MASK) >> PORTSC_PLS_SHIFT;
     bool resuming = pls == PLS_RESUME
                  || x->ports[port - 1].resume != RESUME_IDLE;
+    // A USB3 link in SS.Inactive or Compliance, or one that a cold attach left
+    // there or in Polling (CAS), has a device behind it that only a warm reset
+    // brings back (xHCI 1.2, 4.19.1.2 and 4.19.8), whatever CCS says: it shows
+    // connected, its link inactive, for the port to be warm reset.
+    bool stuck = ss && (sc & PORTSC_PP) != 0
+              && (pls == PLS_INACTIVE || pls == PLS_COMPLIANCE || (sc & PORTSC_CAS) != 0);
 
     st->status = 0;
     st->change = 0;
-    if ((sc & PORTSC_CCS) != 0) {
+    if ((sc & PORTSC_CCS) != 0 || stuck) {
         st->status |= TENDRIL_PORT_STAT_CONNECTION;
     }
     if ((sc & PORTSC_PED) != 0) {
@@ -2366,6 +2374,9 @@ static void xhci_port_status(struct tendril_hc *hc, uint8_t port, struct tendril
         // Hubs have no Resume link state: the link is in U3 until it reaches
         // U0.
         uint32_t shown = pls == PLS_RESUME ? PLS_U3 : pls;
+        if (stuck && pls != PLS_COMPLIANCE) {
+            shown = PLS_INACTIVE;
+        }
         st->status |= (uint16_t)(shown
                               << TENDRIL_SS_PORT_STAT_LINK_STATE_SHIFT);
         if ((sc & PORTSC_PP) != 0) {
