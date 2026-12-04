@@ -282,7 +282,8 @@ struct emu_xhci {
     bool save_hangs;
     bool restore_fails;
     bool restore_hangs;
-    // CRCR takes a write only once its upper half is written.
+    // CRCR takes a write only once its upper half is written, rather than each
+    // half as it is written.
     bool crcr_64;
     int abort_mode;
     // CRR reads 0 while the ring runs.

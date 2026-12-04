@@ -361,6 +361,21 @@ static void cmd_abort(void) {
     done(0);
 }
 
+// An abort on a controller that takes CRCR only once its upper half is written
+// (xHCI 1.2, 5.4.5), which stops the ring all the same.
+static void abort_64bit(void) {
+    emu_xhci_init(&emu, 2, 2);
+    emu.crcr_64 = true;
+    if (add()) {
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_ADDRESS_DEVICE, 0, EMU_XHCI_HANG);
+        model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+        size_t resets = emu.resets;
+        CHECK(store(plug(1, &loop.device)));
+        CHECK(emu.aborts == 1 && emu.resets == resets);
+    }
+    done(0);
+}
+
 // Aborts that go wrong: ignored, ending no command, or never reporting the
 // ring stopped; a ring that is not running; and a command of halt recovery or
 // cancellation, which cannot be aborted. The controller is taken for dead, and
@@ -986,6 +1001,7 @@ static const struct check_case cases[] = {
     { "disable_slot_dies", disable_slot_dies },
     { "recovery_fails", recovery_fails },
     { "cmd_abort", cmd_abort },
+    { "abort_64bit", abort_64bit },
     { "cmd_dead", cmd_dead },
     { "cmd_ring_full", cmd_ring_full },
     { "event_ring_full", event_ring_full },

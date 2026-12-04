@@ -1775,8 +1775,11 @@ static void cmd_timeout(struct tendril_work *work) {
             LOG_WARN("xHCI: command timed out, aborting it");
             cmd->aborted = true;
             x->cmd_aborting = true;
-            // The pointer and RCS are left alone while the ring runs.
-            op_write(hc, OP_CRCR, CRCR_CA);
+            // The pointer and RCS are left alone while the ring runs. CRCR is
+            // written whole, as a controller may take it only then (xHCI 1.2,
+            // 5.4.5), its upper half that of the ring's address, which the
+            // pointer keeps should the ring have stopped by then.
+            op_write64(hc, OP_CRCR, (x->cmd.dma & ~(uint64_t)0xffffffff) | CRCR_CA);
             tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
         }
     }

@@ -2531,7 +2531,14 @@ static void op_write(struct emu_xhci *emu, uint32_t off, uint32_t v) {
             return;
         }
         case OP_CRCR + 4: {
-            crcr_write(emu, (uint64_t)v << 32 | emu->crcr_lo);
+            if (emu->crcr_64) {
+                crcr_write(emu, (uint64_t)v << 32 | emu->crcr_lo);
+            } else if (!emu->crr) {
+                // The pointer's upper half alone, which a running ring
+                // ignores.
+                emu->crcr = (emu->crcr & 0xffffffff) | (uint64_t)v << 32;
+                emu->cmd.deq = (emu->cmd.deq & 0xffffffff) | (uint64_t)v << 32;
+            }
             return;
         }
         case OP_DCBAAP: {
