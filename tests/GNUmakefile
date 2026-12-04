@@ -7,11 +7,14 @@
 #   make coverage     line coverage of src/ from the tests and the corpora
 #
 # VARIANT=<name> with `units`, `fuzzers`, or `replayers` builds one variant.
+# RUN=<command> runs every test and fuzzer under a command, such as
+# `taskset -c 0-7`.
 
 ROOT := ..
 BUILD := build
 FUZZ_SECONDS ?= 60
 JOBS ?= $(shell nproc)
+RUN ?=
 
 LIB_SRC := $(wildcard $(ROOT)/src/core/*.c) $(wildcard $(ROOT)/src/class/*.c)
 HOST_SRC := $(wildcard host/*.c)
@@ -83,7 +86,7 @@ $(OUT)/seeds: $(OUT)/fuzz/seeds.o $(HOST_OBJ) $(LIB_OBJ)
 seeds:
 	$(MAKE) -j$(JOBS) VARIANT=asan-clang $(BUILD)/asan-clang/seeds
 	mkdir -p $(addprefix $(BUILD)/seeds/,$(FUZZERS))
-	$(BUILD)/asan-clang/seeds $(BUILD)/seeds
+	$(RUN) $(BUILD)/asan-clang/seeds $(BUILD)/seeds
 
 units: $(addprefix $(OUT)/bin/,$(UNITS))
 fuzzers: $(addprefix $(OUT)/fuzz/bin/,$(FUZZERS))
@@ -93,7 +96,7 @@ replayers: $(addprefix $(OUT)/replay/,$(FUZZERS))
 run-units: units
 	@for t in $(UNITS); do \
 		echo "== $(VARIANT) $$t"; \
-		$(OUT)/bin/$$t || { echo "FAIL $(VARIANT) $$t"; exit 1; }; \
+		$(RUN) $(OUT)/bin/$$t || { echo "FAIL $(VARIANT) $$t"; exit 1; }; \
 	done
 
 check:
@@ -109,7 +112,7 @@ fuzz: seeds
 	@for f in $(FUZZERS); do \
 		mkdir -p $(BUILD)/corpus/$$f; \
 		echo "== fuzzing $$f for $(FUZZ_SECONDS) s"; \
-		$(BUILD)/fuzz/fuzz/bin/$$f -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
+		$(RUN) $(BUILD)/fuzz/fuzz/bin/$$f -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
 			-artifact_prefix=$(BUILD)/crash-$$f- $(BUILD)/corpus/$$f $(BUILD)/seeds/$$f \
 			|| { echo "FAIL fuzzing $$f"; exit 1; }; \
 	done
@@ -120,7 +123,7 @@ replay: seeds
 		$(MAKE) -j$(JOBS) VARIANT=$$v replayers || exit 1; \
 		for f in $(FUZZERS); do \
 			echo "== $$v replaying $$f"; \
-			$(BUILD)/$$v/replay/$$f $(BUILD)/seeds/$$f $(BUILD)/corpus/$$f \
+			$(RUN) $(BUILD)/$$v/replay/$$f $(BUILD)/seeds/$$f $(BUILD)/corpus/$$f \
 				|| { echo "FAIL $$v replaying $$f"; exit 1; }; \
 		done; \
 	done
@@ -129,11 +132,11 @@ coverage: seeds
 	rm -rf $(BUILD)/cov/prof
 	$(MAKE) -j$(JOBS) VARIANT=cov units replayers
 	@for t in $(UNITS); do \
-		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-$$t.profraw $(BUILD)/cov/bin/$$t >/dev/null \
+		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-$$t.profraw $(RUN) $(BUILD)/cov/bin/$$t >/dev/null \
 			|| echo "FAIL cov $$t"; \
 	done
 	@for f in $(FUZZERS); do \
-		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/fuzz-$$f.profraw $(BUILD)/cov/replay/$$f \
+		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/fuzz-$$f.profraw $(RUN) $(BUILD)/cov/replay/$$f \
 			$(BUILD)/seeds/$$f $(BUILD)/corpus/$$f >/dev/null || echo "FAIL cov $$f"; \
 	done
 	llvm-profdata merge -sparse -o $(BUILD)/cov/merged.profdata $(BUILD)/cov/prof/*.profraw

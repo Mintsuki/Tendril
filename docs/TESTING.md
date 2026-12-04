@@ -25,7 +25,9 @@ own under `build/`: `asan-clang` and `asan-gcc`, with AddressSanitizer and
 UndefinedBehaviorSanitizer, and `msan`, with MemorySanitizer. Any finding
 stops the test that made it. `VARIANT=<name>` with `units`, `run-units`,
 `fuzzers`, or `replayers` builds or runs one variant, also `cov` and `fuzz`,
-the builds `make coverage` and `make fuzz` use.
+the builds `make coverage` and `make fuzz` use. `RUN=<command>` runs every test
+and fuzzer under a command, such as `taskset -c 0-7` to keep them on some
+cores.
 
 A unit test runs its cases one after another, or those named on its command
 line, as `build/asan-clang/bin/core suspend halt`. Two environment variables
