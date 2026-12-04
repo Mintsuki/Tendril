@@ -17,13 +17,14 @@ FUZZ_SECONDS ?= 60
 JOBS ?= $(shell nproc)
 RUN ?=
 
-LIB_SRC := $(wildcard $(ROOT)/src/core/*.c) $(wildcard $(ROOT)/src/class/*.c)
-HCD_SRC := $(wildcard $(ROOT)/src/hcd/*.c)
+# The library but its xHCI driver, whose operations the fake controller stands
+# in for.
+LIB_SRC := $(wildcard $(ROOT)/src/core/*.c) $(wildcard $(ROOT)/src/class/*.c) \
+	$(filter-out $(ROOT)/src/hcd/xhci.c,$(wildcard $(ROOT)/src/hcd/*.c))
 HOST_SRC := $(wildcard host/*.c)
 UNITS := $(basename $(notdir $(wildcard unit/*.c)))
 FUZZERS := $(basename $(notdir $(wildcard fuzz/fuzz_*.c)))
 
-DEFS := -DTENDRIL_NO_UHCI -DTENDRIL_NO_OHCI -DTENDRIL_NO_EHCI
 INC := -I$(ROOT)/include -I.
 WARN := -Wall -Wextra -Werror
 LIB_STD := -std=c99 -pedantic
@@ -53,9 +54,9 @@ endif
 OUT := $(BUILD)/$(VARIANT)
 LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/lib/%.o,$(LIB_SRC))
 HOST_OBJ := $(patsubst %.c,$(OUT)/%.o,$(HOST_SRC))
-# The whole library, controller drivers included, for the emulators, and the
-# host objects but the fake controller and what uses it.
-FULL_LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/full/%.o,$(LIB_SRC) $(HCD_SRC))
+# The whole library, for the emulators, and the host objects but the fake
+# controller and what uses it.
+FULL_LIB_OBJ := $(LIB_OBJ) $(OUT)/lib/hcd/xhci.o
 HCD_HOST_OBJ := $(filter-out $(OUT)/host/fake_hc.o $(OUT)/host/exercise.o,$(HOST_OBJ))
 
 .PHONY: all check fuzz replay coverage seeds units fuzzers replayers clean
@@ -66,15 +67,11 @@ all: check
 
 $(OUT)/lib/%.o: $(ROOT)/src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(LIB_STD) $(WARN) $(FLAGS) $(DEFS) $(INC) -c -o $@ $<
-
-$(OUT)/full/%.o: $(ROOT)/src/%.c
-	@mkdir -p $(dir $@)
 	$(CC) $(LIB_STD) $(WARN) $(FLAGS) $(INC) -c -o $@ $<
 
 $(OUT)/%.o: %.c $(wildcard host/*.h)
 	@mkdir -p $(dir $@)
-	$(CC) $(TEST_STD) $(WARN) $(FLAGS) $(DEFS) $(INC) -c -o $@ $<
+	$(CC) $(TEST_STD) $(WARN) $(FLAGS) $(INC) -c -o $@ $<
 
 $(OUT)/bin/%: $(OUT)/unit/%.o $(HOST_OBJ) $(LIB_OBJ)
 	@mkdir -p $(dir $@)
