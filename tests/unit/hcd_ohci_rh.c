@@ -244,6 +244,16 @@ static void mixed_power(void) {
     stop();
 }
 
+// A root hub whose HcRhDescriptorA keeps reading no ports: the controller is
+// turned down.
+static void no_ports(void) {
+    setup(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, PORT_1 | PORT_2, 1);
+    emu.ndp_zero_reads = 100;
+    struct tendril_hc_config config = { 0 };
+    CHECK(emu_ohci_add(&emu, &config) == TENDRIL_ERR_UNSUPPORTED);
+    stop();
+}
+
 // A root port resets for the 50 ms of USB 2.0 7.1.7.5 (TDRSTR), in resets of
 // the controller's 10 ms.
 static void root_reset_length(void) {
@@ -262,7 +272,8 @@ static const struct check_case cases[] = {
     { "suspend_resume", suspend_resume },
     { "give_up", give_up },
     { "mixed_power", mixed_power },
-    { "root_reset_length", root_reset_length }
+    { "root_reset_length", root_reset_length },
+    { "no_ports", no_ports }
 };
 
 int main(int argc, char **argv) {

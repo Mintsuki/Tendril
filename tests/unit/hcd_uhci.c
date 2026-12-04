@@ -272,6 +272,14 @@ static void port_count(void) {
     CHECK(ports_found(8, 0) == 8);
 }
 
+// A controller none of whose ports reads the bit that is always one (UHCI 1.1,
+// 2.1.7 gives no port count) is turned down.
+static void no_ports(void) {
+    setup(0);
+    CHECK(emu_uhci_add(&emu) == TENDRIL_ERR_UNSUPPORTED);
+    CHECK(glue_outstanding() == 0);
+}
+
 static int add_status(void) {
     int st = emu_uhci_add(&emu);
     if (st == TENDRIL_OK) {
@@ -837,6 +845,7 @@ static const struct check_case cases[] = {
     { "firmware_handoff", firmware_handoff },
     { "quirks", quirks },
     { "port_count", port_count },
+    { "no_ports", no_ports },
     { "start_failures", start_failures },
     { "start_allocations", start_allocations },
     { "interrupts", interrupts },

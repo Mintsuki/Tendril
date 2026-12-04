@@ -462,7 +462,8 @@ Takes a controller over from firmware, resets it, and starts it.
 - `out`: receives the controller, only on success.
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_UNSUPPORTED` for an unknown type, one
   compiled out with `TENDRIL_NO_UHCI`, `TENDRIL_NO_OHCI`, `TENDRIL_NO_EHCI`, or
-  `TENDRIL_NO_XHCI`, or an xHCI controller the library cannot drive;
+  `TENDRIL_NO_XHCI`, an xHCI controller the library cannot drive, or a
+  controller that reports no root ports;
   `TENDRIL_ERR_NO_MEMORY`; `TENDRIL_ERR_TIMEOUT` if the controller does not
   halt or reset; or `TENDRIL_ERR_NO_DEVICE` if it does not respond.
 - It runs synchronously and busy-waits: normally tens of milliseconds, over

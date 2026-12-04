@@ -244,6 +244,10 @@ static const struct tendril_hub_ops root_hub_ops = {
 
 // Called by controller drivers from start() once the port count is known.
 int tendril_roothub_init(struct tendril_hc *hc, size_t num_ports) {
+    // Nothing can be plugged into a controller that reports no ports.
+    if (num_ports == 0) {
+        return TENDRIL_ERR_UNSUPPORTED;
+    }
     hc->root.hc = hc;
     hc->root.dev = NULL;
     hc->root.ops = &root_hub_ops;
