@@ -3269,6 +3269,11 @@ static void io_fail_all(struct tendril_msc_lun *lun, int st) {
     io_complete(lun);
 }
 
+static bool io_fits(const struct tendril_msc_lun *lun, const struct tendril_msc_request *req) {
+    return req->internal.block_size == lun->block_size && req->lba < lun->blocks
+        && req->count <= lun->blocks - req->lba;
+}
+
 // A probe waits for the requests started before it, and so does a flush, which
 // holds back those after it.
 static struct tendril_msc_request *io_next_request(struct tendril_msc_lun *lun) {
@@ -3291,9 +3296,12 @@ static struct tendril_msc_request *io_next_request(struct tendril_msc_lun *lun) 
         list_add_tail(&lun->active, &req->internal.node);
         lun->issuing = req;
         lun->ready_deadline = 0;
-        // What needs no command ends at once.
+        // What needs no command ends at once, as does a request that a medium
+        // found since it was submitted does not hold.
         if (!lun->present) {
             io_end(req, TENDRIL_ERR_NO_MEDIUM);
+        } else if (req->op != TENDRIL_MSC_FLUSH && !io_fits(lun, req)) {
+            io_end(req, TENDRIL_ERR_MEDIUM_CHANGED);
         } else if (req->op != TENDRIL_MSC_FLUSH) {
             continue;
         } else if (lun->no_sync_cache || (msc->quirks & MQ_NO_SYNC_CACHE) != 0
@@ -4549,6 +4557,7 @@ int tendril_msc_submit(struct tendril_msc_lun *lun, struct tendril_msc_request *
     req->internal.done_blocks = 0;
     req->internal.pending = 0;
     req->internal.ended = false;
+    req->internal.block_size = lun->block_size;
     list_add_tail(&lun->requests, &req->internal.node);
     msc->in_call++;
     lun_next(lun);

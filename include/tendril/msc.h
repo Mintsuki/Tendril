@@ -143,6 +143,8 @@ struct tendril_msc_request_internal {
     size_t pending;
     // No more commands are needed: done, or failed.
     bool ended;
+    // The block size of the medium the request was submitted for.
+    size_t block_size;
 };
 
 struct tendril_msc_request {

@@ -3150,6 +3150,34 @@ static void uas_report_luns_more(void) {
     finish(hc, &m);
 }
 
+// Requests submitted while a medium check runs go to the medium it finds: one
+// of larger blocks than the request was made for ends, never read into a
+// buffer meant for the old ones.
+static uint8_t guarded[4 * 512 + 4 * 4096];
+
+static void block_size_change(void) {
+    struct model_msc m;
+    struct io io;
+    struct check c = { false, 0 };
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *lun = seen.luns[0];
+    model_msc_lun(&m, 0, 0x00, 4096, 2048);
+    model_msc_change(&m, 0, true);
+    memset(guarded, 0x5a, sizeof(guarded));
+    CHECK(tendril_msc_check_medium(lun, check_done, &c) == TENDRIL_OK);
+    CHECK(submit(lun, &io, TENDRIL_MSC_READ, 0, 4, guarded) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000));
+    CHECK(c.done && tendril_msc_block_size(lun) == 4096);
+    CHECK(io.req.status == TENDRIL_ERR_MEDIUM_CHANGED);
+    bool intact = true;
+    for (size_t i = 4 * 512; i < sizeof(guarded); i++) {
+        intact = intact && guarded[i] == 0x5a;
+    }
+    CHECK(intact);
+    finish(hc, &m);
+}
+
 // A device that sends its CSW in place of the data: a 13-byte data stage that
 // holds this CBW's CSW ends the command, without waiting for another.
 static void bbb_csw_as_data(void) {
@@ -3832,6 +3860,7 @@ static const struct check_case cases[] = {
     { "uas_streams_more", uas_streams_more },
     { "uas_report_luns_more", uas_report_luns_more },
     { "submit_failures", submit_failures },
+    { "block_size_change", block_size_change },
     { "bbb_csw_as_data", bbb_csw_as_data },
     { "no_sense", no_sense },
     { "stream_replay", stream_replay },
