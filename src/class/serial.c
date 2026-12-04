@@ -2273,7 +2273,9 @@ static void rx_done(struct tendril_transfer *xfer) {
                 tendril_serial_deliver(port, port->rx_buf[i], xfer->actual);
             }
         }
-        if (!port->stopped && !port->suspended) {
+        if (port->rx_paused) {
+            port->rx_idle |= (uint32_t)1 << i;
+        } else if (!port->stopped && !port->suspended) {
             rx_submit(port, i);
         }
         return;
@@ -2287,6 +2289,18 @@ static void rx_done(struct tendril_transfer *xfer) {
     }
     port->rx_idle |= (uint32_t)1 << i;
     schedule_retry(port);
+}
+
+// Every read but where receiving is paused.
+static void rx_start(struct tendril_serial *port) {
+    port->rx_idle = 0;
+    for (size_t i = 0; i < RX_BUFS && !port->stopped; i++) {
+        if (port->rx_paused) {
+            port->rx_idle |= (uint32_t)1 << i;
+        } else {
+            rx_submit(port, i);
+        }
+    }
 }
 
 static void rx_submit(struct tendril_serial *port, size_t i) {
@@ -2452,7 +2466,7 @@ static void timer_work(struct tendril_work *work) {
     if (port->stopped || !port->attached || port->suspended) {
         return;
     }
-    for (size_t i = 0; i < RX_BUFS; i++) {
+    for (size_t i = 0; i < RX_BUFS && !port->rx_paused; i++) {
         if ((port->rx_idle & ((uint32_t)1 << i)) != 0) {
             port->rx_idle &= ~((uint32_t)1 << i);
             rx_submit(port, i);
@@ -2583,9 +2597,7 @@ static void port_ready(void *ctx, int st) {
     if (serial_callbacks->attach != NULL) {
         serial_callbacks->attach(port);
     }
-    for (size_t i = 0; i < RX_BUFS && !port->stopped; i++) {
-        rx_submit(port, i);
-    }
+    rx_start(port);
     if (port->intr_ep != NULL && !port->stopped) {
         intr_submit(port);
     }
@@ -2995,11 +3007,8 @@ static void serial_resume(struct tendril_interface *intf) {
     if (port->stopped) {
         return;
     }
-    port->rx_idle = 0;
     port->intr_idle = false;
-    for (size_t i = 0; i < RX_BUFS && !port->stopped; i++) {
-        rx_submit(port, i);
-    }
+    rx_start(port);
     if (port->intr_ep != NULL && !port->stopped) {
         intr_submit(port);
     }
@@ -3127,6 +3136,19 @@ int tendril_serial_set_break(
     port->in_break = on;
     build_break(port, op);
     return op_queue_call(port, op);
+}
+
+void tendril_serial_set_receive(struct tendril_serial *port, bool on) {
+    port->rx_paused = !on;
+    if (!on || port->stopped || !port->attached || port->suspended) {
+        return;
+    }
+    for (size_t i = 0; i < RX_BUFS && !port->stopped; i++) {
+        if ((port->rx_idle & ((uint32_t)1 << i)) != 0) {
+            port->rx_idle &= ~((uint32_t)1 << i);
+            rx_submit(port, i);
+        }
+    }
 }
 
 int tendril_serial_write(

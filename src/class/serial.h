@@ -140,6 +140,8 @@ struct tendril_serial {
     uint8_t *rx_buf[RX_BUFS];
     size_t rx_size;
     uint32_t rx_idle;
+    // Receiving is paused: reads that finish stay idle, in rx_idle.
+    bool rx_paused;
     size_t rx_errors;
     struct tendril_transfer intr;
     uint8_t intr_buf[64];

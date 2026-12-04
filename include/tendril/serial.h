@@ -163,6 +163,10 @@ int tendril_serial_set_break(
     void (*done)(void *ctx, int status),
     void *ctx
 );
+// Stops reading from the adapter, or goes on, which it does at first. The
+// reads under way still bring what they bring; what comes after waits in the
+// adapter, which holds the sender back under flow control.
+void tendril_serial_set_receive(struct tendril_serial *port, bool on);
 
 // Queues `len` bytes, which must stay valid until `done`; writes go out in
 // order.
