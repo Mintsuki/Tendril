@@ -30,7 +30,11 @@ which code using Tendril needs too. The environment provides `memcpy`,
 `memset`, `memmove`, and `memcmp`.
 
 Defining `TENDRIL_NO_UHCI`, `TENDRIL_NO_OHCI`, `TENDRIL_NO_EHCI`, or
-`TENDRIL_NO_XHCI` leaves the corresponding controller driver out.
+`TENDRIL_NO_XHCI` leaves the corresponding controller driver out. Defining
+`TENDRIL_NO_HID`, `TENDRIL_NO_MSC`, `TENDRIL_NO_SERIAL`, or `TENDRIL_NO_NET`
+leaves the corresponding class driver out, with all that its header declares,
+and stops code that includes that header with an `#error`, if that code is
+built with the macro too.
 
 ## Using it
 

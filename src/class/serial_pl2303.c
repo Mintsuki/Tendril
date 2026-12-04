@@ -86,6 +86,8 @@
 // the status byte come from the clean-room specification. Line coding, the
 // control lines, and break follow CDC PSTN 1.2.
 
+#ifndef TENDRIL_NO_SERIAL
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -372,3 +374,10 @@ void tendril_serial_pl2303_status(struct tendril_serial *port, const uint8_t *bu
     }
     tendril_serial_status_update(port, (uint32_t)buf[8]);
 }
+
+#else
+
+// ISO C wants every translation unit to declare something.
+struct tendril_serial;
+
+#endif

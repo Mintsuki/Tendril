@@ -63,6 +63,8 @@
 // the status bytes heading received data. Follows FTDI AN232B-04 Version 1.1
 // and FTDI AN_120 Version 1.2.
 
+#ifndef TENDRIL_NO_SERIAL
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -424,3 +426,10 @@ void tendril_serial_ftdi_receive(struct tendril_serial *port, const uint8_t *buf
         off += n;
     }
 }
+
+#else
+
+// ISO C wants every translation unit to declare something.
+struct tendril_serial;
+
+#endif

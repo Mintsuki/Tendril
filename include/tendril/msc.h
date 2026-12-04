@@ -57,6 +57,10 @@
 #   error "Tendril needs C99 or later."
 #endif
 
+#ifdef TENDRIL_NO_MSC
+#   error "Tendril's mass storage class driver is disabled by TENDRIL_NO_MSC."
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

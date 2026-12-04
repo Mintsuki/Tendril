@@ -127,6 +127,8 @@
 // Control Model, as an NCM 1.0 host (CDC NCM 1.1 Errata 1, 2.4), with the
 // notifications of CDC 1.2, and RNDIS ([MS-RNDIS] v20130118).
 
+#ifndef TENDRIL_NO_NET
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -3542,3 +3544,10 @@ void tendril_net_set_user(struct tendril_net *net, void *user) {
 void *tendril_net_user(struct tendril_net *net) {
     return net->user;
 }
+
+#else
+
+// ISO C wants every translation unit to declare something.
+struct tendril_net;
+
+#endif

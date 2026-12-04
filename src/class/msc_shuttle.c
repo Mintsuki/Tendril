@@ -39,6 +39,8 @@
 
 #include "../core.h"
 
+#ifndef TENDRIL_NO_MSC
+
 int tendril_msc_shuttle_init(
     struct tendril_device *dev,
     uint8_t interface_number,
@@ -55,3 +57,5 @@ int tendril_msc_shuttle_init(
         interface_number, buf, 2, async
     );
 }
+
+#endif

@@ -144,6 +144,8 @@
 #   error "This file is C, not C++."
 #endif
 
+#ifndef TENDRIL_NO_HID
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -2297,3 +2299,10 @@ int tendril_hid_set_leds(struct tendril_hid *hid, uint8_t leds) {
     }
     return led_send(hid, 0);
 }
+
+#else
+
+// ISO C wants every translation unit to declare something.
+struct tendril_hid;
+
+#endif

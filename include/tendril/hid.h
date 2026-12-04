@@ -88,6 +88,10 @@
 #   error "Tendril needs C99 or later."
 #endif
 
+#ifdef TENDRIL_NO_HID
+#   error "Tendril's HID class driver is disabled by TENDRIL_NO_HID."
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

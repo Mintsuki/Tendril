@@ -32,6 +32,10 @@
 #   error "Tendril needs C99 or later."
 #endif
 
+#ifdef TENDRIL_NO_NET
+#   error "Tendril's network class driver is disabled by TENDRIL_NO_NET."
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

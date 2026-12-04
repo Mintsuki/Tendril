@@ -328,6 +328,8 @@
 // sys/dev/usb/serial/uchcom.c (BSD-2-Clause). FTDI and PL2303 parts are
 // handled in serial_ftdi.c and serial_pl2303.c.
 
+#ifndef TENDRIL_NO_SERIAL
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -3179,3 +3181,10 @@ void tendril_serial_set_user(struct tendril_serial *port, void *user) {
 void *tendril_serial_user(struct tendril_serial *port) {
     return port->user;
 }
+
+#else
+
+// ISO C wants every translation unit to declare something.
+struct tendril_serial;
+
+#endif

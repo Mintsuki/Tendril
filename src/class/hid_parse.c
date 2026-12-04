@@ -29,6 +29,8 @@
 #   error "This file is C, not C++."
 #endif
 
+#ifndef TENDRIL_NO_HID
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -737,3 +739,10 @@ const struct tendril_hid_field *tendril_hid_find(
     }
     return NULL;
 }
+
+#else
+
+// ISO C wants every translation unit to declare something.
+struct tendril_hid_report_desc;
+
+#endif

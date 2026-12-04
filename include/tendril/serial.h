@@ -57,6 +57,10 @@
 #   error "Tendril needs C99 or later."
 #endif
 
+#ifdef TENDRIL_NO_SERIAL
+#   error "Tendril's serial class driver is disabled by TENDRIL_NO_SERIAL."
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

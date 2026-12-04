@@ -1066,6 +1066,13 @@ function found (a keyboard, a disk, a serial port, a network adapter) and
 object can carry a pointer for the embedder, through its `set_user` and `user`
 functions, and their asynchronous calls follow the [conventions](#conventions).
 
+Building Tendril with `TENDRIL_NO_HID`, `TENDRIL_NO_MSC`, `TENDRIL_NO_SERIAL`,
+or `TENDRIL_NO_NET` defined leaves the corresponding class driver out, with
+all that its header declares, the HID report descriptor parser included.
+Code built with the same macro that includes that header stops at an
+`#error` saying the class driver is disabled; code built without it fails to
+link where it calls the class driver.
+
 ### HID (`tendril/hid.h`)
 
 - `void tendril_hid_register(const struct tendril_hid_callbacks *callbacks,

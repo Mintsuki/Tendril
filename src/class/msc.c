@@ -255,6 +255,8 @@
 // not publish, follow SerenityOS's Kernel/Devices/Storage/USB/UAS/Structures.h
 // (BSD-2-Clause).
 
+#ifndef TENDRIL_NO_MSC
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -4658,3 +4660,10 @@ int tendril_msc_check_medium(
     lun->msc->in_call--;
     return TENDRIL_OK;
 }
+
+#else
+
+// ISO C wants every translation unit to declare something.
+struct tendril_msc_lun;
+
+#endif
