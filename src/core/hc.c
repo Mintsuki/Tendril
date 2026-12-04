@@ -247,11 +247,12 @@ int tendril_roothub_init(struct tendril_hc *hc, size_t num_ports) {
     hc->root.hc = hc;
     hc->root.dev = NULL;
     hc->root.ops = &root_hub_ops;
-    hc->root.num_ports = num_ports;
+    // Counted only once they exist, as stopping the controller walks them.
     hc->root.ports = tendril_zalloc(num_ports * sizeof(struct tendril_port));
     if (hc->root.ports == NULL) {
         return TENDRIL_ERR_NO_MEMORY;
     }
+    hc->root.num_ports = num_ports;
     for (size_t i = 0; i < num_ports; i++) {
         tendril_port_init(&hc->root.ports[i], &hc->root, i + 1);
     }

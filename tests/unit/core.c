@@ -578,6 +578,19 @@ static void controller_failure(void) {
     fake_hc_remove(hc);
 }
 
+// The controller fails, and starting it again fails for want of memory, so it
+// is started again once more.
+static void restart_out_of_memory(void) {
+    struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
+    fake_hc_fail(hc);
+    glue_fail_alloc(1);
+    fake_hc_run(hc, 100);
+    CHECK(glue_logged("failed to restart"));
+    CHECK(fake_hc_settle(hc, 5000));
+    CHECK(tendril_hc_port_device(hc, 1) != NULL);
+    fake_hc_remove(hc);
+}
+
 // The controller fails while a device is suspended for system sleep, which
 // takes the device away; the sleep may then go on without it, and the device
 // comes back once plugged in again.
@@ -662,6 +675,7 @@ static const struct check_case cases[] = {
     { "quirks", quirks },
     { "references", references },
     { "controller_failure", controller_failure },
+    { "restart_out_of_memory", restart_out_of_memory },
     { "failure_in_suspend", failure_in_suspend },
     { "names", names },
     { "allocation_failures", allocation_failures }
