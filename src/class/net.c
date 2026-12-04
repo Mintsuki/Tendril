@@ -1557,7 +1557,8 @@ static void intr_start(struct tendril_net *net) {
 }
 
 // One frame per transfer, without CRC unless the device adds one (CDC ECM 1.2,
-// 3.3.1 and 3.4).
+// 3.3.1 and 3.4). The buffer is whole packets, so a frame may fill it past the
+// largest the function supports (wMaxSegmentSize, 5.4), which none should be.
 static void ecm_receive(struct tendril_net *net, const uint8_t *frame, size_t len) {
     if (net->crc32) {
         if (len < ETH_HEADER_LEN + ETH_CRC_LEN) {
@@ -1565,7 +1566,7 @@ static void ecm_receive(struct tendril_net *net, const uint8_t *frame, size_t le
         }
         len -= ETH_CRC_LEN;
     }
-    if (len >= ETH_HEADER_LEN) {
+    if (len >= ETH_HEADER_LEN && len <= net->rx_max_frame) {
         deliver(net, frame, len);
     }
 }
