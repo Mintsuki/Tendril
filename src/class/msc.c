@@ -1385,6 +1385,7 @@ struct tendril_msc_lun {
 #define T_RESET_CLEAR_IN 11
 #define T_RESET_CLEAR_OUT 12
 #define T_RESET_CLEAR_INTR 13
+#define T_DEVICE_RESET 14
 
 struct tendril_msc {
     struct tendril_interface *intf;
@@ -1420,7 +1421,9 @@ struct tendril_msc {
     int xstep;
     uint32_t tag;
     bool csw_retried;
+    // The error reset recovery is for, and whether one of its requests failed.
     int recover_status;
+    bool recover_failed;
     uint8_t cbw[CBW_SIZE];
     uint8_t csw[CSW_SIZE];
     uint8_t intr_buf[2];
@@ -1545,6 +1548,15 @@ static bool sense_codes(const struct msc_cmd *cmd, uint8_t *key, uint8_t *asc, u
 }
 
 static void transport_kick(struct tendril_msc *msc);
+
+static void fail_queue(struct tendril_msc *msc, int st) {
+    while (!list_empty(&msc->queue)) {
+        struct msc_cmd *cmd = CONTAINER_OF(msc->queue.next, struct msc_cmd, node);
+        list_del(&cmd->node);
+        cmd->status = st;
+        cmd->done(cmd);
+    }
+}
 
 static void cmd_queue(struct tendril_msc *msc, struct msc_cmd *cmd) {
     cmd->msc = msc;
@@ -1735,6 +1747,7 @@ static void auto_sense(struct tendril_msc *msc) {
 // reset, then both bulk halts cleared.
 static void start_recovery(struct tendril_msc *msc, int st) {
     msc->recover_status = st;
+    msc->recover_failed = false;
     LOG_DEBUG("MSC: reset recovery after %s", tendril_status_str(st));
     if (msc->transport == TRANSPORT_BBB) {
         class_request(msc, T_RESET, REQ_BBB_RESET, NULL, 0, CTRL_TIMEOUT_MS);
@@ -1744,6 +1757,22 @@ static void start_recovery(struct tendril_msc *msc, int st) {
     msc->ctrl_buf[0] = 0x1d;
     msc->ctrl_buf[1] = 0x04;
     class_request(msc, T_RESET, REQ_ADSC, msc->ctrl_buf, 12, CTRL_TIMEOUT_MS);
+}
+
+// Reset recovery whose requests failed leaves the device in a state it may
+// never leave by itself, which a reset of the whole device ends; a device that
+// does not come back from that is given up on.
+static void end_recovery(struct tendril_msc *msc) {
+    if (!msc->recover_failed) {
+        transport_finish(msc, msc->recover_status);
+        return;
+    }
+    LOG_WARN("MSC: reset recovery failed, resetting the device");
+    msc->xstep = T_DEVICE_RESET;
+    int st = tendril_device_reset(msc->dev, op_done, msc);
+    if (st != TENDRIL_OK) {
+        transport_step(msc, st);
+    }
 }
 
 static void read_csw(struct tendril_msc *msc) {
@@ -1850,6 +1879,12 @@ static void transport_step(struct tendril_msc *msc, int st) {
         transport_finish(msc, st);
         return;
     }
+    // A reset of the device ended the command, and left the transport as a
+    // reset recovery would.
+    if (st == TENDRIL_ERR_RESET && msc->xstep != T_DEVICE_RESET) {
+        transport_finish(msc, st);
+        return;
+    }
     switch (msc->xstep) {
         case T_CBW: {
             // Bulk-Only 1.0, 5.3.1: a stalled CBW also calls for reset
@@ -1953,24 +1988,41 @@ static void transport_step(struct tendril_msc *msc, int st) {
         }
         case T_RESET: {
             // The halts are cleared whatever became of the reset.
+            msc->recover_failed = st != TENDRIL_OK;
             clear_halt(msc, T_RESET_CLEAR_IN, msc->bulk_in);
             break;
         }
         case T_RESET_CLEAR_IN: {
+            msc->recover_failed = msc->recover_failed || st != TENDRIL_OK;
             clear_halt(msc, T_RESET_CLEAR_OUT, msc->bulk_out);
             break;
         }
         case T_RESET_CLEAR_OUT: {
+            msc->recover_failed = msc->recover_failed || st != TENDRIL_OK;
             // A bus error halted CBI's interrupt pipe too, which takes nothing
             // more until cleared.
             if (msc->intr_in != NULL && msc->intr_in->halted) {
                 clear_halt(msc, T_RESET_CLEAR_INTR, msc->intr_in);
             } else {
-                transport_finish(msc, msc->recover_status);
+                end_recovery(msc);
             }
             break;
         }
         case T_RESET_CLEAR_INTR: {
+            msc->recover_failed = msc->recover_failed || st != TENDRIL_OK;
+            end_recovery(msc);
+            break;
+        }
+        case T_DEVICE_RESET: {
+            if (st != TENDRIL_OK) {
+                LOG_ERROR(
+                    "MSC: device reset failed (%s), giving up on the device",
+                    tendril_status_str(st)
+                );
+                msc->broken = true;
+                transport_finish(msc, TENDRIL_ERR_IO);
+                break;
+            }
             transport_finish(msc, msc->recover_status);
             break;
         }
@@ -2246,15 +2298,6 @@ static void uas_kick(struct tendril_msc *msc) {
     }
 }
 
-static void uas_fail_queue(struct tendril_msc *msc, int st) {
-    while (!list_empty(&msc->queue)) {
-        struct msc_cmd *cmd = CONTAINER_OF(msc->queue.next, struct msc_cmd, node);
-        list_del(&cmd->node);
-        cmd->status = st;
-        cmd->done(cmd);
-    }
-}
-
 static void uas_tm_finish(struct tendril_msc *msc) {
     uint64_t bit = (uint64_t)1 << msc->tm_target;
 
@@ -2266,7 +2309,7 @@ static void uas_tm_finish(struct tendril_msc *msc) {
         LOG_ERROR("MSC: UAS ABORT TASK failed, giving up on the device");
         msc->broken = true;
         msc->abort_mask = 0;
-        uas_fail_queue(msc, TENDRIL_ERR_IO);
+        fail_queue(msc, TENDRIL_ERR_IO);
     }
     transport_kick(msc);
 }
@@ -2366,6 +2409,10 @@ static void uas_tm_kick(struct tendril_msc *msc) {
 static void transport_kick(struct tendril_msc *msc) {
     if (msc->transport == TRANSPORT_UAS) {
         uas_kick(msc);
+        return;
+    }
+    if (msc->broken) {
+        fail_queue(msc, TENDRIL_ERR_IO);
         return;
     }
     if (msc->active != NULL || list_empty(&msc->queue)) {

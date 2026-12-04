@@ -1123,6 +1123,12 @@ counts, and a UAS device's those that REPORT LUNS lists, up to 16.
   auto-install disk and the next configuration used instead, and the devices
   FreeBSD lists for it are ejected with START STOP UNIT and left unconfigured,
   to come back in their other mode.
+- A transport error is followed by reset recovery (Bulk-Only 1.0 section
+  5.3.4), or CBI's command block reset (CBI 1.1 section 2.2), and the bulk
+  pipes' halts cleared. Where one of those requests fails, the device is reset
+  with `tendril_device_reset()`; a device it takes away is enumerated anew, and
+  one whose reset fails otherwise is given up on, its requests failing with
+  `TENDRIL_ERR_IO`.
 - `int tendril_msc_submit(lun, struct tendril_msc_request *req)` queues a
   request: `op` (`TENDRIL_MSC_READ`, `TENDRIL_MSC_WRITE`, or
   `TENDRIL_MSC_FLUSH`), `lba`, `count` in blocks, `buffer`, `done`, and
