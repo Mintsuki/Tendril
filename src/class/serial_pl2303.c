@@ -114,7 +114,7 @@
 #define PSTN_LINE_DTR ((uint32_t)1 << 0)
 #define PSTN_LINE_RTS ((uint32_t)1 << 1)
 
-#define DIVISOR_BASE ((uint32_t)383385600)
+#define DIVISOR_BASE ((uint32_t)384000000)
 #define DIVISOR_FORM ((uint32_t)0x80000000)
 
 // Bring-up of the original PL2303, HX, and HXD; reads' answers are ignored.
@@ -280,7 +280,7 @@ static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
     }
     // END FreeBSD sys/dev/usb/serial/uplcom.c
 
-    // rate = 383385600 / (m * 4^e), 9-bit m and 3-bit e (clean-room
+    // rate = 384000000 / (m * 4^e), 9-bit m and 3-bit e (clean-room
     // specification): m rounded to the nearest, with the smallest e that
     // leaves it under 512. Rates under 46 baud need more.
     uint32_t e = 0;
