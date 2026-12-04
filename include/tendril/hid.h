@@ -189,6 +189,7 @@ struct tendril_hid;
 // pointer events.
 #define TENDRIL_HID_GAMEPAD 0x08
 #define TENDRIL_HID_CONSUMER 0x10
+#define TENDRIL_HID_SYSTEM 0x20
 
 struct tendril_hid_pointer_event {
     int32_t dx;
@@ -212,8 +213,8 @@ struct tendril_hid_pointer_event {
 
 struct tendril_hid_callbacks {
     void (*attach)(struct tendril_hid *hid);
-    // The interface is gone; no callbacks follow. The keys and buttons still
-    // held were released just before, through key and pointer.
+    // The interface is gone; no callbacks follow. The keys, buttons, and
+    // controls still held were released just before.
     void (*detach)(struct tendril_hid *hid);
     // Every input report, without its report ID byte, which is passed as `id`.
     // Input reports with an ID the report descriptor does not define are
@@ -222,6 +223,10 @@ struct tendril_hid_callbacks {
     // A key, as a keyboard usage page ID, went down or up.
     void (*key)(struct tendril_hid *hid, uint16_t key, bool pressed, uint8_t modifiers);
     void (*pointer)(struct tendril_hid *hid, const struct tendril_hid_pointer_event *ev);
+    // A control that works as a button, given as its usage, went down or up:
+    // one of the Consumer page, such as a volume or media key, or one of the
+    // Generic Desktop page's system controls, such as System Sleep.
+    void (*control)(struct tendril_hid *hid, uint32_t usage, bool pressed);
 };
 
 // Use the boot protocol on keyboards and mice that support it.

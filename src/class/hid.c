@@ -183,6 +183,8 @@
 #define HID_CTRL_TIMEOUT_MS 5000
 #define HID_RETRY_MS 20
 #define HID_MAX_ERRORS 50
+// The consumer and system controls held down at once that are kept track of.
+#define MAX_CONTROLS 16
 #define KEY_ERROR_ROLLOVER 0x01
 #define KEY_ERROR_UNDEFINED 0x03
 #define KEY_GRAVE_ACCENT 0x35
@@ -370,6 +372,9 @@ struct tendril_hid {
     uint8_t modifiers;
     // The pointer's last state, buttons and absolute axes.
     struct tendril_hid_pointer_event pointer;
+    // The consumer and system controls held down.
+    uint32_t controls[MAX_CONTROLS];
+    size_t num_controls;
     struct tendril_transfer led_xfer;
     uint8_t led_buf[16];
     bool led_busy;
@@ -699,6 +704,148 @@ static void process_pointer(
     }
 }
 
+// Consumer and system controls
+
+// Whether a usage is a control that control() reports: any of the Consumer
+// page, and the Generic Desktop page's system controls that work as buttons
+// (HID Usage Tables 1.7, 4.5, 4.9, 4.10, 4.12, and 4.16).
+static bool is_control(uint32_t usage) {
+    static const uint16_t system_ids[][2] = {
+        { 0x81, 0x8f }, { 0x97, 0xaa }, { 0xb0, 0xb7 }, { 0xc6, 0xca }, { 0xe1, 0xe1 }
+    };
+    uint32_t page = usage >> 16;
+    uint32_t id = usage & 0xffff;
+    if (page == TENDRIL_HID_PAGE_CONSUMER) {
+        return id != 0;
+    }
+    if (page != TENDRIL_HID_PAGE_GENERIC_DESKTOP) {
+        return false;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(system_ids); i++) {
+        if (id >= system_ids[i][0] && id <= system_ids[i][1]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a variable field's elements are on-off controls, rather than linear
+// ones such as a volume or AC Pan.
+static bool on_off(const struct tendril_hid_field *f) {
+    return f->logical_min == 0 && f->logical_max == 1;
+}
+
+// Whether an array field's usages include a usage.
+static bool array_has(const struct tendril_hid_field *f, uint32_t usage) {
+    if (f->num_usages == 0) {
+        return usage >= f->usage_min && usage <= f->usage_max;
+    }
+    for (size_t i = 0; i < f->num_usages; i++) {
+        if (f->usages[i] == usage) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool control_listed(const uint32_t *controls, size_t count, uint32_t usage) {
+    for (size_t i = 0; i < count; i++) {
+        if (controls[i] == usage) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether the report says whether a control is down: an array field of it can
+// report the control, or a variable element of it is the control, out of its
+// null state.
+static bool control_covered(
+    const struct tendril_hid *hid,
+    uint8_t id,
+    const uint8_t *data,
+    size_t size,
+    uint32_t usage
+) {
+    const struct tendril_hid_report_desc *rd = hid->rd;
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        if (f->type != TENDRIL_HID_INPUT || f->report_id != id
+         || (f->flags & TENDRIL_HID_CONSTANT) != 0 || game_controller(f->application)) {
+            continue;
+        }
+        if ((f->flags & TENDRIL_HID_VARIABLE) == 0) {
+            if (array_has(f, usage)) {
+                return true;
+            }
+            continue;
+        }
+        for (size_t e = 0; e < f->count && on_off(f); e++) {
+            if (tendril_hid_field_usage(f, e) == usage
+             && !is_null(f, tendril_hid_field_get(f, data, size, e))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void process_controls(
+    struct tendril_hid *hid,
+    uint8_t id,
+    const uint8_t *data,
+    size_t size
+) {
+    const struct tendril_hid_report_desc *rd = hid->rd;
+    uint32_t now[MAX_CONTROLS];
+    size_t num_now = 0;
+
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        if (f->type != TENDRIL_HID_INPUT || f->report_id != id
+         || (f->flags & TENDRIL_HID_CONSTANT) != 0 || game_controller(f->application)) {
+            continue;
+        }
+        bool variable = (f->flags & TENDRIL_HID_VARIABLE) != 0;
+        if (variable && !on_off(f)) {
+            continue;
+        }
+        for (size_t e = 0; e < f->count && num_now < MAX_CONTROLS; e++) {
+            int32_t v = tendril_hid_field_get(f, data, size, e);
+            uint32_t usage;
+            if (variable) {
+                if (v != 1) {
+                    continue;
+                }
+                usage = tendril_hid_field_usage(f, e);
+            } else {
+                usage = tendril_hid_array_usage(f, v);
+            }
+            if (is_control(usage) && !control_listed(now, num_now, usage)) {
+                now[num_now++] = usage;
+            }
+        }
+    }
+
+    // Releases first, as for keys.
+    for (size_t i = 0; i < hid->num_controls; ) {
+        uint32_t usage = hid->controls[i];
+        if (control_listed(now, num_now, usage)
+         || !control_covered(hid, id, data, size, usage)) {
+            i++;
+            continue;
+        }
+        hid->controls[i] = hid->controls[--hid->num_controls];
+        hid_callbacks->control(hid, usage, false);
+    }
+    for (size_t i = 0; i < num_now && hid->num_controls < MAX_CONTROLS; i++) {
+        if (!control_listed(hid->controls, hid->num_controls, now[i])) {
+            hid->controls[hid->num_controls++] = now[i];
+            hid_callbacks->control(hid, now[i], true);
+        }
+    }
+}
+
 // Releases what the device still holds down, as it reports nothing more.
 static void release_all(struct tendril_hid *hid) {
     for (size_t k = 0; k < 256; k++) {
@@ -710,6 +857,12 @@ static void release_all(struct tendril_hid *hid) {
         }
     }
     hid->modifiers = 0;
+    while (hid->num_controls != 0) {
+        uint32_t usage = hid->controls[--hid->num_controls];
+        if (hid_callbacks->control != NULL) {
+            hid_callbacks->control(hid, usage, false);
+        }
+    }
     if (hid->pointer.buttons != 0) {
         struct tendril_hid_pointer_event ev;
         memset(&ev, 0, sizeof(struct tendril_hid_pointer_event));
@@ -778,6 +931,9 @@ static void in_done(struct tendril_transfer *xfer) {
             if ((hid->kinds & (TENDRIL_HID_MOUSE | TENDRIL_HID_ABSOLUTE))
              != 0) {
                 process_pointer(hid, id, data, size);
+            }
+            if (hid_callbacks->control != NULL) {
+                process_controls(hid, id, data, size);
             }
             break;
         }
@@ -855,6 +1011,10 @@ static uint32_t classify(const struct tendril_hid_report_desc *rd) {
                 kinds |= TENDRIL_HID_CONSUMER;
                 break;
             }
+            case GD_USAGE(0x80): {
+                kinds |= TENDRIL_HID_SYSTEM;
+                break;
+            }
             default: {
                 if ((f->application >> 16) == TENDRIL_HID_PAGE_DIGITIZER) {
                     kinds |= TENDRIL_HID_ABSOLUTE;
@@ -891,13 +1051,14 @@ static void hid_ready(struct tendril_hid *hid) {
     }
     hid->step = STEP_RUNNING;
     LOG_INFO(
-        "HID: interface %u ready:%s%s%s%s%s%s",
+        "HID: interface %u ready:%s%s%s%s%s%s%s",
         hid->intf->number,
         (hid->kinds & TENDRIL_HID_KEYBOARD) != 0 ? " keyboard" : "",
         (hid->kinds & TENDRIL_HID_MOUSE) != 0 ? " mouse" : "",
         (hid->kinds & TENDRIL_HID_ABSOLUTE) != 0 ? " absolute pointer" : "",
         (hid->kinds & TENDRIL_HID_GAMEPAD) != 0 ? " gamepad" : "",
         (hid->kinds & TENDRIL_HID_CONSUMER) != 0 ? " consumer" : "",
+        (hid->kinds & TENDRIL_HID_SYSTEM) != 0 ? " system" : "",
         hid->boot ? " (boot protocol)" : ""
     );
     if (hid_callbacks->attach != NULL) {

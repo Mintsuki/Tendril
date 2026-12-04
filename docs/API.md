@@ -948,9 +948,11 @@ functions, and their asynchronous calls follow the [conventions](#conventions).
   IDs, and `pointer(hid, event)` with relative motion, absolute position,
   the steps of relative wheels (`wheel` and `pan`), and buttons, from every
   application but those of game controllers; the buttons and the absolute axes
-  a report leaves out keep their last state. The keys and buttons still held
-  when the interface goes are released, through `key` and `pointer`, before
-  `detach`.
+  a report leaves out keep their last state. `control(hid, usage, pressed)`
+  gives the usage of a control that works as a button and went down or up: one
+  of the Consumer page, such as a volume or media key, or one of the Generic
+  Desktop page's system controls, such as System Sleep. The keys, buttons, and
+  controls still held when the interface goes are released before `detach`.
 - As FreeBSD's `sys/dev/hid/hkbd.c` and `hms.c` (BSD-2-Clause) do, a boot
   keyboard or mouse whose report descriptor cannot be read or parsed uses the
   boot protocol; so do the keyboards FreeBSD's quirk tables list, and the
@@ -976,7 +978,7 @@ functions, and their asynchronous calls follow the [conventions](#conventions).
   `TENDRIL_ERR_NO_MEMORY`, or an error from submitting the request;
   `get_report`'s `done` also receives the length read.
 - `tendril_hid_interface()`, `tendril_hid_kinds()` (`TENDRIL_HID_KEYBOARD`,
-  `_MOUSE`, `_ABSOLUTE`, `_GAMEPAD`, `_CONSUMER`),
+  `_MOUSE`, `_ABSOLUTE`, `_GAMEPAD`, `_CONSUMER`, `_SYSTEM`),
   `tendril_hid_boot_protocol()`, and `tendril_hid_descriptor()` describe the
   device.
 
