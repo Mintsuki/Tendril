@@ -1003,10 +1003,10 @@ command sets.
 ### Serial ports (`tendril/serial.h`)
 
 CDC ACM, and adapters with FTDI, Prolific PL2303, WCH CH34x, and Silicon Labs
-CP210x chips. CDC ACM interfaces are taken as FreeBSD's
-`sys/dev/usb/serial/umodem.c` (BSD-2-Clause) takes them: those with no protocol
-or AT commands, and the modems its table lists; their data interface, and call
-management over it, are found the way it finds them.
+CP210x chips. CDC ACM interfaces are taken with no protocol or with the AT
+commands of any command set that CDC 1.2 lists, as are the modems that
+FreeBSD's `sys/dev/usb/serial/umodem.c` (BSD-2-Clause) lists; their data
+interface, and call management over it, are found the way it finds them.
 
 - `void tendril_serial_register(const struct
   tendril_serial_callbacks *callbacks)`:

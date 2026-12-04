@@ -352,6 +352,8 @@
 #define CDC_SUBCLASS_ACM 0x02
 #define CDC_PROTOCOL_NONE 0x00
 #define CDC_PROTOCOL_AT 0x01
+#define CDC_PROTOCOL_AT_PCCA 0x02
+#define CDC_PROTOCOL_AT_CDMA 0x06
 #define CDC_CALL_MANAGEMENT 0x01
 #define CDC_ACM 0x02
 #define CDC_UNION 0x06
@@ -2587,6 +2589,16 @@ static const struct serial_id *lookup_id(struct tendril_device *dev) {
 static bool acm_match(struct tendril_device *dev, const struct tendril_interface_descriptor *id) {
     uint16_t vendor = tendril_le16(dev->desc.vendor_id);
     uint16_t product = tendril_le16(dev->desc.product_id);
+    bool acm = id->interface_class == TENDRIL_CLASS_CDC
+            && id->interface_subclass == CDC_SUBCLASS_ACM;
+
+    // The AT command sets that CDC 1.2, 4.4, Table 5 lists after V.250's:
+    // PCCA-101, with and without Annex O, GSM 07.07, 3GPP 27.007, and TIA's
+    // for CDMA.
+    if (acm && id->interface_protocol >= CDC_PROTOCOL_AT_PCCA
+     && id->interface_protocol <= CDC_PROTOCOL_AT_CDMA) {
+        return true;
+    }
     for (size_t i = 0; i < ARRAY_SIZE(acm_ids); i++) {
         const struct acm_id *a = &acm_ids[i];
         if ((a->vendor == ANY || a->vendor == vendor)
