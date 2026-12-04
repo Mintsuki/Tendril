@@ -1832,15 +1832,16 @@ static void take_ownership(struct tendril_hc *hc) {
             LOG_WARN("OHCI: SMM did not release the controller, resetting it");
         }
         // END FreeBSD sys/dev/usb/controller/ohci.c, OpenBSD sys/dev/usb/ohci.c
-        // Interrupts now reach the host, which is not ready for them: all are
-        // masked, those unmasked above included, until the start sets them up.
-        reg_write(hc, REG_INTR_DISABLE, INT_ALL | INT_MIE);
     } else if ((ctl & CTL_HCFS_MASK) != CTL_HCFS_RESET
             && (ctl & CTL_HCFS_MASK) != CTL_HCFS_OPERATIONAL) {
         // Firmware left it suspended: resume the bus before taking it down.
         reg_write(hc, REG_CONTROL, (ctl & ~CTL_HCFS_MASK) | CTL_HCFS_RESUME);
         tendril_delay_us(20000);
     }
+    // Interrupts reach the host, which is not ready for them, from SMM once it
+    // lets go, and from a firmware driver at once: all are masked, those
+    // unmasked above included, until the start sets them up.
+    reg_write(hc, REG_INTR_DISABLE, INT_ALL | INT_MIE);
     // BEGIN FreeBSD sys/dev/usb/controller/ohci.c, OpenBSD sys/dev/usb/ohci.c
     // Some controllers only start after this reset, which the specification
     // does not ask for, as FreeBSD's sys/dev/usb/controller/ohci.c
