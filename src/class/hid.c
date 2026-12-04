@@ -550,8 +550,9 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
 
     for (size_t i = 0; i < rd->num_fields; i++) {
         const struct tendril_hid_field *f = &rd->fields[i];
+        // A game controller's keyboard usages are its buttons.
         if (f->type != TENDRIL_HID_INPUT || f->report_id != id
-         || (f->flags & TENDRIL_HID_CONSTANT) != 0) {
+         || (f->flags & TENDRIL_HID_CONSTANT) != 0 || game_controller(f->application)) {
             continue;
         }
         if ((f->flags & TENDRIL_HID_VARIABLE) != 0) {

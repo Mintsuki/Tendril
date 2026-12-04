@@ -1105,9 +1105,9 @@ link where it calls the class driver.
   byte, which is `id`; input reports with an ID the report descriptor does not
   define are dropped), `key(hid, key, pressed, modifiers)` with keyboard usage
   IDs, and `pointer(hid, event)` with relative motion, absolute position,
-  the steps of relative wheels (`wheel` and `pan`), and buttons, from every
-  application but those of game controllers; the buttons and the absolute axes
-  a report leaves out keep their last state. `control(hid, usage, pressed)`
+  the steps of relative wheels (`wheel` and `pan`), and buttons, neither for
+  game controllers; the buttons and the absolute axes a report leaves out keep
+  their last state. `control(hid, usage, pressed)`
   gives the usage of a control that works as a button and went down or up: one
   of the Consumer page, such as a volume or media key, or one of the Generic
   Desktop page's system controls, such as System Sleep. The keys, buttons, and
