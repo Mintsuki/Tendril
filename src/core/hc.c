@@ -495,6 +495,10 @@ static struct tendril_device *next_pm_device(struct tendril_hc *hc, bool suspend
 // getting its address; for `ready`, with a device or past the time one may
 // take to connect after the port was switched on.
 static bool port_settled(struct tendril_port *port, bool ready) {
+    // A port with an over-current is looked at again for as long as it lasts.
+    if (port->state == PORT_OVER_CURRENT) {
+        return true;
+    }
     if (!tendril_port_idle(port) || port->state == PORT_WAIT_ENUM || port->state == PORT_ENUM
      || tendril_timer_armed(&port->hold)) {
         return false;

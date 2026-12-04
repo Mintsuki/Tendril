@@ -690,6 +690,12 @@ Enumeration follows FreeBSD's `sys/dev/usb/usb_device.c` and `usb_hub.c`
   SET_CONFIGURATION fails again after the device was enumerated anew.
 - A hub chained behind five others, and a bus-powered hub on a bus-powered hub,
   are left unused.
+- A port with an over-current, its own or its hub's, loses its device, and
+  nothing is enumerated on it while the over-current lasts. Once it is over,
+  the port, which the over-current powered off (USB 2.0 section 11.12.5), is
+  powered again: at once the first three times, then after a minute, doubling
+  up to an hour, the count starting again ten minutes after it first did. A
+  port with an over-current does not keep `tendril_hc_settled()` false.
 - After a transfer to a full- or low-speed device behind a high-speed hub ends
   with a bus error, the library clears the hub's transaction translator buffer
   for that endpoint, or resets the translator (USB 2.0 11.24.2.3 and

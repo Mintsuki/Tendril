@@ -270,9 +270,17 @@ static void hub_status_read(struct tendril_transfer *xfer) {
         feature = TENDRIL_HUB_C_LOCAL_POWER;
     } else if ((change & 0x0002) != 0) {
         hub_name(hub, name, sizeof(name));
-        if ((status & 0x0002) != 0) {
+        hub->over_current = (status & 0x0002) != 0;
+        if (hub->over_current) {
             LOG_WARN("%s: over-current", name);
         }
+        // Every port looks again: none is used during a hub-wide over-current,
+        // and each gets its power back once it is over (USB 2.0 11.12.5).
+        hc_lock(hub->hc);
+        for (size_t p = 0; p < hub->num_ports; p++) {
+            tendril_port_kick(&hub->ports[p]);
+        }
+        hc_unlock(hub->hc);
         feature = TENDRIL_HUB_C_OVER_CURRENT;
     } else {
         hub->ctrl_busy = false;

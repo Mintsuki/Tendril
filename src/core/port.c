@@ -205,6 +205,17 @@
 #define OP_RESUME_STATUS 13
 #define OP_RESUME_CLEAR 14
 #define OP_INDICATOR 15
+#define OP_POWER 16
+
+// While a port reports an over-current, it is looked at again this often.
+#define OVER_CURRENT_POLL_MS 1000
+// A port is given its power back at once REPOWER_BURST times, then after a
+// minute, doubling up to an hour, the count starting again REPOWER_CALM_MS
+// after the first.
+#define REPOWER_BURST 3
+#define REPOWER_CALM_MS 600000
+#define REPOWER_DELAY_MS 60000
+#define REPOWER_DELAY_MAX_MS 3600000
 
 // Port indicator selectors (USB 2.0 11.24.2.7.1.10).
 #define INDICATOR_AUTOMATIC 0
@@ -469,13 +480,70 @@ static bool link_training(struct tendril_port *port) {
     return elapsed_ms(port->polling_start) < POLLING_MAX_MS;
 }
 
+// Whether the port has no power, which an over-current, of its own, of its
+// gang, or of the whole hub, took away (USB 2.0 11.12.5).
+static bool unpowered(struct tendril_port *port) {
+    uint16_t bit = port->superspeed ? TENDRIL_SS_PORT_STAT_POWER : TENDRIL_PORT_STAT_POWER;
+    return (port->st.status & bit) == 0;
+}
+
+// Gives the port its power back, as USB 2.0 11.12.5 has the host do once the
+// over-current is over, at once the first few times, and then after longer and
+// longer, as a short that persists keeps tripping it.
+static void repower(struct tendril_port *port) {
+    char name[32];
+    uint64_t now = tendril_now();
+
+    if (port->repowers == 0
+     || (now - port->repower_start) / NS_PER_MS >= REPOWER_CALM_MS) {
+        port->repowers = 0;
+        port->repower_start = now;
+    }
+    if (port->repowers >= REPOWER_BURST && !port->repower_due) {
+        size_t shift = MIN(port->repowers - REPOWER_BURST, (size_t)6);
+        uint64_t delay = MIN((uint64_t)REPOWER_DELAY_MS << shift, (uint64_t)REPOWER_DELAY_MAX_MS);
+        port->repower_due = true;
+        port->state = PORT_OVER_CURRENT;
+        port_wait(port, delay);
+        return;
+    }
+    LOG_INFO("%s: powering the port again", port_name(port, name, sizeof(name)));
+    port->repower_due = false;
+    port->repowers++;
+    port->state = PORT_POWERING;
+    port->op = OP_POWER;
+    port->hub->ops->set_feature(port, TENDRIL_PORT_FEAT_POWER);
+}
+
 static void evaluate(struct tendril_port *port) {
     uint16_t changes = port->changes;
     char name[32];
 
-    if ((changes & TENDRIL_PORT_STAT_C_OVER_CURRENT) != 0
-     && (port->st.status & TENDRIL_PORT_STAT_OVER_CURRENT) != 0) {
+    bool over_current = (port->st.status & TENDRIL_PORT_STAT_OVER_CURRENT) != 0
+                     || port->hub->over_current;
+    if ((changes & TENDRIL_PORT_STAT_C_OVER_CURRENT) != 0 && over_current) {
         LOG_WARN("%s: over-current", port_name(port, name, sizeof(name)));
+    }
+    // Nothing is enumerated on a port with an over-current, nor without the
+    // power that one took away, which comes back once the over-current is
+    // over.
+    if (over_current || unpowered(port)) {
+        if (port->device != NULL) {
+            disconnect_device(port);
+        }
+        port->attempts = 0;
+        port->restarts = 0;
+        port->config_failed = false;
+        if (over_current) {
+            port->state = PORT_OVER_CURRENT;
+            port_wait(port, OVER_CURRENT_POLL_MS);
+            return;
+        }
+        repower(port);
+        return;
+    }
+    if (port->state == PORT_OVER_CURRENT || port->state == PORT_POWERING) {
+        port->state = PORT_IDLE;
     }
     if ((changes & TENDRIL_PORT_STAT_C_CONFIG_ERROR) != 0
      && port->superspeed) {
@@ -1000,6 +1068,11 @@ static void port_timer(struct tendril_work *work) {
             start_resume(port);
             break;
         }
+        case PORT_OVER_CURRENT:
+        case PORT_POWERING: {
+            start_status(port, OP_STATUS);
+            break;
+        }
         case PORT_RESUMING: {
             start_status(port, OP_RESUME_STATUS);
             break;
@@ -1108,6 +1181,16 @@ static void port_work(struct tendril_work *work) {
             if (!clear_next(port, OP_RESUME_CLEAR)) {
                 port_wait(port, RESUME_RECOVERY_MS);
             }
+            break;
+        }
+        case OP_POWER: {
+            // USB 2.0 11.23.2.1: bPwrOn2PwrGood, for a root port at least the
+            // settling time of USB 2.0 7.1.7.3.
+            uint64_t ms = MAX((uint64_t)port->hub->power_on_delay_ms, (uint64_t)20);
+            hc_lock(port_hc(port));
+            tendril_port_powered(port, ms);
+            hc_unlock(port_hc(port));
+            port_wait(port, ms);
             break;
         }
         case OP_DISABLE: {

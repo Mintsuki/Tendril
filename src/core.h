@@ -204,6 +204,8 @@ struct tendril_port_status {
 #define PORT_RESUMING 10
 #define PORT_RESUME_RECOVERY 11
 #define PORT_RESUME_DELAY 12
+#define PORT_OVER_CURRENT 13
+#define PORT_POWERING 14
 
 #define PORT_PM_NONE 0
 #define PORT_PM_SUSPEND 1
@@ -256,6 +258,11 @@ struct tendril_port {
     bool config_failed;
     // The port's indicator shows amber, for a device given up on.
     bool amber;
+    // Power given back after an over-current: how often since repower_start,
+    // and whether a wait before the next is over.
+    size_t repowers;
+    uint64_t repower_start;
+    bool repower_due;
     // External hubs only.
     struct tendril_transfer xfer;
     uint8_t buf[4];
@@ -314,6 +321,8 @@ struct tendril_hub {
     bool hub_change_pending;
     bool stopping;
     bool suspended;
+    // A hub-wide over-current is under way, with every port powered off.
+    bool over_current;
 };
 
 void tendril_port_kick(struct tendril_port *port);
