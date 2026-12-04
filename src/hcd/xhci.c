@@ -165,6 +165,8 @@
 // Port link states as PLS reads and writes them (xHCI 1.2, Table 5-27).
 #define PLS_U0 ((uint32_t)0)
 #define PLS_U3 ((uint32_t)3)
+#define PLS_DISABLED ((uint32_t)4)
+#define PLS_RX_DETECT ((uint32_t)5)
 #define PLS_RESUME ((uint32_t)15)
 // USB 2.0 7.1.7.7: TDRSMDN, the resume signalling software times on USB2
 // ports.
@@ -2217,9 +2219,17 @@ static int xhci_port_set_feature(struct tendril_hc *hc, uint8_t port, int featur
         }
         case TENDRIL_PORT_FEAT_LINK_STATE: {
             // USB3 ports: U3 suspends, U0 resumes (xHCI 1.2, 4.15.1 and
-            // 4.15.2.2).
+            // 4.15.2.2), the port's Disabled state is SS.Disabled, and
+            // RxDetect leaves it (xHCI 1.2, 4.19.1.2.1).
             uint32_t target = (uint32_t)PORT_FEATURE_PARAM(feature);
-            if (target != PLS_U0 && target != PLS_U3) {
+            if (target == PLS_DISABLED) {
+                if ((hc->quirks & TENDRIL_HC_QUIRK_NO_PORT_DISABLE) != 0) {
+                    return TENDRIL_ERR_UNSUPPORTED;
+                }
+                portsc_write(hc, port, PORTSC_PED);
+                return TENDRIL_OK;
+            }
+            if (target != PLS_U0 && target != PLS_U3 && target != PLS_RX_DETECT) {
                 return TENDRIL_ERR_UNSUPPORTED;
             }
             set_link_state(hc, port, target, 0);

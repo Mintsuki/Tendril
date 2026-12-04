@@ -206,6 +206,7 @@
 #define OP_RESUME_CLEAR 14
 #define OP_INDICATOR 15
 #define OP_POWER 16
+#define OP_REARM 17
 
 // While a port reports an over-current, it is looked at again this often.
 #define OVER_CURRENT_POLL_MS 1000
@@ -326,6 +327,14 @@ static void port_idle(struct tendril_port *port) {
         handle_enum_failure(port);
         return;
     }
+    if (port->rearm) {
+        port->rearm = false;
+        port->op = OP_REARM;
+        port->hub->ops->set_feature(
+            port, PORT_FEATURE(TENDRIL_PORT_FEAT_LINK_STATE, TENDRIL_SS_LINK_RX_DETECT)
+        );
+        return;
+    }
     if (port->kick) {
         queue_op(port, OP_KICK);
         return;
@@ -390,12 +399,44 @@ static void give_up(struct tendril_port *port, int status) {
     LOG_WARN("%s: giving up on the device", port_name(port, name, sizeof(name)));
     port->state = PORT_DISABLED;
     tendril_notify_port_failed(port, status);
-    if (!port->superspeed) {
-        port->op = OP_DISABLE;
-        port->hub->ops->clear_feature(port, TENDRIL_PORT_FEAT_ENABLE);
+    port->op = OP_DISABLE;
+    if (port->superspeed) {
+        // Without the SuperSpeed link, the device comes up on USB 2.0 (USB 3.2
+        // revision 1.1, 7.5.1).
+        port->ss_off = true;
+        port->hub->ops->set_feature(
+            port, PORT_FEATURE(TENDRIL_PORT_FEAT_LINK_STATE, TENDRIL_SS_LINK_DISABLED)
+        );
         return;
     }
-    port_idle(port);
+    port->hub->ops->clear_feature(port, TENDRIL_PORT_FEAT_ENABLE);
+}
+
+static void rearm_hub(struct tendril_hub *hub) {
+    for (size_t i = 0; hub->ports != NULL && i < hub->num_ports; i++) {
+        struct tendril_port *p = &hub->ports[i];
+        if (p->ss_off) {
+            p->ss_off = false;
+            p->rearm = true;
+            tendril_port_kick(p);
+        }
+    }
+}
+
+// A USB 2.0 port lost its device, which may have come up there from a
+// SuperSpeed port given up on: those ports see a device again from Rx.Detect
+// (USB 3.2 revision 1.1, 7.5.1.1.2).
+static void rearm_superspeed(struct tendril_hc *hc) {
+    struct tendril_list *it;
+    hc_lock(hc);
+    rearm_hub(&hc->root);
+    LIST_FOR_EACH(it, &hc->devices) {
+        struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
+        if (!dev->gone && dev->hub != NULL) {
+            rearm_hub(dev->hub);
+        }
+    }
+    hc_unlock(hc);
 }
 
 static void retry_later(struct tendril_port *port, int status) {
@@ -535,6 +576,8 @@ static void evaluate(struct tendril_port *port) {
         port->attempts = 0;
         port->restarts = 0;
         port->config_failed = false;
+        // Power coming back starts the link at Rx.Detect.
+        port->ss_off = false;
         if (over_current) {
             port->state = PORT_OVER_CURRENT;
             port_wait(port, OVER_CURRENT_POLL_MS);
@@ -552,6 +595,9 @@ static void evaluate(struct tendril_port *port) {
     }
 
     bool conn = connected(port);
+    if ((changes & TENDRIL_PORT_STAT_C_CONNECTION) != 0 && !conn && !port->superspeed) {
+        rearm_superspeed(port_hc(port));
+    }
     if ((changes & TENDRIL_PORT_STAT_C_CONNECTION) != 0 || !conn) {
         if (port->device != NULL) {
             LOG_INFO("%s: device disconnected", port_name(port, name, sizeof(name)));
@@ -605,13 +651,12 @@ static void evaluate(struct tendril_port *port) {
             // keeps failing end with the device given up on.
             disconnect_device(port);
             if (++port->restarts > MAX_RESTARTS) {
-                LOG_WARN("%s: link failed, giving up", port_name(port, name, sizeof(name)));
-                port->state = PORT_DISABLED;
-                tendril_notify_port_failed(port, TENDRIL_ERR_IO);
-            } else {
-                LOG_INFO("%s: link failed, recovering", port_name(port, name, sizeof(name)));
-                port->state = PORT_IDLE;
+                LOG_WARN("%s: link failed", port_name(port, name, sizeof(name)));
+                give_up(port, TENDRIL_ERR_IO);
+                return;
             }
+            LOG_INFO("%s: link failed, recovering", port_name(port, name, sizeof(name)));
+            port->state = PORT_IDLE;
         }
     } else if (port->state == PORT_SUSPENDED && port->device != NULL && !enabled(port)
             && !link_suspended(port)) {
@@ -1277,6 +1322,10 @@ static void port_work(struct tendril_work *work) {
             break;
         }
         case OP_DISABLE: {
+            // A link left as it was needs no Rx.Detect.
+            if (port->async.status != TENDRIL_OK) {
+                port->ss_off = false;
+            }
             // Amber for a device given up on (USB 2.0 11.5.3), until it is
             // unplugged.
             if (has_indicator(port) && port->state == PORT_DISABLED) {

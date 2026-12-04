@@ -262,6 +262,10 @@ struct tendril_port {
     bool config_failed;
     // The port's indicator shows amber, for a device given up on.
     bool amber;
+    // The SuperSpeed link was put in eSS.Disabled, for a device given up on to
+    // come up on USB 2.0, and is to go back to Rx.Detect.
+    bool ss_off;
+    bool rearm;
     // Power given back after an over-current: how often since the port last
     // kept it REPOWER_CALM_MS, when it last was, and whether a wait before the
     // next is over.
