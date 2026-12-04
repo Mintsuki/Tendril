@@ -345,7 +345,8 @@ static const uint8_t boot_mouse_desc[] = {
 #define MODE_MULTI_INPUT 2
 // Touch pads made for Windows' precision touch pad protocol report their
 // contacts through their touch pad application in Device Mode 3, which 16.7
-// leaves undefined.
+// leaves undefined and Microsoft's Configuration Collection page for them
+// gives (Input Mode Feature Report).
 #define MODE_TOUCH_PAD 3
 // The digitiser applications of an interface whose last event is kept track
 // of.
@@ -1212,8 +1213,9 @@ static void process_digitiser(
     }
     // A Contact Count other than 0 starts a frame of that many contacts, which
     // the reports after it, with a count of 0, go on with where it holds more
-    // contacts than a report does; a count of 0 with no frame going on is a
-    // frame without contacts.
+    // contacts than a report does, as in the hybrid mode of Microsoft's
+    // Selecting Packet Reporting Modes in Multi-touch Drivers; a count of 0
+    // with no frame going on is a frame without contacts.
     if (contact_count != 0) {
         dig->num_frame = 0;
         dig->remaining = contact_count;

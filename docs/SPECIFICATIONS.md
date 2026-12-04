@@ -36,6 +36,9 @@ name, version, and section.
   Subclass, Revision 1.1 (Errata 1).
 - Microsoft [MS-RNDIS]: Remote Network Driver Interface Specification (RNDIS)
   Protocol, v20130118 (revision 1.0).
+- Microsoft's Windows hardware design guidance on touch pads and multi-touch
+  digitisers: Configuration Collection (touch pads), and Selecting Packet
+  Reporting Modes in Multi-touch Drivers.
 
 ## Devices and chipsets
 
