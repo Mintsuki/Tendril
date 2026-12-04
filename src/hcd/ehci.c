@@ -1433,6 +1433,8 @@ static int build_itds(
     ix->count = (xfer->num_iso_packets + per_frame - 1) / per_frame;
     ix->descs = tendril_zalloc(ix->count * sizeof(void *));
     if (ix->descs == NULL) {
+        // Nothing for iso_free_descs() to walk.
+        ix->count = 0;
         return TENDRIL_ERR_NO_MEMORY;
     }
     cursor_init(&c, xfer);
@@ -1549,6 +1551,8 @@ static int build_sitds(
     ix->count = xfer->num_iso_packets;
     ix->descs = tendril_zalloc(ix->count * sizeof(void *));
     if (ix->descs == NULL) {
+        // Nothing for iso_free_descs() to walk.
+        ix->count = 0;
         return TENDRIL_ERR_NO_MEMORY;
     }
     cursor_init(&c, xfer);

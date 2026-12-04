@@ -139,11 +139,69 @@ static void control_after_stall(void) {
     emu_ehci_remove(&emu, hc);
 }
 
+struct op {
+    bool done;
+    int status;
+};
+
+static void op_done(void *ctx, int status) {
+    struct op *op = ctx;
+    op->done = true;
+    op->status = status;
+}
+
+static bool op_finished(void *ctx) {
+    return ((const struct op *)ctx)->done;
+}
+
+// An isochronous submission whose descriptor array cannot be allocated fails,
+// leaving nothing behind.
+static struct tendril_transfer iso_nomem;
+static struct tendril_iso_packet iso_nomem_packets[8];
+
+static void iso_descs_no_memory(void) {
+    emu_ehci_dev_init(&devs[0], TENDRIL_SPEED_HIGH);
+    emu_ehci_dev_add(&devs[0], 0, 1, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 1024, 1);
+    emu_ehci_init(&emu, 2);
+    emu.ac64 = true;
+    emu_ehci_plug(&emu, 1, &devs[0].device);
+    struct tendril_hc *hc = emu_ehci_add(&emu, false, false, 0, NULL);
+    CHECK(hc != NULL);
+    if (hc == NULL) {
+        return;
+    }
+    CHECK(emu_ehci_settle(&emu, hc, 5000));
+    struct tendril_device *d = tendril_hc_port_device(hc, 1);
+    struct tendril_interface *intf = d != NULL ? tendril_device_find_interface(d, 0) : NULL;
+    CHECK(intf != NULL);
+    if (intf == NULL) {
+        return;
+    }
+    struct op op = { false, -1 };
+    CHECK(tendril_interface_set_alt(intf, 1, op_done, &op) == TENDRIL_OK);
+    CHECK(emu_ehci_run_until(&emu, hc, op_finished, &op, 1000) && op.status == TENDRIL_OK);
+    tendril_transfer_init(&iso_nomem, tendril_interface_endpoint(intf, 0));
+    iso_nomem.buffer = buf;
+    iso_nomem.length = 8 * 64;
+    iso_nomem.num_iso_packets = 8;
+    iso_nomem.iso_packets = iso_nomem_packets;
+    iso_nomem.flags = TENDRIL_XFER_ISO_ASAP;
+    for (size_t i = 0; i < 8; i++) {
+        iso_nomem_packets[i].length = 64;
+    }
+    // The transfer's state, then its descriptor array.
+    glue_fail_alloc(2);
+    CHECK(tendril_transfer_submit(&iso_nomem) == TENDRIL_ERR_NO_MEMORY);
+    glue_fail_alloc(0);
+    emu_ehci_remove(&emu, hc);
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
     { "device_free_no_memory", device_free_no_memory },
-    { "control_after_stall", control_after_stall }
+    { "control_after_stall", control_after_stall },
+    { "iso_descs_no_memory", iso_descs_no_memory }
 };
 
 int main(int argc, char **argv) {
