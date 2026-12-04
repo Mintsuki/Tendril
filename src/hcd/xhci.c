@@ -302,6 +302,22 @@ struct xhci_trb {
     uint32_t d[4];
 };
 
+struct xhci_cmd {
+    struct tendril_list node;
+    // The TRB, kept while the command waits for room on the ring.
+    uint64_t param;
+    uint32_t status;
+    uint32_t control;
+    size_t index;
+    void (*done)(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, struct xhci_trb *event);
+    struct tendril_async *async;
+    struct tendril_device *dev;
+    struct xhci_ep *xep;
+    uint32_t arg;
+    // Part of the structure it serves, rather than allocated for the command.
+    bool embedded;
+};
+
 struct xhci_ring {
     struct xhci_trb *trbs;
     uint64_t dma;
@@ -309,16 +325,9 @@ struct xhci_ring {
     size_t enq;
     size_t deq;
     uint32_t cycle;
-};
-
-struct xhci_cmd {
-    struct tendril_list node;
-    size_t index;
-    void (*done)(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, struct xhci_trb *event);
-    struct tendril_async *async;
-    struct tendril_device *dev;
-    struct xhci_ep *xep;
-    uint32_t arg;
+    // A transfer ring's Set TR Dequeue Pointer command, of which there is one
+    // at a time.
+    struct xhci_cmd set_deq;
 };
 
 struct xhci_ep {
@@ -334,6 +343,10 @@ struct xhci_ep {
     size_t pending_set_deq;
     bool stopping;
     bool recovering;
+    // The Stop Endpoint and Reset Endpoint commands of halt recovery and
+    // cancellation, which no allocation may fail.
+    struct xhci_cmd stop_cmd;
+    struct xhci_cmd reset_cmd;
 };
 
 struct xhci_dev {
@@ -379,7 +392,9 @@ struct xhci {
     size_t page_size;
     struct xhci_ring cmd;
     size_t cmd_free;
+    // Commands on the ring, and those waiting for room on it.
     struct tendril_list cmds;
+    struct tendril_list cmd_wait;
     struct tendril_timer cmd_timer;
     struct xhci_trb *evt;
     uint64_t evt_dma;
@@ -661,6 +676,46 @@ static void port_timer_work(struct tendril_work *work);
 
 // Commands
 
+// Moves the commands waiting for room onto the ring, as far as it has room.
+static void cmd_push(struct tendril_hc *hc) {
+    struct xhci *x = xhci_of(hc);
+    bool pushed = false;
+    while (!list_empty(&x->cmd_wait) && x->cmd_free != 0) {
+        struct xhci_cmd *cmd = CONTAINER_OF(x->cmd_wait.next, struct xhci_cmd, node);
+        list_del(&cmd->node);
+        cmd->index = ring_push(&x->cmd, cmd->param, cmd->status, cmd->control, true);
+        x->cmd_free--;
+        if (list_empty(&x->cmds)) {
+            tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
+        }
+        list_add_tail(&x->cmds, &cmd->node);
+        pushed = true;
+    }
+    if (pushed) {
+        ring_doorbell(hc, 0, 0, 0);
+    }
+}
+
+// Queues a command behind those waiting for room on the ring, which takes it
+// as soon as it has room; false if the controller is dead.
+static bool cmd_queue(
+    struct tendril_hc *hc,
+    struct xhci_cmd *cmd,
+    uint64_t param,
+    uint32_t status,
+    uint32_t control
+) {
+    if (hc->dead) {
+        return false;
+    }
+    cmd->param = param;
+    cmd->status = status;
+    cmd->control = control;
+    list_add_tail(&xhci_of(hc)->cmd_wait, &cmd->node);
+    cmd_push(hc);
+    return true;
+}
+
 static int cmd_submit(
     struct tendril_hc *hc,
     uint64_t param,
@@ -672,13 +727,6 @@ static int cmd_submit(
     struct xhci_ep *xep,
     uint32_t arg
 ) {
-    struct xhci *x = xhci_of(hc);
-    if (hc->dead) {
-        return TENDRIL_ERR_NO_DEVICE;
-    }
-    if (x->cmd_free == 0) {
-        return TENDRIL_ERR_BUSY;
-    }
     struct xhci_cmd *cmd = tendril_zalloc(sizeof(struct xhci_cmd));
     if (cmd == NULL) {
         return TENDRIL_ERR_NO_MEMORY;
@@ -688,14 +736,32 @@ static int cmd_submit(
     cmd->dev = dev;
     cmd->xep = xep;
     cmd->arg = arg;
-    cmd->index = ring_push(&x->cmd, param, status, control, true);
-    x->cmd_free--;
-    if (list_empty(&x->cmds)) {
-        tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
+    if (!cmd_queue(hc, cmd, param, status, control)) {
+        tendril_free(cmd, sizeof(struct xhci_cmd));
+        return TENDRIL_ERR_NO_DEVICE;
     }
-    list_add_tail(&x->cmds, &cmd->node);
-    ring_doorbell(hc, 0, 0, 0);
     return TENDRIL_OK;
+}
+
+// Queues one of an endpoint's own commands, `cmd` being the endpoint's or its
+// ring's; false if the controller is dead.
+static bool ep_cmd_queue(
+    struct tendril_hc *hc,
+    struct xhci_cmd *cmd,
+    struct xhci_ep *xep,
+    uint64_t param,
+    uint32_t status,
+    uint32_t control,
+    void (*done)(struct tendril_hc *, struct xhci_cmd *, int, struct xhci_trb *),
+    uint32_t arg
+) {
+    cmd->done = done;
+    cmd->async = NULL;
+    cmd->dev = xep->dev;
+    cmd->xep = xep;
+    cmd->arg = arg;
+    cmd->embedded = true;
+    return cmd_queue(hc, cmd, param, status, control);
 }
 
 static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev) {
@@ -722,7 +788,11 @@ static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev
             tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
         }
         cmd->done(hc, cmd, code, ev);
-        tendril_free(cmd, sizeof(struct xhci_cmd));
+        // done() may have queued an embedded command anew.
+        if (!cmd->embedded) {
+            tendril_free(cmd, sizeof(struct xhci_cmd));
+        }
+        cmd_push(hc);
         return;
     }
 }
@@ -940,16 +1010,12 @@ static size_t sweep_ring(
         ptr |= (uint32_t)1 << 1;
     }
     struct xhci_dev *xd = xdev(xep->dev);
-    int st = cmd_submit(
-        hc, ptr, (uint32_t)stream << 16,
-        TRB_TYPE(TRB_SET_TR_DEQUEUE) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci), set_deq_done, NULL,
-        xep->dev, xep, (uint32_t)new_index | (uint32_t)stream << 16
+    uint32_t control = TRB_TYPE(TRB_SET_TR_DEQUEUE) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci);
+    uint32_t arg = (uint32_t)new_index | (uint32_t)stream << 16;
+    bool queued = ep_cmd_queue(
+        hc, &ring->set_deq, xep, ptr, (uint32_t)stream << 16, control, set_deq_done, arg
     );
-    if (st != TENDRIL_OK) {
-        controller_died(hc, "command ring full");
-        return 0;
-    }
-    return 1;
+    return queued ? 1 : 0;
 }
 
 static void sweep(struct tendril_hc *hc, struct xhci_ep *xep) {
@@ -1005,6 +1071,10 @@ static void stop_done(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, str
     if (code != CC_SUCCESS && code != CC_CONTEXT_STATE) {
         LOG_WARN("xHCI: Stop Endpoint failed with code %u", code);
     }
+    if (xep->recovering) {
+        // A halt came first, and the Reset Endpoint queued for it sweeps.
+        return;
+    }
     if (ep_state(hc, xep) == EP_STATE_HALTED) {
         start_recovery(hc, xep);
         return;
@@ -1015,15 +1085,8 @@ static void stop_done(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, str
 
 static void start_stop(struct tendril_hc *hc, struct xhci_ep *xep) {
     struct xhci_dev *xd = xdev(xep->dev);
-    xep->stopping = true;
-    int st = cmd_submit(
-        hc, 0, 0, TRB_TYPE(TRB_STOP_ENDPOINT) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci), stop_done,
-        NULL, xep->dev, xep, 0
-    );
-    if (st != TENDRIL_OK) {
-        xep->stopping = false;
-        controller_died(hc, "command ring full");
-    }
+    uint32_t control = TRB_TYPE(TRB_STOP_ENDPOINT) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci);
+    xep->stopping = ep_cmd_queue(hc, &xep->stop_cmd, xep, 0, 0, control, stop_done, 0);
 }
 
 static void reset_ep_done(
@@ -1043,15 +1106,8 @@ static void reset_ep_done(
 // The endpoint halted: reset it, then skip whatever failed.
 static void start_recovery(struct tendril_hc *hc, struct xhci_ep *xep) {
     struct xhci_dev *xd = xdev(xep->dev);
-    xep->recovering = true;
-    int st = cmd_submit(
-        hc, 0, 0, TRB_TYPE(TRB_RESET_ENDPOINT) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci),
-        reset_ep_done, NULL, xep->dev, xep, 0
-    );
-    if (st != TENDRIL_OK) {
-        xep->recovering = false;
-        controller_died(hc, "command ring full");
-    }
+    uint32_t control = TRB_TYPE(TRB_RESET_ENDPOINT) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci);
+    xep->recovering = ep_cmd_queue(hc, &xep->reset_cmd, xep, 0, 0, control, reset_ep_done, 0);
 }
 
 // Transfer events
@@ -1333,6 +1389,19 @@ static uint32_t xhci_frame_number(struct tendril_hc *hc) {
     return tendril_frame_update(hc, (rt_read(hc, RT_MFINDEX) >> 3) & 0x7ff, 0x7ff);
 }
 
+static void fail_cmds(struct tendril_hc *hc, struct tendril_list *list) {
+    while (!list_empty(list)) {
+        struct xhci_cmd *cmd = CONTAINER_OF(list->next, struct xhci_cmd, node);
+        list_del(&cmd->node);
+        if (cmd->async != NULL) {
+            tendril_async_complete(hc, cmd->async, TENDRIL_ERR_CONTROLLER);
+        }
+        if (!cmd->embedded) {
+            tendril_free(cmd, sizeof(struct xhci_cmd));
+        }
+    }
+}
+
 // Fails everything outstanding; with the lock held.
 static void fail_all(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
@@ -1340,14 +1409,8 @@ static void fail_all(struct tendril_hc *hc) {
     tendril_timer_cancel(hc, &x->cmd_timer);
     tendril_timer_cancel(hc, &x->port_timer);
 
-    while (!list_empty(&x->cmds)) {
-        struct xhci_cmd *cmd = CONTAINER_OF(x->cmds.next, struct xhci_cmd, node);
-        list_del(&cmd->node);
-        if (cmd->async != NULL) {
-            tendril_async_complete(hc, cmd->async, TENDRIL_ERR_CONTROLLER);
-        }
-        tendril_free(cmd, sizeof(struct xhci_cmd));
-    }
+    fail_cmds(hc, &x->cmds);
+    fail_cmds(hc, &x->cmd_wait);
     struct tendril_list *it;
     LIST_FOR_EACH(it, &hc->devices) {
         struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
@@ -1611,6 +1674,7 @@ static int xhci_start(struct tendril_hc *hc) {
     hc->hcd = x;
     x->hc = hc;
     list_init(&x->cmds);
+    list_init(&x->cmd_wait);
     tendril_timer_init(&x->cmd_timer, cmd_timeout);
     tendril_timer_init(&x->port_timer, port_timer_work);
 
@@ -3039,7 +3103,7 @@ static uint64_t event_dequeue(struct xhci *x) {
 // xHCI 1.2, 4.23.2: stop, then have the controller save its internal state.
 static int xhci_suspend(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
-    if (!list_empty(&x->cmds)) {
+    if (!list_empty(&x->cmds) || !list_empty(&x->cmd_wait)) {
         return TENDRIL_ERR_BUSY;
     }
     tendril_timer_cancel(hc, &x->port_timer);
