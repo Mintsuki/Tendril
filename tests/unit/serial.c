@@ -2346,6 +2346,37 @@ out:
     stop(hc);
 }
 
+// Clears of a halt that keep failing are given up on, and the writes after
+// them fail without one.
+static void clear_give_up(void) {
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    struct op *w;
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    model_rules_clear();
+    model_rules[0] = (struct model_rule){
+        &sm.device, 0x02, TENDRIL_REQ_CLEAR_FEATURE, 0, 0x02, 0, SIZE_MAX, TENDRIL_ERR_STALL,
+        NULL, 0, 0
+    };
+    sm.device.intercept = model_rules_intercept;
+    model_serial_fault_endpoint(&sm, 0x02, TENDRIL_ERR_STALL)->count = 1;
+    for (size_t i = 0; i < 59; i++) {
+        CHECK(tendril_serial_write(ps->port, "y", 1, NULL, NULL) == TENDRIL_OK);
+    }
+    CHECK(async_write(ps, &w, "z", 1) == TENDRIL_OK);
+    CHECK(finish(hc, w) == TENDRIL_ERR_HALTED);
+    CHECK(model_rules[0].seen == 51 && glue_logged("clearing a halt keeps failing"));
+    CHECK(sm.ports[0].tx_count == 0);
+    CHECK_MODEL();
+out:
+    sm.device.intercept = NULL;
+    model_rules_clear();
+    stop(hc);
+}
+
 // Receiving
 
 static void receive_pause(void) {
@@ -3632,6 +3663,7 @@ static const struct check_case cases[] = {
     { "cp210x_status", cp210x_status },
     { "writes", writes },
     { "write_faults", write_faults },
+    { "clear_give_up", clear_give_up },
     { "receive_pause", receive_pause },
     { "receive_faults", receive_faults },
     { "interrupt_faults", interrupt_faults },

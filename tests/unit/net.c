@@ -2451,6 +2451,37 @@ static void clear_fails(void) {
     finish(hc);
 }
 
+// Clears of a halt that keep failing are given up on, and the frames after
+// them fail without one.
+static void clear_give_up(void) {
+    static uint8_t frame[60];
+    make_frame(frame, 60, 1);
+    model_net_init(&model, MODEL_NET_ECM, 0, HIGH);
+    inject(&model, MODEL_NET_ON_BULK_OUT, MODEL_NET_ANY, MODEL_NET_FAULT_STALL, 1);
+    struct tendril_hc *hc = start(&model);
+    struct tendril_net *net = seen.net;
+    if (!CHECK(net != NULL)) {
+        finish(hc);
+        return;
+    }
+    model_rules_clear();
+    model_rules[0] = (struct model_rule){
+        &model.device, 0x02, TENDRIL_REQ_CLEAR_FEATURE, 0, -1, 0, SIZE_MAX, TENDRIL_ERR_STALL,
+        NULL, 0, 0
+    };
+    model.device.intercept = model_rules_intercept;
+    for (size_t i = 0; i < 60; i++) {
+        CHECK(queue_frame(net, frame, 60) == TENDRIL_OK);
+        fake_hc_run(hc, 20);
+    }
+    CHECK(seen.done == 60 && seen.statuses[TENDRIL_ERR_HALTED] == 59);
+    CHECK(model_rules[0].seen == 51 && glue_logged("clearing a halt keeps failing"));
+    CHECK(model.sent_count == 0);
+    model.device.intercept = NULL;
+    model_rules_clear();
+    finish(hc);
+}
+
 // The controller fails just after answering a setup request: the next request
 // cannot be submitted, so setup stops, and starts again on the restarted
 // controller.
@@ -3154,6 +3185,7 @@ static const struct check_case cases[] = {
     { "two_functions", two_functions },
     { "reconfigure", reconfigure },
     { "clear_fails", clear_fails },
+    { "clear_give_up", clear_give_up },
     { "setup_dies", setup_dies },
     { "callback_stops", callback_stops },
     { "ecm_filters", ecm_filters },

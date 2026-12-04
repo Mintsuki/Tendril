@@ -455,7 +455,10 @@ struct tendril_net {
     size_t tx_buf_size;
     // Frames not yet handed to a transfer.
     struct tendril_list frames;
+    // A halt being cleared, and how many clears failed in a row: past
+    // MAX_ERRORS, the halt is left and frames fail.
     bool tx_clearing;
+    size_t tx_clear_failures;
 
     // Resubmits failed receive and interrupt transfers.
     struct tendril_timer retry_timer;
@@ -2183,12 +2186,19 @@ static int tx_submit(struct tendril_net *net, struct net_tx *tx) {
 static void tx_clear_done(void *ctx, int status) {
     struct tendril_net *net = ctx;
 
-    (void)status;
     net->tx_clearing = false;
+    if (status == TENDRIL_OK) {
+        net->tx_clear_failures = 0;
+    } else if (++net->tx_clear_failures > MAX_ERRORS) {
+        LOG_WARN("net: clearing a halt keeps failing (%s), giving up", tendril_status_str(status));
+    }
     tx_kick(net);
 }
 
 static void tx_clear(struct tendril_net *net) {
+    if (net->tx_clear_failures > MAX_ERRORS) {
+        return;
+    }
     net->tx_clearing = true;
     if (tendril_endpoint_clear_halt(net->out_ep, tx_clear_done, net) != TENDRIL_OK) {
         net->tx_clearing = false;
@@ -2249,7 +2259,9 @@ static void tx_done(struct tendril_transfer *xfer) {
     } else {
         frames_move(&completed, &tx->frames, status);
     }
-    if (status == TENDRIL_ERR_NO_DEVICE) {
+    if (status == TENDRIL_OK) {
+        net->tx_clear_failures = 0;
+    } else if (status == TENDRIL_ERR_NO_DEVICE) {
         net->stopped = true;
     } else if (tendril_endpoint_halts(net->out_ep, status) && !net->stopped
             && !net->tx_clearing) {

@@ -2512,12 +2512,22 @@ static void tx_kick(struct tendril_serial *port);
 static void tx_clear_done(void *ctx, int status) {
     struct tendril_serial *port = ctx;
 
-    (void)status;
     port->tx_clearing = false;
+    if (status == TENDRIL_OK) {
+        port->tx_clear_failures = 0;
+    } else if (++port->tx_clear_failures > MAX_ERRORS) {
+        LOG_WARN(
+            "serial: clearing a halt keeps failing (%s), giving up",
+            tendril_status_str(status)
+        );
+    }
     tx_kick(port);
 }
 
 static void tx_clear(struct tendril_serial *port) {
+    if (port->tx_clear_failures > MAX_ERRORS) {
+        return;
+    }
     port->tx_clearing = true;
     if (tendril_endpoint_clear_halt(port->out_ep, tx_clear_done, port) != TENDRIL_OK) {
         port->tx_clearing = false;
@@ -2530,7 +2540,9 @@ static void tx_done(struct tendril_transfer *xfer) {
     int st = xfer->status;
 
     port->writing = NULL;
-    if (tendril_endpoint_halts(port->out_ep, st)) {
+    if (st == TENDRIL_OK) {
+        port->tx_clear_failures = 0;
+    } else if (tendril_endpoint_halts(port->out_ep, st)) {
         tx_clear(port);
     }
     write_finish(port, w, st);
