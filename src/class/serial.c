@@ -1992,12 +1992,14 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
         clk = 11719;
         divisor = 0;
     }
-    if (clk / c->baud > 256) {
+    // The count nearest the rate, which rounding down could leave 2% fast.
+    uint32_t count = (clk + c->baud / 2) / c->baud;
+    if (count > 256) {
         // Under 46 baud, slower than the slowest prescaler reaches.
         op->status = TENDRIL_ERR_INVALID;
         return;
     }
-    uint8_t factor = (uint8_t)(256 - clk / c->baud);
+    uint8_t factor = (uint8_t)(256 - count);
     if (c->baud == 921600 && port->chip != CH_343) {
         divisor = 7;
         factor = 243;
