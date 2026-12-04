@@ -376,6 +376,12 @@ struct digitiser {
     size_t num_frame;
     size_t remaining;
     uint32_t frame_buttons;
+    // The contacts a digitiser that gives one to a report, with no Contact
+    // Count, gave so far, by Contact Identifier, and their applications.
+    struct tendril_hid_contact *tracked;
+    uint32_t *tracked_apps;
+    size_t tracked_room;
+    size_t num_tracked;
     // The applications whose last event had a contact in range or a button
     // down, and the pointer buttons each holds where it gives pointer events.
     uint32_t held[MAX_DIGITISERS];
@@ -1183,6 +1189,47 @@ static void digitiser_event(
     }
 }
 
+// The event gives every contact of the application still reported, one that
+// left for the last time.
+static void track_contact(struct tendril_hid *hid, uint32_t application, uint32_t buttons) {
+    struct digitiser *dig = hid->dig;
+    struct tendril_hid_contact *c = &dig->contacts[0];
+    contact_defaults(c, dig->seen[0], 0);
+    size_t i = 0;
+    while (i < dig->num_tracked
+        && (dig->tracked_apps[i] != application || dig->tracked[i].id != c->id)) {
+        i++;
+    }
+    if (i < dig->tracked_room) {
+        dig->tracked[i] = *c;
+        dig->tracked_apps[i] = application;
+        dig->num_tracked = MAX(dig->num_tracked, i + 1);
+    }
+    size_t n = 0;
+    for (size_t j = 0; j < dig->num_tracked; j++) {
+        if (dig->tracked_apps[j] == application) {
+            struct tendril_hid_contact t = dig->tracked[n];
+            uint32_t a = dig->tracked_apps[n];
+            dig->tracked[n] = dig->tracked[j];
+            dig->tracked_apps[n] = dig->tracked_apps[j];
+            dig->tracked[j] = t;
+            dig->tracked_apps[j] = a;
+            n++;
+        }
+    }
+    digitiser_event(hid, application, dig->tracked, n, buttons);
+    const uint32_t here = TENDRIL_HID_CONTACT_IN_RANGE | TENDRIL_HID_CONTACT_TIP;
+    for (size_t j = 0; j < dig->num_tracked; ) {
+        if (dig->tracked_apps[j] == application && (dig->tracked[j].flags & here) == 0) {
+            dig->num_tracked--;
+            dig->tracked[j] = dig->tracked[dig->num_tracked];
+            dig->tracked_apps[j] = dig->tracked_apps[dig->num_tracked];
+        } else {
+            j++;
+        }
+    }
+}
+
 static void process_digitiser(
     struct tendril_hid *hid,
     uint8_t id,
@@ -1254,6 +1301,10 @@ static void process_digitiser(
     }
 
     if (!counted) {
+        if (count == 1 && dig->tracked_room != 0 && (dig->seen[0] & SEEN_IDENTIFIER) != 0) {
+            track_contact(hid, application, buttons);
+            return;
+        }
         for (size_t i = 0; i < count; i++) {
             contact_defaults(&dig->contacts[i], dig->seen[i], i);
         }
@@ -1512,6 +1563,8 @@ static void digitiser_free(struct digitiser *dig) {
     tendril_free(dig->keys, dig->room * sizeof(size_t));
     tendril_free(dig->seen, dig->room);
     tendril_free(dig->frame, dig->frame_room * sizeof(struct tendril_hid_contact));
+    tendril_free(dig->tracked, dig->tracked_room * sizeof(struct tendril_hid_contact));
+    tendril_free(dig->tracked_apps, dig->tracked_room * sizeof(uint32_t));
     tendril_free(dig, sizeof(struct digitiser));
 }
 
@@ -1525,11 +1578,14 @@ static struct digitiser *digitiser_alloc(const struct tendril_hid_report_desc *r
     size_t num = MAX(rd->num_fields, (size_t)1);
     size_t *keys = tendril_zalloc(num * sizeof(size_t));
     size_t *per_report = tendril_zalloc(256 * sizeof(size_t));
+    bool *counted = tendril_zalloc(256 * sizeof(bool));
     size_t room = 1;
     size_t frame_room = 1;
-    if (keys == NULL || per_report == NULL) {
+    size_t tracked_room = 0;
+    if (keys == NULL || per_report == NULL || counted == NULL) {
         tendril_free(keys, num * sizeof(size_t));
         tendril_free(per_report, 256 * sizeof(size_t));
+        tendril_free(counted, 256 * sizeof(bool));
         return NULL;
     }
     for (size_t i = 0; i < rd->num_fields; i++) {
@@ -1552,13 +1608,30 @@ static struct digitiser *digitiser_alloc(const struct tendril_hid_report_desc *r
         for (size_t e = 0; e < f->count; e++) {
             if (tendril_hid_field_usage(f, e) == DIG_CONTACT_COUNT) {
                 frame_room = MAX(frame_room, (size_t)f->logical_max);
+                counted[f->report_id] = true;
+            }
+        }
+    }
+    // A report of one contact, with no Contact Count, keeps those it gives, as
+    // many as Contact Identifier goes up to.
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        if (keys[i] == not_contact || per_report[f->report_id] != 1 || counted[f->report_id]
+         || f->logical_max < 0) {
+            continue;
+        }
+        for (size_t e = 0; e < f->count; e++) {
+            if (tendril_hid_field_usage(f, e) == DIG_CONTACT_IDENTIFIER) {
+                tracked_room = MAX(tracked_room, (size_t)f->logical_max + 1);
             }
         }
     }
     tendril_free(keys, num * sizeof(size_t));
     tendril_free(per_report, 256 * sizeof(size_t));
+    tendril_free(counted, 256 * sizeof(bool));
     room = MIN(room, (size_t)TENDRIL_HID_MAX_CONTACTS);
     frame_room = MIN(MAX(frame_room, room), (size_t)TENDRIL_HID_MAX_CONTACTS);
+    tracked_room = MIN(tracked_room, (size_t)TENDRIL_HID_MAX_CONTACTS);
 
     struct digitiser *dig = tendril_zalloc(sizeof(struct digitiser));
     if (dig == NULL) {
@@ -1566,12 +1639,18 @@ static struct digitiser *digitiser_alloc(const struct tendril_hid_report_desc *r
     }
     dig->room = room;
     dig->frame_room = frame_room;
+    dig->tracked_room = tracked_room;
     dig->contacts = tendril_zalloc(room * sizeof(struct tendril_hid_contact));
     dig->keys = tendril_zalloc(room * sizeof(size_t));
     dig->seen = tendril_zalloc(room);
     dig->frame = tendril_zalloc(frame_room * sizeof(struct tendril_hid_contact));
-    if (dig->contacts == NULL || dig->keys == NULL || dig->seen == NULL
-     || dig->frame == NULL) {
+    if (tracked_room != 0) {
+        dig->tracked = tendril_zalloc(tracked_room * sizeof(struct tendril_hid_contact));
+        dig->tracked_apps = tendril_zalloc(tracked_room * sizeof(uint32_t));
+    }
+    bool tracking = tracked_room == 0 || (dig->tracked != NULL && dig->tracked_apps != NULL);
+    if (dig->contacts == NULL || dig->keys == NULL || dig->seen == NULL || dig->frame == NULL
+     || !tracking) {
         digitiser_free(dig);
         return NULL;
     }

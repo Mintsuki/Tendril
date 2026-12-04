@@ -1131,8 +1131,10 @@ link where it calls the class driver.
   its report descriptor has room for (the transducer collections of a report,
   and the logical maximum of Contact Count for a frame) up to
   `TENDRIL_HID_MAX_CONTACTS` (256), a frame that Contact Count spreads over
-  several reports put together first; a contact missing from an event is gone,
-  and `contacts` may be NULL where `num_contacts` is 0. Each contact has its
+  several reports put together first, and the contacts of a digitiser that
+  gives one to a report, with no Contact Count, kept by Contact Identifier
+  until each leaves; a contact missing from an event is gone, and `contacts`
+  may be NULL where `num_contacts` is 0. Each contact has its
   identifier (Contact Identifier, or its place in the event), its
   `TENDRIL_HID_CONTACT_*` flags (tip, in range, confident, barrel, secondary
   barrel, eraser, and invert, then which of its position, pressure, and size it
