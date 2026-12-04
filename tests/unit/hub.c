@@ -1079,6 +1079,62 @@ static void gone_in_setup(void) {
     fake_hc_remove(hc);
 }
 
+// A hub whose suspend the driver of its other interface refuses: its status
+// transfer, still outstanding, is left as it is.
+static const uint8_t hub_function_config[] = {
+    9, TENDRIL_DT_CONFIGURATION, 34, 0, 2, 1, 0, 0xe0, 0,
+    9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HUB, 0, 0, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 2, 0, 12,
+    9, TENDRIL_DT_INTERFACE, 1, 0, 0, TENDRIL_CLASS_VENDOR, 0, 0, 0
+};
+
+static bool refusing_probe(struct tendril_interface *intf) {
+    return tendril_interface_descriptor(intf)->interface_class == TENDRIL_CLASS_VENDOR
+        && tendril_interface_device(intf)->hub != NULL;
+}
+
+static void refusing_disconnect(struct tendril_interface *intf) {
+    (void)intf;
+}
+
+static bool refusing_suspend(struct tendril_interface *intf) {
+    (void)intf;
+    return false;
+}
+
+static struct tendril_driver refusing = {
+    .name = "refusing",
+    .probe = refusing_probe,
+    .disconnect = refusing_disconnect,
+    .suspend = refusing_suspend
+};
+
+static void suspend_refused(void) {
+    tendril_driver_register(&refusing);
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    hub.configs[0] = hub_function_config;
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    fake_hc_run(hc, 2000);
+    CHECK(fake_hc_settle(hc, 10000));
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    if (CHECK(h != NULL)) {
+        struct op op = { false, 0 };
+        size_t pending = fake_hc_pending();
+        size_t mine = h->pending;
+        CHECK(tendril_device_suspend(h, false, op_done, &op) == TENDRIL_ERR_BUSY);
+        CHECK(fake_hc_pending() == pending && h->pending == mine);
+        model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+        model_hub_plug(&hub, 2, &loop.device);
+        fake_hc_run(hc, 1000);
+        CHECK(fake_hc_settle(hc, 10000) && tendril_device_child(h, 2) != NULL);
+    }
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "wake_through_hub", wake_through_hub },
     { "suspend_hub", suspend_hub },
@@ -1103,7 +1159,8 @@ static const struct check_case cases[] = {
     { "translators", translators },
     { "tt_direction", tt_direction },
     { "tt_hold", tt_hold },
-    { "gone_in_setup", gone_in_setup }
+    { "gone_in_setup", gone_in_setup },
+    { "suspend_refused", suspend_refused }
 };
 
 int main(int argc, char **argv) {

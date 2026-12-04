@@ -911,7 +911,11 @@ void tendril_hub_resume(struct tendril_hub *hub) {
         return;
     }
     hub->status_errors = 0;
-    hub_status_submit(hub);
+    // A suspend refused after the hub's own part leaves the status transfer
+    // outstanding.
+    if (tendril_transfer_done(&hub->status_xfer)) {
+        hub_status_submit(hub);
+    }
     // Changes during the suspend, a child's remote wakeup among them, went
     // unreported.
     hc_lock(hc);
