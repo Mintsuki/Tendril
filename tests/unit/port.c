@@ -148,8 +148,12 @@ static void reset_failures(void) {
     replug(hc);
     fake_hc_run(hc, 3000);
     CHECK(glue_logged("port not enabled") && tendril_hc_port_device(hc, 1) == NULL);
-    p->reset_disables = false;
+    // Ended without saying so, and the port left disabled: it never ends.
     p->reset_quiet = true;
+    replug(hc);
+    fake_hc_run(hc, 3000);
+    CHECK(tendril_hc_port_device(hc, 1) == NULL);
+    p->reset_disables = false;
     replug(hc);
     CHECK(attached(hc));
     p->reset_quiet = false;
@@ -238,6 +242,36 @@ static void over_current(void) {
     fake_hc_remove(hc);
 }
 
+// Powered again after an over-current ten times in a row, the port waits up to
+// an hour before each time past the third.
+static bool repowered(void *ctx) {
+    (void)ctx;
+    return !fake_hc_port(1)->off;
+}
+
+static void over_current_backoff(void) {
+    struct tendril_hc *hc = start();
+    if (hc == NULL) {
+        return;
+    }
+    struct fake_hc_port *p = fake_hc_port(1);
+    for (size_t i = 0; i < 10; i++) {
+        p->over_current = true;
+        p->off = true;
+        p->enabled = false;
+        p->change |= TENDRIL_PORT_STAT_C_OVER_CURRENT;
+        fake_hc_changed(hc, 1);
+        fake_hc_run(hc, 200);
+        p->over_current = false;
+        p->change |= TENDRIL_PORT_STAT_C_OVER_CURRENT;
+        fake_hc_changed(hc, 1);
+        CHECK(fake_hc_run_until(hc, repowered, NULL, 2 * 3600000));
+        fake_hc_run(hc, 100);
+    }
+    CHECK(attached(hc));
+    fake_hc_remove(hc);
+}
+
 // The port disables itself, as after a babble: the device is attached again a
 // few times, then given up on.
 static void port_errors(void) {
@@ -309,6 +343,198 @@ static void status_hook(uint8_t port, struct tendril_port_status *st, void *ctx)
     (void)port;
     (void)ctx;
     st->status = (uint16_t)((st->status | set_bits) & ~clear_bits);
+}
+
+// Changes that come where they are not looked for, the status seen through a
+// hook: a link configuration error on a USB 2.0 port, a port disabled as its
+// connection settles, a suspended port that reads disabled, an over-current
+// that leaves the power on, and the power lost again as it comes back.
+static struct tendril_hc *edge_hc;
+static uint16_t edge_change;
+static uint16_t edge_drop;
+static uint16_t edge_set;
+static uint16_t edge_clear;
+static size_t edge_reads;
+static bool edge_powering_cut;
+
+// Adds `edge_change` to the next read's changes and drops `edge_drop`, and for
+// `edge_reads` reads sets `edge_set` and clears `edge_clear` in the status;
+// with `edge_powering_cut`, the next read while the port is powered again
+// shows no power.
+static void edge_hook(uint8_t port, struct tendril_port_status *st, void *ctx) {
+    (void)port;
+    (void)ctx;
+    st->change = (uint16_t)((st->change | edge_change) & ~edge_drop);
+    edge_change = 0;
+    edge_drop = 0;
+    if (edge_reads != 0) {
+        edge_reads--;
+        st->status = (uint16_t)((st->status | edge_set) & ~edge_clear);
+    }
+    if (edge_powering_cut && edge_hc->root.ports[0].state == PORT_POWERING) {
+        edge_powering_cut = false;
+        st->status &= (uint16_t)~TENDRIL_PORT_STAT_POWER;
+    }
+}
+
+static void edge_reset(void) {
+    edge_change = 0;
+    edge_drop = 0;
+    edge_set = 0;
+    edge_clear = 0;
+    edge_reads = 0;
+    edge_powering_cut = false;
+}
+
+static bool debouncing(void *ctx) {
+    (void)ctx;
+    return edge_hc->root.ports[0].state == PORT_DEBOUNCE;
+}
+
+static void status_edges(void) {
+    edge_reset();
+    struct tendril_hc *hc = start();
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (dev == NULL) {
+        return;
+    }
+    edge_hc = hc;
+    fake_hc_status_hook(edge_hook, NULL);
+    edge_change = TENDRIL_PORT_STAT_C_CONFIG_ERROR;
+    fake_hc_changed(hc, 1);
+    fake_hc_run(hc, 10);
+    CHECK(tendril_hc_port_device(hc, 1) == dev && !glue_logged("link configuration error"));
+    // Disabled while the connection settles.
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    fake_hc_plug(hc, 1, &loop.device);
+    CHECK(fake_hc_run_until(hc, debouncing, NULL, 1000));
+    edge_change = TENDRIL_PORT_STAT_C_ENABLE;
+    fake_hc_changed(hc, 1);
+    CHECK(attached(hc));
+    // Suspended, the port reads disabled but still suspended: kept.
+    dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        struct op op = { false, 0 };
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op)) == TENDRIL_OK);
+        edge_clear = TENDRIL_PORT_STAT_ENABLE;
+        edge_reads = 1;
+        fake_hc_changed(hc, 1);
+        fake_hc_run(hc, 10);
+        CHECK(!tendril_device_gone(dev) && tendril_device_suspended(dev));
+        op.done = false;
+        CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) == TENDRIL_OK);
+    }
+    // An over-current that leaves the power on, then ends.
+    struct fake_hc_port *p = fake_hc_port(1);
+    p->over_current = true;
+    p->change |= TENDRIL_PORT_STAT_C_OVER_CURRENT;
+    fake_hc_changed(hc, 1);
+    fake_hc_run(hc, 200);
+    CHECK(tendril_hc_port_device(hc, 1) == NULL);
+    p->over_current = false;
+    p->change |= TENDRIL_PORT_STAT_C_OVER_CURRENT;
+    fake_hc_changed(hc, 1);
+    fake_hc_run(hc, 1500);
+    CHECK(attached(hc));
+    // The power lost, and lost again just as it comes back.
+    edge_powering_cut = true;
+    p->off = true;
+    p->enabled = false;
+    fake_hc_changed(hc, 1);
+    fake_hc_run(hc, 500);
+    CHECK(!edge_powering_cut && attached(hc));
+    fake_hc_status_hook(NULL, NULL);
+    fake_hc_remove(hc);
+}
+
+// Suspends and resumes whose port shows a new connection, a resume that shows
+// no change, or two, and one that reads the port disabled but still suspended
+// before it comes back.
+static void pm_edges(void) {
+    edge_reset();
+    struct tendril_hc *hc = start();
+    if (hc == NULL) {
+        return;
+    }
+    edge_hc = hc;
+    fake_hc_status_hook(edge_hook, NULL);
+    struct op op = { false, 0 };
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        edge_change = TENDRIL_PORT_STAT_C_CONNECTION;
+        int st = finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op));
+        CHECK(st == TENDRIL_ERR_NO_DEVICE && attached(hc));
+    }
+    dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        op.done = false;
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op)) == TENDRIL_OK);
+        edge_change = TENDRIL_PORT_STAT_C_CONNECTION;
+        op.done = false;
+        CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) == TENDRIL_ERR_NO_DEVICE);
+        CHECK(attached(hc));
+    }
+    dev = tendril_hc_port_device(hc, 1);
+    for (size_t i = 0; dev != NULL && i < 3; i++) {
+        op.done = false;
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op)) == TENDRIL_OK);
+        switch (i) {
+            case 0: {
+                edge_drop = TENDRIL_PORT_STAT_C_SUSPEND;
+                break;
+            }
+            case 1: {
+                edge_change = TENDRIL_PORT_STAT_C_ENABLE;
+                break;
+            }
+            default: {
+                edge_set = TENDRIL_PORT_STAT_SUSPEND;
+                edge_clear = TENDRIL_PORT_STAT_ENABLE;
+                edge_reads = 1;
+                break;
+            }
+        }
+        op.done = false;
+        CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) == TENDRIL_OK);
+        CHECK(!tendril_device_suspended(dev) && edge_reads == 0);
+    }
+    fake_hc_status_hook(NULL, NULL);
+    fake_hc_remove(hc);
+}
+
+// A suspend and a reset that reach the port as it finds its device gone.
+static bool configure_called(void *ctx) {
+    return fake_hc_op_calls(FAKE_HC_OP_CONFIGURE) >= *(const size_t *)ctx;
+}
+
+static void pm_as_unplugged(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    struct op op = { false, 0 };
+    if (dev != NULL) {
+        fake_hc_plug(hc, 1, NULL);
+        tendril_device_ref(dev);
+        int st = finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op));
+        CHECK(st == TENDRIL_ERR_NO_DEVICE);
+        tendril_device_unref(dev);
+        fake_hc_plug(hc, 1, &loop.device);
+        CHECK(attached(hc));
+    }
+    // The reset's endpoints dropped, the port reset asked for as the port
+    // looks at the device's departure.
+    dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        size_t calls = fake_hc_op_calls(FAKE_HC_OP_CONFIGURE) + 1;
+        op.done = false;
+        CHECK(tendril_device_reset(dev, op_done, &op) == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, configure_called, &calls, 1000));
+        tendril_device_ref(dev);
+        fake_hc_plug(hc, 1, NULL);
+        CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_NO_DEVICE);
+        tendril_device_unref(dev);
+    }
+    fake_hc_remove(hc);
 }
 
 static void suspend_failures(void) {
@@ -425,7 +651,25 @@ static void device_resets(void) {
 }
 
 // Two devices plugged in at once take turns at the default address, and the
-// controller goes while one waits for its turn and the other resets.
+// controller goes while one waits for its turn and the other resets; then the
+// same with three.
+static struct model_loop third;
+
+static bool middle_queued(void *ctx) {
+    (void)ctx;
+    struct tendril_port *middle = &edge_hc->root.ports[1];
+    struct tendril_port *last = &edge_hc->root.ports[2];
+    return edge_hc->enum_port == &edge_hc->root.ports[0] && list_linked(&middle->enum_node)
+        && last->enum_node.next == &middle->enum_node;
+}
+
+static bool second_queued(void *ctx) {
+    (void)ctx;
+    struct tendril_port *port = &edge_hc->root.ports[1];
+    return port->state == PORT_WAIT_ENUM && list_linked(&port->enum_node)
+        && edge_hc->enum_port == &edge_hc->root.ports[0];
+}
+
 static void enumeration_turns(void) {
     struct tendril_hc *hc = add(2);
     if (hc == NULL) {
@@ -435,6 +679,23 @@ static void enumeration_turns(void) {
     fake_hc_plug(hc, 1, &loop.device);
     fake_hc_plug(hc, 2, &other.device);
     CHECK(fake_hc_run_until(hc, resetting, NULL, 2000));
+    edge_hc = hc;
+    CHECK(fake_hc_run_until(hc, second_queued, NULL, 2000));
+    fake_hc_remove(hc);
+    // Three, the middle one plugged in last: as the controller goes, the slot
+    // passes to the third, the middle one still waiting behind it.
+    hc = add(3);
+    if (hc == NULL) {
+        return;
+    }
+    model_loop_init(&other, TENDRIL_SPEED_FULL);
+    model_loop_init(&third, TENDRIL_SPEED_FULL);
+    fake_hc_plug(hc, 1, &loop.device);
+    fake_hc_plug(hc, 3, &other.device);
+    fake_hc_run(hc, 50);
+    fake_hc_plug(hc, 2, &third.device);
+    edge_hc = hc;
+    CHECK(fake_hc_run_until(hc, middle_queued, NULL, 2000));
     fake_hc_remove(hc);
 }
 
@@ -443,9 +704,13 @@ static const struct check_case cases[] = {
     { "reset_failures", reset_failures },
     { "enumeration_failures", enumeration_failures },
     { "over_current", over_current },
+    { "over_current_backoff", over_current_backoff },
     { "port_errors", port_errors },
     { "kicks", kicks },
     { "wake_and_resume", wake_and_resume },
+    { "status_edges", status_edges },
+    { "pm_edges", pm_edges },
+    { "pm_as_unplugged", pm_as_unplugged },
     { "suspend_failures", suspend_failures },
     { "resume_failures", resume_failures },
     { "device_resets", device_resets },
