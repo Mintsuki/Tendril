@@ -2947,6 +2947,7 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
                     lun->removable ? ", removable" : ""
                 );
                 lun->tries = 0;
+                lun->ready_deadline = 0;
                 if (block_device(lun)) {
                     probe_test(lun);
                 } else {
@@ -2954,8 +2955,15 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
                 }
                 return;
             }
-            if (v != V_FAIL && ++lun->tries < PROBE_TRIES) {
-                probe_inquiry(lun);
+            // A unit busy or becoming ready is asked again as TEST UNIT READY
+            // asks it, and one that failed otherwise after as long.
+            if ((v == V_WAIT || v == V_START) && wait_ready(lun)) {
+                return;
+            }
+            if (v != V_FAIL && v != V_WAIT && v != V_START && ++lun->tries < PROBE_TRIES) {
+                hc_lock(msc->hc);
+                tendril_timer_arm(msc->hc, &lun->timer, READY_POLL_MS * NS_PER_MS);
+                hc_unlock(msc->hc);
                 return;
             }
             LOG_WARN("MSC: LUN %u: INQUIRY failed: %s", lun->number, tendril_status_str(st));
@@ -3484,6 +3492,10 @@ static void lun_cmd_done(struct msc_cmd *cmd) {
 static void lun_timer_work(struct tendril_work *work) {
     struct tendril_msc_lun *lun = CONTAINER_OF(work, struct tendril_msc_lun, timer.work);
     if (lun->msc->stopped) {
+        return;
+    }
+    if (lun->probing && lun->step == LUN_INQUIRY) {
+        probe_inquiry(lun);
         return;
     }
     if (lun->probing) {
