@@ -49,13 +49,13 @@
 #define EP_BULK_OUT 0x02
 #define EP_INTR_IN 0x83
 #define EP_UAS_COMMAND 0x04
-#define EP_UAS_COMMAND_BROKEN 0x84
 #define EP_UAS_STATUS 0x85
 #define EP_UAS_DATA_IN 0x86
 #define EP_UAS_DATA_OUT 0x07
 #define EP_UAS_EXTRA_IN 0x88
 #define EP_UAS_EXTRA_OUT 0x09
 #define EP_UAS_EXTRA_INTR 0x8a
+#define EP_UAS_EXTRA_LAST 0x0b
 
 #define SUBCLASS_UFI 0x04
 #define SUBCLASS_SCSI 0x06
@@ -185,21 +185,21 @@ static bool takes(struct model_msc_fault *f) {
 
 // Arms the faults of a command arriving.
 static void begin(struct model_msc *m, uint8_t opcode) {
-    m->active = 0;
-    m->status_stalls = 0;
+    m->cur.active = 0;
+    m->cur.status_stalls = 0;
     for (size_t i = 0; i < m->num_faults; i++) {
         struct model_msc_fault *f = &m->faults[i];
         if (f->kind < MODEL_MSC_FAULT_MAX_LUN_STALL
          && (f->opcode == MODEL_MSC_ANY || f->opcode == opcode)
          && takes(f)) {
-            m->active |= (uint32_t)1 << i;
+            m->cur.active |= (uint32_t)1 << i;
         }
     }
 }
 
 static struct model_msc_fault *active(struct model_msc *m, int kind) {
     for (size_t i = 0; i < m->num_faults; i++) {
-        if ((m->active & (uint32_t)1 << i) != 0 && m->faults[i].kind == kind) {
+        if ((m->cur.active & (uint32_t)1 << i) != 0 && m->faults[i].kind == kind) {
             return &m->faults[i];
         }
     }
@@ -219,21 +219,22 @@ static struct model_msc_fault *request_fault(struct model_msc *m, int kind) {
 // The status stage stalls this time.
 static bool status_stalls(struct model_msc *m) {
     struct model_msc_fault *f = active(m, MODEL_MSC_FAULT_STATUS_STALL);
-    if (f == NULL || (f->value != 0 && m->status_stalls >= f->value)) {
+    if (f == NULL || (f->value != 0 && m->cur.status_stalls >= f->value)) {
         return false;
     }
-    m->status_stalls++;
+    m->cur.status_stalls++;
     return true;
 }
 
 // SCSI
 
 static bool cdrom_mode(const struct model_msc *m) {
-    return (m->layout & MODEL_MSC_AUTO_CDROM) != 0 && m->device.configuration == 1;
+    return (m->layout & MODEL_MSC_AUTO_CDROM) != 0 && m->device.configuration == 1
+        && !m->first_config_disk;
 }
 
 static bool unit_exists(const struct model_msc *m) {
-    return m->lun < m->num_luns && (m->lun == 0 || !cdrom_mode(m));
+    return m->cur.lun < m->num_luns && (m->cur.lun == 0 || !cdrom_mode(m));
 }
 
 static size_t sense_data(
@@ -261,14 +262,14 @@ static size_t sense_data(
 }
 
 static void set_sense(struct model_msc *m, uint8_t key, uint8_t asc, uint8_t ascq) {
-    m->good = false;
-    m->scsi_status = STATUS_CHECK;
-    m->status = 1;
-    m->key = key;
-    m->asc = asc;
-    m->ascq = ascq;
+    m->cur.good = false;
+    m->cur.scsi_status = STATUS_CHECK;
+    m->cur.status = 1;
+    m->cur.key = key;
+    m->cur.asc = asc;
+    m->cur.ascq = ascq;
     if (unit_exists(m)) {
-        struct model_msc_lun *u = &m->luns[m->lun];
+        struct model_msc_lun *u = &m->luns[m->cur.lun];
         u->sense_key = key;
         u->sense_asc = asc;
         u->sense_ascq = ascq;
@@ -277,9 +278,9 @@ static void set_sense(struct model_msc *m, uint8_t key, uint8_t asc, uint8_t asc
 
 static void fail(struct model_msc *m, uint8_t key, uint8_t asc, uint8_t ascq) {
     set_sense(m, key, asc, ascq);
-    m->dir = DIR_NONE;
-    m->dev_len = 0;
-    m->disk = false;
+    m->cur.dir = DIR_NONE;
+    m->cur.dev_len = 0;
+    m->cur.disk = false;
 }
 
 // A failure in the data stage, after the command was taken.
@@ -288,11 +289,11 @@ static void late_fail(struct model_msc *m) {
 }
 
 static void reply(struct model_msc *m, const uint8_t *data, size_t size, size_t alloc) {
-    size_t n = smaller(smaller(size, alloc), sizeof(m->buf));
-    memcpy(m->buf, data, n);
-    m->dir = DIR_IN;
-    m->dev_len = n;
-    m->disk = false;
+    size_t n = smaller(smaller(size, alloc), sizeof(m->cur.buf));
+    memcpy(m->cur.buf, data, n);
+    m->cur.dir = DIR_IN;
+    m->cur.dev_len = n;
+    m->cur.disk = false;
 }
 
 static void put_string(uint8_t *out, const char *s, size_t n) {
@@ -302,7 +303,7 @@ static void put_string(uint8_t *out, const char *s, size_t n) {
 
 static void inquiry(struct model_msc *m, struct model_msc_lun *u) {
     uint8_t d[36] = { 0 };
-    if ((m->cdb[1] & 0x01) != 0) {
+    if ((m->cur.cdb[1] & 0x01) != 0) {
         fail(m, KEY_ILLEGAL_REQUEST, 0x24, 0x00);
         return;
     }
@@ -323,7 +324,7 @@ static void inquiry(struct model_msc *m, struct model_msc_lun *u) {
         put_string(d + 16, u->product, 16);
         put_string(d + 32, u->revision, 4);
     }
-    reply(m, d, smaller(sizeof(d), m->inquiry_length), get_be16(m->cdb + 3));
+    reply(m, d, smaller(sizeof(d), m->inquiry_length), get_be16(m->cur.cdb + 3));
     if (u != NULL && m->inquiry_ua && u->ua) {
         set_sense(m, KEY_UNIT_ATTENTION, u->ua_asc, u->ua_ascq);
     }
@@ -350,30 +351,33 @@ static void request_sense(struct model_msc *m, struct model_msc_lun *u) {
         u->sense_ascq = 0;
     }
     size_t n = sense_data(m, key, asc, ascq, d);
-    reply(m, d, smaller(n, m->sense_length), m->cdb[4]);
+    reply(m, d, smaller(n, m->sense_length), m->cur.cdb[4]);
 }
 
 static void report_luns(struct model_msc *m) {
-    uint8_t d[8 + 8 * (MODEL_MSC_LUNS + 2)] = { 0 };
+    uint8_t d[512] = { 0 };
+    size_t units = m->num_luns + m->report_extra;
     size_t n = 0;
-    for (size_t i = 0; i < m->num_luns; i++) {
+    for (size_t i = 0; i < units && 8 + 8 * (n + 5) <= sizeof(d); i++) {
         uint8_t *e = d + 8 + 8 * n++;
         e[0] = m->flat_luns ? (uint8_t)(0x40 | i >> 8) : 0x00;
         e[1] = (uint8_t)i;
     }
     if (m->odd_luns) {
-        // A unit behind another, then unit 0 again.
-        d[8 + 8 * n + 1] = 0x01;
-        d[8 + 8 * n + 2] = 0x01;
-        n += 2;
+        // Logical unit addressing, a unit behind another, a second level, and
+        // unit 0 again.
+        d[8 + 8 * n] = 0x80;
+        d[8 + 8 * (n + 1) + 2] = 0x01;
+        d[8 + 8 * (n + 2) + 7] = 0x01;
+        n += 4;
     }
     put_be32(d, (uint32_t)(8 * n));
-    reply(m, d, 8 + 8 * n, get_be32(m->cdb + 6));
+    reply(m, d, 8 + 8 * n, get_be32(m->cur.cdb + 6));
 }
 
 static void mode_sense(struct model_msc *m, struct model_msc_lun *u) {
     uint8_t d[28] = { 0 };
-    bool ten = m->cdb[0] == OP_MODE_SENSE10;
+    bool ten = m->cur.cdb[0] == OP_MODE_SENSE10;
     if ((ten && m->no_mode_sense10) || (!ten && m->no_mode_sense6)) {
         fail(m, KEY_ILLEGAL_REQUEST, 0x20, 0x00);
         return;
@@ -388,17 +392,17 @@ static void mode_sense(struct model_msc *m, struct model_msc_lun *u) {
     if (ten) {
         put_be16(d, (uint16_t)(n - 2));
         d[3] = wp;
-        reply(m, d, n, get_be16(m->cdb + 7));
+        reply(m, d, n, get_be16(m->cur.cdb + 7));
     } else {
         d[0] = (uint8_t)(n - 1);
         d[2] = wp;
-        reply(m, d, n, m->cdb[4]);
+        reply(m, d, n, m->cur.cdb[4]);
     }
 }
 
 static void start_stop(struct model_msc *m, struct model_msc_lun *u) {
-    bool start = (m->cdb[4] & 0x01) != 0;
-    bool load_eject = (m->cdb[4] & 0x02) != 0;
+    bool start = (m->cur.cdb[4] & 0x01) != 0;
+    bool load_eject = (m->cur.cdb[4] & 0x02) != 0;
     u->starts++;
     if (start) {
         u->start_required = false;
@@ -421,7 +425,7 @@ static void format_capacities(struct model_msc *m, struct model_msc_lun *u) {
     d[9] = (uint8_t)(u->block_size >> 16);
     d[10] = (uint8_t)(u->block_size >> 8);
     d[11] = (uint8_t)u->block_size;
-    reply(m, d, sizeof(d), get_be16(m->cdb + 7));
+    reply(m, d, sizeof(d), get_be16(m->cur.cdb + 7));
 }
 
 static uint32_t reported_block_size(const struct model_msc_lun *u) {
@@ -446,11 +450,11 @@ static void capacity16(struct model_msc *m, struct model_msc_lun *u) {
     uint8_t d[32] = { 0 };
     put_be64(d, u->blocks - 1);
     put_be32(d + 8, reported_block_size(u));
-    reply(m, d, sizeof(d), get_be32(m->cdb + 10));
+    reply(m, d, sizeof(d), get_be32(m->cur.cdb + 10));
 }
 
 static void read_write(struct model_msc *m, struct model_msc_lun *u) {
-    const uint8_t *cdb = m->cdb;
+    const uint8_t *cdb = m->cur.cdb;
     bool write = cdb[0] == OP_WRITE10 || cdb[0] == OP_WRITE12 || cdb[0] == OP_WRITE16;
     uint64_t lba;
     uint64_t count;
@@ -486,12 +490,12 @@ static void read_write(struct model_msc *m, struct model_msc_lun *u) {
     } else {
         u->reads++;
     }
-    m->disk = true;
-    m->lba = lba;
-    m->dir = write ? DIR_OUT : DIR_IN;
-    m->dev_len = (size_t)count * u->block_size;
+    m->cur.disk = true;
+    m->cur.lba = lba;
+    m->cur.dir = write ? DIR_OUT : DIR_IN;
+    m->cur.dev_len = (size_t)count * u->block_size;
     if (u->change_after != 0 && --u->change_after == 0) {
-        model_msc_change(m, m->lun, !u->change_removes);
+        model_msc_change(m, m->cur.lun, !u->change_removes);
     }
 }
 
@@ -534,29 +538,29 @@ static bool ready(struct model_msc *m, struct model_msc_lun *u) {
     return true;
 }
 
-// Runs the command block in m->cdb on unit m->lun: its outcome, and the data
-// it would move.
+// Runs the command block in m->cur.cdb on unit m->cur.lun: its outcome, and
+// the data it would move.
 static void execute(struct model_msc *m) {
-    const uint8_t *cdb = m->cdb;
+    const uint8_t *cdb = m->cur.cdb;
     uint8_t op = cdb[0];
     struct model_msc_fault *f;
 
-    m->good = true;
-    m->scsi_status = STATUS_GOOD;
-    m->status = 0;
-    m->dir = DIR_NONE;
-    m->dev_len = 0;
-    m->disk = false;
-    m->key = KEY_NO_SENSE;
-    m->asc = 0;
-    m->ascq = 0;
+    m->cur.good = true;
+    m->cur.scsi_status = STATUS_GOOD;
+    m->cur.status = 0;
+    m->cur.dir = DIR_NONE;
+    m->cur.dev_len = 0;
+    m->cur.disk = false;
+    m->cur.key = KEY_NO_SENSE;
+    m->cur.asc = 0;
+    m->cur.ascq = 0;
     m->commands++;
     m->counts[op]++;
     f = active(m, MODEL_MSC_FAULT_STATUS);
     if (f != NULL) {
-        m->good = false;
-        m->status = 1;
-        m->scsi_status = (uint8_t)f->value;
+        m->cur.good = false;
+        m->cur.status = 1;
+        m->cur.scsi_status = (uint8_t)f->value;
         return;
     }
     f = active(m, MODEL_MSC_FAULT_SENSE);
@@ -564,7 +568,7 @@ static void execute(struct model_msc *m) {
         fail(m, (uint8_t)(f->value >> 16), (uint8_t)(f->value >> 8), (uint8_t)f->value);
         return;
     }
-    struct model_msc_lun *u = unit_exists(m) ? &m->luns[m->lun] : NULL;
+    struct model_msc_lun *u = unit_exists(m) ? &m->luns[m->cur.lun] : NULL;
     switch (op) {
         case OP_INQUIRY: {
             inquiry(m, u);
@@ -659,30 +663,30 @@ static void execute(struct model_msc *m) {
 // Takes the command just executed into its data stage.
 static void prepare(struct model_msc *m) {
     struct model_msc_fault *f = active(m, MODEL_MSC_FAULT_DATA_SHORT);
-    if (f != NULL && m->dev_len > f->bytes) {
-        m->dev_len = f->bytes;
+    if (f != NULL && m->cur.dev_len > f->bytes) {
+        m->cur.dev_len = f->bytes;
     }
-    m->dev_pos = 0;
-    m->moved = 0;
-    m->host_pos = 0;
-    m->mismatch = false;
+    m->cur.dev_pos = 0;
+    m->cur.moved = 0;
+    m->cur.host_pos = 0;
+    m->cur.mismatch = false;
 }
 
 static void disk_read(struct model_msc *m, uint8_t *out, size_t n) {
     if (n == 0) {
         return;
     }
-    struct model_msc_lun *u = &m->luns[m->lun];
+    struct model_msc_lun *u = &m->luns[m->cur.lun];
     size_t bs = u->block_size;
-    uint64_t lba = m->lba + m->dev_pos / bs;
-    size_t off = m->dev_pos % bs;
+    uint64_t lba = m->cur.lba + m->cur.dev_pos / bs;
+    size_t off = m->cur.dev_pos % bs;
     while (n != 0) {
         size_t k = smaller(n, bs - off);
         if (lba < u->store_blocks) {
             memcpy(out, u->store + (size_t)lba * bs + off, k);
         } else {
             for (size_t i = 0; i < k; i++) {
-                out[i] = model_msc_pattern(m->lun, lba, off + i);
+                out[i] = model_msc_pattern(m->cur.lun, lba, off + i);
             }
         }
         out += k;
@@ -696,10 +700,10 @@ static void disk_write(struct model_msc *m, const uint8_t *in, size_t n) {
     if (n == 0) {
         return;
     }
-    struct model_msc_lun *u = &m->luns[m->lun];
+    struct model_msc_lun *u = &m->luns[m->cur.lun];
     size_t bs = u->block_size;
-    uint64_t lba = m->lba + m->dev_pos / bs;
-    size_t off = m->dev_pos % bs;
+    uint64_t lba = m->cur.lba + m->cur.dev_pos / bs;
+    size_t off = m->cur.dev_pos % bs;
     while (n != 0) {
         size_t k = smaller(n, bs - off);
         if (lba < u->store_blocks) {
@@ -722,40 +726,58 @@ static size_t data_fault(struct model_msc *m, size_t n, int *st) {
         return n;
     }
     *st = stall != NULL ? TENDRIL_ERR_STALL : TENDRIL_ERR_IO;
-    return smaller(n, f->bytes > m->dev_pos ? f->bytes - m->dev_pos : 0);
+    return smaller(n, f->bytes > m->cur.dev_pos ? f->bytes - m->cur.dev_pos : 0);
+}
+
+static int bbb_status(struct model_msc *m, uint8_t *data, size_t length, size_t *actual);
+
+static void end_data(struct model_msc *m) {
+    m->cur.phase = PHASE_STATUS;
+    m->data_stages++;
+}
+
+// Fails the command once its data has moved, where a fault says so.
+static void sense_late(struct model_msc *m) {
+    struct model_msc_fault *f = active(m, MODEL_MSC_FAULT_SENSE_LATE);
+    if (f != NULL && m->cur.good) {
+        set_sense(m, (uint8_t)(f->value >> 16), (uint8_t)(f->value >> 8), (uint8_t)f->value);
+    }
 }
 
 // An IN transfer of the data stage. Bulk-Only's ends once the host has had all
 // it asked for in its CBW; the others' with the transfer.
 static int data_in(struct model_msc *m, uint8_t *data, size_t length, size_t *actual, bool bbb) {
     int st;
+    if (bbb && active(m, MODEL_MSC_FAULT_CSW_AS_DATA) != NULL) {
+        return bbb_status(m, data, length, actual);
+    }
     if (active(m, MODEL_MSC_FAULT_DATA_PENDING) != NULL) {
         m->hung = true;
         return MODEL_PENDING;
     }
-    size_t left = m->dir == DIR_IN && !m->mismatch ? m->dev_len - m->dev_pos : 0;
+    size_t left = m->cur.dir == DIR_IN && !m->cur.mismatch ? m->cur.dev_len - m->cur.dev_pos : 0;
     size_t n = data_fault(m, smaller(length, left), &st);
-    if (m->disk) {
+    if (m->cur.disk) {
         disk_read(m, data, n);
     } else {
-        memcpy(data, m->buf + m->dev_pos, n);
+        memcpy(data, m->cur.buf + m->cur.dev_pos, n);
     }
-    m->dev_pos += n;
-    m->moved += n;
-    m->host_pos += n;
+    m->cur.dev_pos += n;
+    m->cur.moved += n;
+    m->cur.host_pos += n;
     *actual = n;
     if (st != TENDRIL_OK) {
         late_fail(m);
-        m->phase = PHASE_STATUS;
+        end_data(m);
         return st;
     }
     if (n < length) {
         // Bulk-Only 1.0, 6.7.2 and 6.7.3: a short packet, or a STALL.
-        m->phase = PHASE_STATUS;
+        end_data(m);
         return n == 0 || m->stall_short ? TENDRIL_ERR_STALL : TENDRIL_OK;
     }
-    if (!bbb || m->host_pos >= m->host_len) {
-        m->phase = PHASE_STATUS;
+    if (!bbb || m->cur.host_pos >= m->cur.host_len) {
+        end_data(m);
     }
     return TENDRIL_OK;
 }
@@ -772,40 +794,44 @@ static int data_out(
         m->hung = true;
         return MODEL_PENDING;
     }
-    bool wanted = m->dir == DIR_OUT && !m->mismatch && m->dev_len != 0;
-    if (m->mismatch || (!wanted && !m->take_unwanted)) {
+    bool wanted = m->cur.dir == DIR_OUT && !m->cur.mismatch && m->cur.dev_len != 0;
+    if (m->cur.mismatch || (!wanted && !m->take_unwanted)) {
         // Bulk-Only 1.0, 6.7.9 and 6.7.10.
-        m->phase = PHASE_STATUS;
+        end_data(m);
         return TENDRIL_ERR_STALL;
     }
-    size_t n = wanted ? smaller(length, m->dev_len - m->dev_pos) : 0;
+    size_t n = wanted ? smaller(length, m->cur.dev_len - m->cur.dev_pos) : 0;
     size_t kept = data_fault(m, n, &st);
     size_t taken = st == TENDRIL_OK ? length : kept;
-    if (m->disk) {
+    if (m->cur.disk) {
         disk_write(m, data, kept);
     }
-    m->dev_pos += kept;
-    m->moved += kept;
-    m->host_pos += taken;
+    m->cur.dev_pos += kept;
+    m->cur.moved += kept;
+    m->cur.host_pos += taken;
     *actual = taken;
     if (st != TENDRIL_OK) {
         late_fail(m);
-        m->phase = PHASE_STATUS;
+        end_data(m);
         return st;
     }
-    if (!bbb || m->host_pos >= m->host_len) {
-        m->phase = PHASE_STATUS;
+    if (!bbb || m->cur.host_pos >= m->cur.host_len) {
+        end_data(m);
     }
     return TENDRIL_OK;
 }
 
 static void transport_reset(struct model_msc *m) {
-    m->phase = PHASE_IDLE;
+    m->cur.phase = PHASE_IDLE;
     m->hung = false;
     m->needs_reset = false;
     m->iu_count = 0;
-    m->strays = 0;
+    m->cur.strays = 0;
+    m->tm_repeats = 0;
     m->uas_command_hold = false;
+    for (size_t i = 0; i < MODEL_MSC_TAGS; i++) {
+        m->tasks[i].used = false;
+    }
 }
 
 // The Bulk-Only Mass Storage Reset, or CBI's command block reset.
@@ -851,30 +877,30 @@ static int bbb_command(struct model_msc *m, const uint8_t *data, size_t length) 
     if (active(m, MODEL_MSC_FAULT_COMMAND_IO) != NULL) {
         return TENDRIL_ERR_IO;
     }
-    m->tag = get_le32(data + 4);
-    m->host_len = get_le32(data + 8);
-    m->host_in = (data[12] & 0x80) != 0;
-    m->lun = data[13] & 0x0f;
-    memset(m->cdb, 0, sizeof(m->cdb));
-    memcpy(m->cdb, data + 15, data[14]);
+    m->cur.tag = get_le32(data + 4);
+    m->cur.host_len = get_le32(data + 8);
+    m->cur.host_in = (data[12] & 0x80) != 0;
+    m->cur.lun = data[13] & 0x0f;
+    memset(m->cur.cdb, 0, sizeof(m->cur.cdb));
+    memcpy(m->cur.cdb, data + 15, data[14]);
     execute(m);
     prepare(m);
     // Bulk-Only 1.0, 6.7: the thirteen cases.
-    if (m->host_len == 0) {
-        if (m->dev_len != 0) {
-            m->status = 2;
+    if (m->cur.host_len == 0) {
+        if (m->cur.dev_len != 0) {
+            m->cur.status = 2;
         }
-        m->phase = PHASE_STATUS;
+        m->cur.phase = PHASE_STATUS;
         return TENDRIL_OK;
     }
-    if (m->dev_len != 0 && (m->dir == DIR_IN) != m->host_in) {
-        m->status = 2;
-        m->mismatch = true;
-    } else if (m->dev_len > m->host_len) {
-        m->status = 2;
-        m->dev_len = m->host_len;
+    if (m->cur.dev_len != 0 && (m->cur.dir == DIR_IN) != m->cur.host_in) {
+        m->cur.status = 2;
+        m->cur.mismatch = true;
+    } else if (m->cur.dev_len > m->cur.host_len) {
+        m->cur.status = 2;
+        m->cur.dev_len = m->cur.host_len;
     }
-    m->phase = PHASE_DATA;
+    m->cur.phase = PHASE_DATA;
     return TENDRIL_OK;
 }
 
@@ -889,20 +915,21 @@ static int bbb_status(struct model_msc *m, uint8_t *data, size_t length, size_t 
         return TENDRIL_ERR_STALL;
     }
     if (active(m, MODEL_MSC_FAULT_STATUS_IO) != NULL) {
-        m->phase = PHASE_IDLE;
+        m->cur.phase = PHASE_IDLE;
         return TENDRIL_ERR_IO;
     }
+    sense_late(m);
     f = active(m, MODEL_MSC_FAULT_CSW_SIGNATURE);
     put_le32(csw, f != NULL ? f->value : CSW_SIGNATURE);
     f = active(m, MODEL_MSC_FAULT_CSW_TAG);
-    put_le32(csw + 4, f != NULL ? ~m->tag : m->tag);
+    put_le32(csw + 4, f != NULL ? ~m->cur.tag : m->cur.tag);
     f = active(m, MODEL_MSC_FAULT_CSW_RESIDUE);
-    put_le32(csw + 8, f != NULL ? f->value : (uint32_t)(m->host_len - m->moved));
+    put_le32(csw + 8, f != NULL ? f->value : (uint32_t)(m->cur.host_len - m->cur.moved));
     f = active(m, MODEL_MSC_FAULT_CSW_STATUS);
-    csw[12] = f != NULL ? (uint8_t)f->value : m->status;
+    csw[12] = f != NULL ? (uint8_t)f->value : m->cur.status;
     f = active(m, MODEL_MSC_FAULT_STATUS_SHORT);
     *actual = give(data, length, csw, f != NULL ? smaller(f->bytes, sizeof(csw)) : sizeof(csw));
-    m->phase = PHASE_IDLE;
+    m->cur.phase = PHASE_IDLE;
     return TENDRIL_OK;
 }
 
@@ -920,22 +947,22 @@ static int bbb_transfer(
         return MODEL_PENDING;
     }
     if (address == EP_BULK_OUT) {
-        if (m->phase == PHASE_IDLE) {
+        if (m->cur.phase == PHASE_IDLE) {
             int st = bbb_command(m, data, length);
             if (st == TENDRIL_OK) {
                 *actual = length;
             }
             return st;
         }
-        if (m->phase == PHASE_DATA && !m->host_in) {
+        if (m->cur.phase == PHASE_DATA && !m->cur.host_in) {
             return data_out(m, data, length, actual, true);
         }
         return TENDRIL_ERR_STALL;
     }
-    if (m->phase == PHASE_DATA && m->host_in) {
+    if (m->cur.phase == PHASE_DATA && m->cur.host_in) {
         return data_in(m, data, length, actual, true);
     }
-    if (m->phase == PHASE_STATUS) {
+    if (m->cur.phase == PHASE_STATUS) {
         return bbb_status(m, data, length, actual);
     }
     return MODEL_PENDING;
@@ -959,7 +986,7 @@ static int cbi_command(struct model_msc *m, const uint8_t *data, size_t length, 
     }
     begin(m, data[0]);
     if (active(m, MODEL_MSC_FAULT_COMMAND_STALL) != NULL) {
-        m->phase = PHASE_IDLE;
+        m->cur.phase = PHASE_IDLE;
         return TENDRIL_ERR_STALL;
     }
     if (active(m, MODEL_MSC_FAULT_COMMAND_PENDING) != NULL) {
@@ -969,18 +996,18 @@ static int cbi_command(struct model_msc *m, const uint8_t *data, size_t length, 
     if (active(m, MODEL_MSC_FAULT_COMMAND_IO) != NULL) {
         return TENDRIL_ERR_IO;
     }
-    memset(m->cdb, 0, sizeof(m->cdb));
-    memcpy(m->cdb, data, smaller(length, sizeof(m->cdb)));
-    m->lun = m->subclass == SUBCLASS_UFI ? (size_t)(m->cdb[1] >> 5) : 0;
+    memset(m->cur.cdb, 0, sizeof(m->cur.cdb));
+    memcpy(m->cur.cdb, data, smaller(length, sizeof(m->cur.cdb)));
+    m->cur.lun = m->subclass == SUBCLASS_UFI ? (size_t)(m->cur.cdb[1] >> 5) : 0;
     execute(m);
     prepare(m);
     *actual = length;
     // CBI 1.1, 2.3.2.1.
-    if (!m->good && m->adsc_stall) {
-        m->phase = PHASE_IDLE;
+    if (!m->cur.good && m->adsc_stall) {
+        m->cur.phase = PHASE_IDLE;
         return TENDRIL_ERR_STALL;
     }
-    m->phase = PHASE_DATA;
+    m->cur.phase = PHASE_DATA;
     return TENDRIL_OK;
 }
 
@@ -995,16 +1022,16 @@ static int cbi_interrupt(struct model_msc *m, uint8_t *data, size_t length, size
         return TENDRIL_ERR_STALL;
     }
     if (active(m, MODEL_MSC_FAULT_STATUS_IO) != NULL) {
-        m->phase = PHASE_IDLE;
+        m->cur.phase = PHASE_IDLE;
         return TENDRIL_ERR_IO;
     }
     // CBI 1.1, 3.4.3.1: UFI reports ASC and ASCQ, the others a status.
     if (m->subclass == SUBCLASS_UFI) {
-        b[0] = m->good ? 0x00 : m->asc;
-        b[1] = m->good ? 0x00 : m->ascq;
+        b[0] = m->cur.good ? 0x00 : m->cur.asc;
+        b[1] = m->cur.good ? 0x00 : m->cur.ascq;
     } else {
         b[0] = 0x00;
-        b[1] = m->status;
+        b[1] = m->cur.status;
     }
     f = active(m, MODEL_MSC_FAULT_CSW_STATUS);
     if (f != NULL) {
@@ -1016,7 +1043,7 @@ static int cbi_interrupt(struct model_msc *m, uint8_t *data, size_t length, size
     }
     f = active(m, MODEL_MSC_FAULT_STATUS_SHORT);
     *actual = give(data, length, b, f != NULL ? smaller(f->bytes, sizeof(b)) : sizeof(b));
-    m->phase = PHASE_IDLE;
+    m->cur.phase = PHASE_IDLE;
     return TENDRIL_OK;
 }
 
@@ -1031,12 +1058,12 @@ static int cbi_transfer(
         return MODEL_PENDING;
     }
     if (address == EP_INTR_IN) {
-        if (m->wire != MODEL_MSC_CBI || m->phase == PHASE_IDLE) {
+        if (m->wire != MODEL_MSC_CBI || m->cur.phase == PHASE_IDLE) {
             return MODEL_PENDING;
         }
         return cbi_interrupt(m, data, length, actual);
     }
-    if (m->phase != PHASE_DATA) {
+    if (m->cur.phase != PHASE_DATA) {
         return TENDRIL_ERR_STALL;
     }
     if (address == EP_BULK_IN) {
@@ -1046,6 +1073,10 @@ static int cbi_transfer(
 }
 
 // UAS
+
+static bool streams(const struct model_msc *m) {
+    return m->device.speed >= TENDRIL_SPEED_SUPER && m->stream_exp != 0;
+}
 
 static void queue_iu(struct model_msc *m, const uint8_t *iu, size_t size, bool final) {
     if (m->iu_count == MODEL_MSC_IUS) {
@@ -1058,29 +1089,43 @@ static void queue_iu(struct model_msc *m, const uint8_t *iu, size_t size, bool f
     m->iu_count++;
 }
 
+// Gives an IU to the host: in the status pipe's queue, or with streams on the
+// command's own stream.
+static void emit(struct model_msc *m, const uint8_t *iu, size_t size, bool final) {
+    if (!streams(m)) {
+        queue_iu(m, iu, size, final);
+        return;
+    }
+    memcpy(m->cur.iu, iu, size);
+    m->cur.iu_size = size;
+    m->cur.iu_final = final;
+    m->cur.iu_ready = true;
+}
+
 static void uas_response(struct model_msc *m, uint16_t tag, uint8_t code, bool final) {
     uint8_t iu[8] = { IU_RESPONSE };
     put_be16(iu + 2, tag);
     iu[7] = code;
-    queue_iu(m, iu, sizeof(iu), final);
+    emit(m, iu, sizeof(iu), final);
 }
 
 // The sense IU ending the command.
 static void uas_finish(struct model_msc *m) {
     uint8_t iu[16 + 18] = { IU_SENSE };
     size_t n = 16;
-    put_be16(iu + 2, (uint16_t)m->tag);
-    iu[6] = m->scsi_status;
-    if (m->scsi_status == STATUS_CHECK) {
-        size_t len = sense_data(m, m->key, m->asc, m->ascq, iu + 16);
+    sense_late(m);
+    put_be16(iu + 2, (uint16_t)m->cur.tag);
+    iu[6] = m->cur.scsi_status;
+    if (m->cur.scsi_status == STATUS_CHECK) {
+        size_t len = sense_data(m, m->cur.key, m->cur.asc, m->cur.ascq, iu + 16);
         put_be16(iu + 14, (uint16_t)len);
         n += len;
         if (unit_exists(m)) {
-            m->luns[m->lun].sense_key = KEY_NO_SENSE;
+            m->luns[m->cur.lun].sense_key = KEY_NO_SENSE;
         }
     }
-    queue_iu(m, iu, n, true);
-    m->phase = PHASE_STATUS;
+    emit(m, iu, n, true);
+    m->cur.phase = PHASE_STATUS;
 }
 
 // Drops the IUs of tag `tag`, or every one for 0.
@@ -1098,10 +1143,20 @@ static void drop_ius(struct model_msc *m, uint16_t tag) {
     m->iu_count = kept;
 }
 
+// With streams: the command of tag `tag` ends, or for 0 those of unit `lun`.
+static void drop_tasks(struct model_msc *m, uint16_t tag, size_t lun) {
+    for (size_t i = 0; i < MODEL_MSC_TAGS; i++) {
+        if ((tag != 0 && i == tag) || (tag == 0 && m->tasks[i].lun == lun)) {
+            m->tasks[i].used = false;
+        }
+    }
+}
+
 static int uas_task(struct model_msc *m, const uint8_t *iu, size_t length, size_t *actual) {
     uint16_t tag = get_be16(iu + 2);
     uint16_t target = get_be16(iu + 6);
     bool aborting = iu[4] == TM_ABORT_TASK;
+    size_t lun = iu[8] == 0 ? iu[9] : MODEL_MSC_LUNS;
     *actual = length;
     m->tm_requests++;
     m->tm_function = iu[4];
@@ -1109,29 +1164,112 @@ static int uas_task(struct model_msc *m, const uint8_t *iu, size_t length, size_
         return TENDRIL_ERR_STALL;
     }
     // Whatever the function, the command's faults are over.
-    m->active = 0;
+    m->cur.active = 0;
     m->hung = false;
-    m->strays = 0;
+    m->cur.strays = 0;
     m->uas_command_hold = false;
-    if (request_fault(m, MODEL_MSC_FAULT_TM_STRAY) == NULL) {
+    struct model_msc_fault *f = NULL;
+    if (streams(m)) {
+        drop_tasks(m, aborting ? target : 0, lun);
+    } else {
+        f = request_fault(m, MODEL_MSC_FAULT_TM_STRAY);
+    }
+    if (!streams(m) && f == NULL) {
         drop_ius(m, aborting ? target : 0);
+    } else if (f != NULL && f->value != 0) {
+        uas_response(m, (uint16_t)(tag ^ 0x8000), RC_COMPLETE, false);
     }
-    if (!aborting || target == m->tag) {
-        m->phase = PHASE_IDLE;
+    if (!aborting || target == m->cur.tag) {
+        m->cur.phase = PHASE_IDLE;
     }
-    if (!aborting && m->ua_on_reset) {
-        size_t lun = iu[8] == 0 ? iu[9] : MODEL_MSC_LUNS;
-        if (lun < m->num_luns) {
-            model_msc_unit_attention(m, lun, 0x29, 0x03);
-        }
+    if (!aborting && m->ua_on_reset && lun < m->num_luns) {
+        model_msc_unit_attention(m, lun, 0x29, 0x03);
     }
     if (request_fault(m, MODEL_MSC_FAULT_TM_PENDING) != NULL) {
-        m->hung = true;
+        m->hung = !streams(m);
         return TENDRIL_OK;
     }
-    struct model_msc_fault *f = request_fault(m, MODEL_MSC_FAULT_TM_FAIL);
+    f = request_fault(m, MODEL_MSC_FAULT_TM_SHORT);
+    if (f != NULL && !streams(m)) {
+        memset(m->tm_iu, 0, sizeof(m->tm_iu));
+        m->tm_iu[0] = IU_RESPONSE;
+        put_be16(m->tm_iu + 2, tag);
+        m->tm_repeats = f->value;
+        m->tm_bytes = smaller(f->bytes, sizeof(m->tm_iu));
+        return TENDRIL_OK;
+    }
+    f = request_fault(m, MODEL_MSC_FAULT_TM_FAIL);
+    if (streams(m)) {
+        memset(&m->cur, 0, sizeof(struct model_msc_command));
+        m->cur.used = true;
+        m->cur.tag = tag;
+    }
     uas_response(m, tag, f != NULL ? (uint8_t)f->value : RC_COMPLETE, false);
+    if (streams(m) && tag < MODEL_MSC_TAGS) {
+        m->tasks[tag] = m->cur;
+    }
     return TENDRIL_OK;
+}
+
+// A command IU taken: its outcome, or the IUs that lead to its data.
+static void uas_accept(struct model_msc *m, const uint8_t *iu, uint16_t tag) {
+    m->cur.used = true;
+    m->cur.tag = tag;
+    m->cur.strays = 0;
+    m->cur.ready = false;
+    m->cur.iu_ready = false;
+    m->cur.held = false;
+    // Single level LUNs, by the peripheral device or flat space method.
+    if (iu[8] == 0) {
+        m->cur.lun = iu[9];
+    } else if (iu[8] >> 6 == 1) {
+        m->cur.lun = (size_t)(iu[8] & 0x3f) << 8 | iu[9];
+    } else {
+        m->cur.lun = MODEL_MSC_LUNS;
+    }
+    memcpy(m->cur.cdb, iu + 16, sizeof(m->cur.cdb));
+    struct model_msc_fault *f = active(m, MODEL_MSC_FAULT_RESPONSE);
+    if (f != NULL) {
+        m->cur.phase = PHASE_IDLE;
+        uas_response(m, tag, (uint8_t)f->value, true);
+        return;
+    }
+    f = active(m, MODEL_MSC_FAULT_STRAY);
+    if (f != NULL) {
+        m->cur.strays = f->value != 0 ? f->value : 1;
+    }
+    execute(m);
+    prepare(m);
+    m->cur.host_len = SIZE_MAX;
+    f = active(m, MODEL_MSC_FAULT_READY_WRONG);
+    if (!m->cur.good || m->cur.dev_len == 0) {
+        if (f != NULL && f->value == 2 && !streams(m)) {
+            uint8_t ready_iu[4] = { IU_READ_READY };
+            put_be16(ready_iu + 2, tag);
+            queue_iu(m, ready_iu, sizeof(ready_iu), false);
+        }
+        uas_finish(m);
+        return;
+    }
+    bool in = m->cur.dir == DIR_IN;
+    if (streams(m)) {
+        m->cur.ready = m->ready_with_streams || f != NULL;
+    } else {
+        if (f != NULL && f->value == 0) {
+            in = !in;
+        }
+        uint8_t ready_iu[4] = { in ? IU_READ_READY : IU_WRITE_READY };
+        put_be16(ready_iu + 2, tag);
+        queue_iu(m, ready_iu, sizeof(ready_iu), false);
+        if (f != NULL && f->value == 1) {
+            queue_iu(m, ready_iu, sizeof(ready_iu), false);
+        }
+    }
+    m->cur.phase = PHASE_DATA;
+    if (active(m, MODEL_MSC_FAULT_DATA_ABORT) != NULL) {
+        late_fail(m);
+        uas_finish(m);
+    }
 }
 
 static int uas_command(struct model_msc *m, const uint8_t *iu, size_t length, size_t *actual) {
@@ -1147,16 +1285,18 @@ static int uas_command(struct model_msc *m, const uint8_t *iu, size_t length, si
     }
     m->uas_command_hold = false;
     m->hung = false;
-    if (iu[0] != IU_COMMAND || length < 32) {
-        *actual = length;
+    *actual = length;
+    if (iu[0] != IU_COMMAND || length < 32 || tag >= MODEL_MSC_TAGS) {
         uas_response(m, tag, RC_INVALID_IU, false);
         return TENDRIL_OK;
     }
     begin(m, iu[16]);
     if (active(m, MODEL_MSC_FAULT_COMMAND_STALL) != NULL) {
+        *actual = 0;
         return TENDRIL_ERR_STALL;
     }
     if (active(m, MODEL_MSC_FAULT_COMMAND_IO) != NULL) {
+        *actual = 0;
         return TENDRIL_ERR_IO;
     }
     if (active(m, MODEL_MSC_FAULT_COMMAND_PENDING) != NULL) {
@@ -1164,70 +1304,52 @@ static int uas_command(struct model_msc *m, const uint8_t *iu, size_t length, si
         m->uas_hold_tag = tag;
         return MODEL_PENDING;
     }
-    *actual = length;
-    m->tag = tag;
-    // Single level LUNs, by the peripheral device or flat space method.
-    if (iu[8] == 0) {
-        m->lun = iu[9];
-    } else if (iu[8] >> 6 == 1) {
-        m->lun = (size_t)(iu[8] & 0x3f) << 8 | iu[9];
-    } else {
-        m->lun = MODEL_MSC_LUNS;
+    uas_accept(m, iu, tag);
+    if (streams(m)) {
+        m->tasks[tag] = m->cur;
     }
-    memcpy(m->cdb, iu + 16, sizeof(m->cdb));
-    struct model_msc_fault *f = active(m, MODEL_MSC_FAULT_RESPONSE);
-    if (f != NULL) {
-        m->phase = PHASE_IDLE;
-        uas_response(m, tag, (uint8_t)f->value, true);
-        return TENDRIL_OK;
-    }
-    f = active(m, MODEL_MSC_FAULT_STRAY);
-    if (f != NULL) {
-        m->strays = f->value != 0 ? f->value : 1;
-    }
-    execute(m);
-    prepare(m);
-    m->host_len = SIZE_MAX;
-    if (m->good && m->dev_len != 0) {
-        bool in = m->dir == DIR_IN;
-        f = active(m, MODEL_MSC_FAULT_READY_WRONG);
-        if (f != NULL && f->value == 0) {
-            in = !in;
-        }
-        uint8_t ready_iu[4] = { in ? IU_READ_READY : IU_WRITE_READY };
-        put_be16(ready_iu + 2, tag);
-        queue_iu(m, ready_iu, sizeof(ready_iu), false);
-        if (f != NULL && f->value == 1) {
-            queue_iu(m, ready_iu, sizeof(ready_iu), false);
-        }
-        m->phase = PHASE_DATA;
-        if (active(m, MODEL_MSC_FAULT_DATA_ABORT) != NULL) {
-            late_fail(m);
-            uas_finish(m);
-        }
-        return TENDRIL_OK;
-    }
-    uas_finish(m);
     return TENDRIL_OK;
 }
 
+// What the status pipe has: strays first, then the IUs of the command under
+// way, or with streams of the stream's.
 static int uas_status(struct model_msc *m, uint8_t *data, size_t length, size_t *actual) {
+    const uint8_t *iu = m->cur.iu;
+    size_t n = m->cur.iu_size;
+    bool final = m->cur.iu_final;
     if (m->hung) {
         return MODEL_PENDING;
     }
-    if (m->strays != 0) {
+    if (m->cur.strays != 0) {
         uint8_t stray[16] = { IU_SENSE };
-        put_be16(stray + 2, (uint16_t)(m->tag ^ 0x8000));
-        m->strays--;
+        put_be16(stray + 2, (uint16_t)(m->cur.tag ^ 0x8000));
+        m->cur.strays--;
         *actual = give(data, length, stray, sizeof(stray));
         return TENDRIL_OK;
     }
-    if (m->iu_count == 0) {
+    if (m->cur.ready) {
+        uint8_t ready_iu[4] = { m->cur.dir == DIR_IN ? IU_READ_READY : IU_WRITE_READY };
+        put_be16(ready_iu + 2, (uint16_t)m->cur.tag);
+        m->cur.ready = false;
+        *actual = give(data, length, ready_iu, sizeof(ready_iu));
+        return TENDRIL_OK;
+    }
+    if (!streams(m) && m->iu_count == 0 && m->tm_repeats != 0) {
+        m->tm_repeats--;
+        *actual = give(data, length, m->tm_iu, m->tm_bytes);
+        return TENDRIL_OK;
+    }
+    if (!streams(m)) {
+        if (m->iu_count == 0) {
+            return MODEL_PENDING;
+        }
+        iu = m->ius[m->iu_head];
+        n = m->iu_sizes[m->iu_head];
+        final = m->iu_final[m->iu_head];
+    } else if (!m->cur.iu_ready) {
         return MODEL_PENDING;
     }
-    size_t i = m->iu_head;
-    size_t n = m->iu_sizes[i];
-    if (m->iu_final[i]) {
+    if (final) {
         if (active(m, MODEL_MSC_FAULT_STATUS_PENDING) != NULL) {
             m->hung = true;
             return MODEL_PENDING;
@@ -1243,13 +1365,17 @@ static int uas_status(struct model_msc *m, uint8_t *data, size_t length, size_t 
             n = smaller(n, f->bytes);
         }
     }
-    *actual = give(data, length, m->ius[i], n);
-    m->iu_head = (i + 1) % MODEL_MSC_IUS;
-    m->iu_count--;
+    *actual = give(data, length, iu, n);
+    if (streams(m)) {
+        m->cur.used = false;
+    } else {
+        m->iu_head = (m->iu_head + 1) % MODEL_MSC_IUS;
+        m->iu_count--;
+    }
     return TENDRIL_OK;
 }
 
-static int uas_transfer(
+static int uas_data(
     struct model_msc *m,
     uint8_t address,
     uint8_t *data,
@@ -1257,32 +1383,65 @@ static int uas_transfer(
     size_t *actual
 ) {
     int st;
-    switch (address) {
-        case EP_UAS_COMMAND: {
-            return uas_command(m, data, length, actual);
-        }
-        case EP_UAS_STATUS: {
-            return uas_status(m, data, length, actual);
-        }
-        case EP_UAS_DATA_IN: {
-            if (m->hung || m->phase != PHASE_DATA) {
-                return MODEL_PENDING;
-            }
-            st = data_in(m, data, length, actual, false);
-            break;
-        }
-        default: {
-            if (m->hung || m->phase != PHASE_DATA) {
-                return MODEL_PENDING;
-            }
-            st = data_out(m, data, length, actual, false);
-            break;
-        }
+    if (m->hung || m->cur.phase != PHASE_DATA) {
+        return MODEL_PENDING;
     }
-    if (st != MODEL_PENDING && m->phase != PHASE_DATA) {
+    if (address == EP_UAS_DATA_IN) {
+        st = data_in(m, data, length, actual, false);
+    } else {
+        st = data_out(m, data, length, actual, false);
+    }
+    if (st != MODEL_PENDING && m->cur.phase != PHASE_DATA) {
         uas_finish(m);
     }
     return st;
+}
+
+// A transfer on stream `stream`, of the command of that tag.
+static int uas_stream(
+    struct model_msc *m,
+    uint8_t address,
+    uint16_t stream,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    int st;
+    if (stream >= MODEL_MSC_TAGS || !m->tasks[stream].used) {
+        return MODEL_PENDING;
+    }
+    bool hung = m->hung;
+    m->cur = m->tasks[stream];
+    m->hung = m->cur.held;
+    if (address == EP_UAS_STATUS) {
+        st = uas_status(m, data, length, actual);
+    } else {
+        st = uas_data(m, address, data, length, actual);
+    }
+    m->cur.held = m->hung;
+    m->tasks[stream] = m->cur;
+    m->hung = hung;
+    return st;
+}
+
+static int uas_transfer(
+    struct model_msc *m,
+    uint8_t address,
+    uint16_t stream,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    if (address == EP_UAS_COMMAND) {
+        return uas_command(m, data, length, actual);
+    }
+    if (stream != 0) {
+        return uas_stream(m, address, stream, data, length, actual);
+    }
+    if (address == EP_UAS_STATUS) {
+        return uas_status(m, data, length, actual);
+    }
+    return uas_data(m, address, data, length, actual);
 }
 
 // Operations
@@ -1323,10 +1482,24 @@ static int msc_control(
     struct model_msc *m = model->ctx;
     uint8_t type = setup->request_type;
     bool in = (type & TENDRIL_DIR_IN) != 0;
+    if (type == (TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_INTERFACE)
+     && setup->request == TENDRIL_REQ_SET_INTERFACE
+     && setup->index < 8
+     && setup->value < 4
+     && (m->hold_settings & (uint32_t)1 << (setup->index * 4 + setup->value)) != 0) {
+        return MODEL_PENDING;
+    }
     if (type == (TENDRIL_DIR_IN | TENDRIL_TYPE_VENDOR | TENDRIL_RECIP_DEVICE)
      && setup->request == REQ_SHUTTLE) {
         static const uint8_t answer[] = { 0x01, 0x00 };
+        if (m->held_request == REQ_SHUTTLE) {
+            return MODEL_PENDING;
+        }
         m->shuttle_requests++;
+        if (request_fault(m, MODEL_MSC_FAULT_SHUTTLE_PENDING) != NULL) {
+            m->held_request = REQ_SHUTTLE;
+            return MODEL_PENDING;
+        }
         if (request_fault(m, MODEL_MSC_FAULT_SHUTTLE_STALL) != NULL) {
             return TENDRIL_ERR_STALL;
         }
@@ -1335,7 +1508,7 @@ static int msc_control(
     }
     if ((type & TENDRIL_TYPE_MASK) != TENDRIL_TYPE_CLASS
      || (type & TENDRIL_RECIP_MASK) != TENDRIL_RECIP_INTERFACE
-     || setup->index != 0) {
+     || setup->index != m->msc_interface) {
         return TENDRIL_ERR_STALL;
     }
     bool bbb = m->wire == MODEL_MSC_BBB || m->wire == MODEL_MSC_UAS;
@@ -1374,13 +1547,15 @@ static int msc_transfer(
     size_t *actual
 ) {
     struct model_msc *m = model->ctx;
-    (void)stream;
+    if (m->pause) {
+        return MODEL_PENDING;
+    }
     switch (address) {
         case EP_UAS_COMMAND:
         case EP_UAS_STATUS:
         case EP_UAS_DATA_IN:
         case EP_UAS_DATA_OUT: {
-            return uas_transfer(m, address, data, length, actual);
+            return uas_transfer(m, address, stream, data, length, actual);
         }
         default: {
             break;
@@ -1409,6 +1584,7 @@ static const struct model_ops msc_ops = { msc_control, msc_transfer, msc_reset }
 // Descriptors
 
 static size_t put_interface(
+    const struct model_msc *m,
     uint8_t *p,
     uint8_t alt,
     uint8_t num_endpoints,
@@ -1416,26 +1592,40 @@ static size_t put_interface(
     uint8_t protocol
 ) {
     const uint8_t d[] = {
-        9, TENDRIL_DT_INTERFACE, 0, alt, num_endpoints, TENDRIL_CLASS_MASS_STORAGE, subclass,
-        protocol, 0
+        9, TENDRIL_DT_INTERFACE, m->msc_interface, alt, num_endpoints,
+        TENDRIL_CLASS_MASS_STORAGE, subclass, protocol, 0
     };
     memcpy(p, d, sizeof(d));
     return sizeof(d);
 }
 
+// An endpoint, which at SuperSpeed takes a companion, of 2^`streams_exp`
+// streams for bulk.
 static size_t put_endpoint(
+    struct model_msc *m,
     uint8_t *p,
     uint8_t address,
     uint8_t type,
-    size_t max_packet,
-    uint8_t interval
+    uint8_t streams_exp
 ) {
+    bool ss = m->device.speed >= TENDRIL_SPEED_SUPER;
+    bool bulk = type == TENDRIL_ENDPOINT_XFER_BULK;
+    size_t max_packet = 2;
+    uint8_t interval = 0;
+    if (bulk && ss) {
+        max_packet = 1024;
+    } else if (bulk) {
+        max_packet = m->device.speed == TENDRIL_SPEED_HIGH ? 512 : 64;
+    } else {
+        interval = m->device.speed >= TENDRIL_SPEED_HIGH ? 4 : 1;
+    }
     const uint8_t d[] = {
         7, TENDRIL_DT_ENDPOINT, address, type, (uint8_t)max_packet, (uint8_t)(max_packet >> 8),
-        interval
+        interval, 6, TENDRIL_DT_SS_ENDPOINT_COMPANION, 0, bulk ? streams_exp : 0,
+        bulk ? 0 : (uint8_t)max_packet, 0
     };
     memcpy(p, d, sizeof(d));
-    return sizeof(d);
+    return ss ? sizeof(d) : 7;
 }
 
 static size_t put_pipe(uint8_t *p, uint8_t id) {
@@ -1444,59 +1634,123 @@ static size_t put_pipe(uint8_t *p, uint8_t id) {
     return sizeof(d);
 }
 
+// The vendor interface of MODEL_MSC_SECOND_INTERFACE.
+static size_t put_vendor_interface(const struct model_msc *m, uint8_t *c) {
+    size_t n = 0;
+    for (size_t alt = 0; alt < 2; alt++) {
+        const uint8_t d[] = {
+            9, TENDRIL_DT_INTERFACE, (uint8_t)(m->msc_interface ^ 1), (uint8_t)alt, 0, 0xff, 0,
+            0, 0
+        };
+        memcpy(c + n, d, sizeof(d));
+        n += sizeof(d);
+    }
+    return n;
+}
+
+// A UAS pipe's endpoint, which goes the wrong way where `flip` says so, and
+// its pipe usage descriptor.
+static size_t put_pipe_endpoint(
+    struct model_msc *m,
+    uint8_t *c,
+    uint8_t address,
+    bool flip,
+    uint8_t id,
+    uint8_t streams_exp
+) {
+    uint8_t to = flip ? (uint8_t)(address ^ 0x80) : address;
+    size_t n = put_endpoint(m, c, to, TENDRIL_ENDPOINT_XFER_BULK, streams_exp);
+    if ((m->layout & MODEL_MSC_UAS_NO_PIPES) == 0) {
+        n += put_pipe(c + n, id);
+    }
+    return n;
+}
+
 static void build_config(struct model_msc *m, uint8_t *c, uint8_t value) {
-    bool high = m->device.speed == TENDRIL_SPEED_HIGH;
-    size_t mps = high ? 512 : 64;
+    const uint8_t bulk = TENDRIL_ENDPOINT_XFER_BULK;
+    bool second = (m->layout & MODEL_MSC_SECOND_INTERFACE) != 0;
+    uint8_t protocol = m->protocol;
     size_t n = 9;
+    if (value == 1 && m->first_config_unknown) {
+        protocol = 0xff;
+    }
     uint8_t alt = 0;
     memset(c, 0, MODEL_MSC_CONFIG);
+    if (second && m->msc_interface != 0) {
+        n += put_vendor_interface(m, c + n);
+    }
     if ((m->layout & MODEL_MSC_ALT_FIRST) != 0) {
-        n += put_interface(c + n, alt++, 0, m->subclass, m->alt0_protocol);
+        n += put_interface(m, c + n, alt++, 0, m->subclass, m->alt0_protocol);
+    }
+    if ((m->layout & MODEL_MSC_VENDOR_ALT) != 0) {
+        const uint8_t d[] = { 9, TENDRIL_DT_INTERFACE, m->msc_interface, alt++, 0, 0xff, 0, 0, 0 };
+        memcpy(c + n, d, sizeof(d));
+        n += sizeof(d);
     }
     if (m->wire != MODEL_MSC_UAS || (m->layout & MODEL_MSC_UAS_ONLY) == 0) {
         bool intr = m->wire == MODEL_MSC_CBI;
+        bool in = (m->layout & MODEL_MSC_NO_BULK_IN) == 0;
         bool out = (m->layout & MODEL_MSC_NO_BULK_OUT) == 0;
-        uint8_t num_endpoints = (uint8_t)(1 + (out ? 1 : 0) + (intr ? 1 : 0));
-        n += put_interface(c + n, alt++, num_endpoints, m->subclass, m->protocol);
-        n += put_endpoint(c + n, EP_BULK_IN, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
+        uint8_t num_endpoints = (uint8_t)((in ? 1 : 0) + (out ? 1 : 0) + (intr ? 1 : 0));
+        n += put_interface(m, c + n, alt++, num_endpoints, m->subclass, protocol);
+        if (in) {
+            n += put_endpoint(m, c + n, EP_BULK_IN, bulk, 0);
+        }
         if (out) {
-            n += put_endpoint(c + n, EP_BULK_OUT, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
+            n += put_endpoint(m, c + n, EP_BULK_OUT, bulk, 0);
         }
         if (intr) {
-            n += put_endpoint(c + n, EP_INTR_IN, TENDRIL_ENDPOINT_XFER_INT, 2, high ? 4 : 1);
+            n += put_endpoint(m, c + n, EP_INTR_IN, TENDRIL_ENDPOINT_XFER_INT, 0);
         }
     }
     if (m->wire == MODEL_MSC_UAS) {
         bool broken = (m->layout & MODEL_MSC_UAS_BROKEN) != 0;
         bool extra = (m->layout & MODEL_MSC_UAS_EXTRA) != 0;
-        uint8_t command = broken ? EP_UAS_COMMAND_BROKEN : EP_UAS_COMMAND;
-        n += put_interface(c + n, alt++, extra ? 7 : 4, SUBCLASS_SCSI, PROTO_UAS);
+        uint8_t flip = m->uas_flip;
+        n += put_interface(m, c + n, alt++, extra ? 8 : 4, SUBCLASS_SCSI, PROTO_UAS);
         if (extra) {
-            n += put_endpoint(c + n, EP_UAS_EXTRA_INTR, TENDRIL_ENDPOINT_XFER_INT, 8, 4);
+            n += put_endpoint(m, c + n, EP_UAS_EXTRA_INTR, TENDRIL_ENDPOINT_XFER_INT, 0);
+            n += put_endpoint(m, c + n, EP_UAS_EXTRA_OUT, bulk, 0);
         }
-        n += put_endpoint(c + n, command, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
-        n += put_pipe(c + n, 1);
+        n += put_pipe_endpoint(m, c + n, EP_UAS_COMMAND, broken, 1, 0);
         if (extra) {
-            n += put_endpoint(c + n, EP_UAS_EXTRA_IN, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
+            // Pipe usage descriptors too short, and of IDs no pipe has.
+            static const uint8_t odd[] = {
+                3, DT_PIPE_USAGE, 2, 4, DT_PIPE_USAGE, 0, 0, 4, DT_PIPE_USAGE, 5, 0
+            };
+            n += put_endpoint(m, c + n, EP_UAS_EXTRA_IN, bulk, 0);
+            memcpy(c + n, odd, sizeof(odd));
+            n += sizeof(odd);
         }
-        n += put_endpoint(c + n, EP_UAS_STATUS, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
-        n += put_pipe(c + n, 2);
-        n += put_endpoint(c + n, EP_UAS_DATA_IN, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
-        n += put_pipe(c + n, 3);
-        n += put_endpoint(c + n, EP_UAS_DATA_OUT, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
-        n += put_pipe(c + n, 4);
+        n += put_pipe_endpoint(
+            m, c + n, EP_UAS_STATUS, (flip & MODEL_MSC_FLIP_STATUS) != 0, 2, m->stream_exp
+        );
+        n += put_pipe_endpoint(
+            m, c + n, EP_UAS_DATA_IN, (flip & MODEL_MSC_FLIP_DATA_IN) != 0, 3, m->stream_exp
+        );
+        n += put_pipe_endpoint(
+            m, c + n, EP_UAS_DATA_OUT, (flip & MODEL_MSC_FLIP_DATA_OUT) != 0, 4, m->stream_exp
+        );
         if (extra) {
-            n += put_endpoint(c + n, EP_UAS_EXTRA_OUT, TENDRIL_ENDPOINT_XFER_BULK, mps, 0);
+            n += put_endpoint(m, c + n, EP_UAS_EXTRA_LAST, bulk, 0);
         }
+    }
+    if ((m->layout & MODEL_MSC_ALT_LAST) != 0) {
+        const uint8_t d[] = { 9, TENDRIL_DT_INTERFACE, m->msc_interface, alt, 0, 0xff, 0, 0, 0 };
+        memcpy(c + n, d, sizeof(d));
+        n += sizeof(d);
+    }
+    if (second && m->msc_interface == 0) {
+        n += put_vendor_interface(m, c + n);
     }
     c[0] = 9;
     c[1] = TENDRIL_DT_CONFIGURATION;
     c[2] = (uint8_t)n;
     c[3] = (uint8_t)(n >> 8);
-    c[4] = 1;
+    c[4] = second ? 2 : 1;
     c[5] = value;
     c[7] = 0x80;
-    c[8] = 50;
+    c[8] = m->max_power[value - 1];
 }
 
 static void build(struct model_msc *m) {
@@ -1518,6 +1772,12 @@ void model_msc_init(struct model_msc *msc, int wire, int speed) {
     };
     memset(msc, 0, sizeof(struct model_msc));
     memcpy(msc->device_desc, device_desc, sizeof(device_desc));
+    if (speed >= TENDRIL_SPEED_SUPER) {
+        // USB 3.2, and endpoint 0's 512-byte packets.
+        msc->device_desc[2] = 0x20;
+        msc->device_desc[3] = 0x03;
+        msc->device_desc[7] = 9;
+    }
     msc->wire = wire;
     msc->subclass = SUBCLASS_SCSI;
     switch (wire) {
@@ -1535,6 +1795,9 @@ void model_msc_init(struct model_msc *msc, int wire, int speed) {
         }
     }
     msc->alt0_protocol = 0xff;
+    msc->stream_exp = 5;
+    msc->max_power[0] = 50;
+    msc->max_power[1] = 50;
     msc->max_lun = -1;
     msc->inquiry_length = 36;
     msc->sense_length = 18;

@@ -33,6 +33,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <tendril/msc.h>
+#include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/check.h>
 #include <host/exercise.h>
@@ -234,7 +235,20 @@ static void fill(uint8_t *out, size_t size, uint8_t seed) {
     }
 }
 
-// Reads blocks of unit `n` and checks them against the device's.
+// Reads blocks of unit `n` into `out` and checks them against the device's.
+static bool read_into(
+    struct tendril_hc *hc,
+    struct model_msc *m,
+    size_t n,
+    uint64_t lba,
+    size_t count,
+    uint8_t *out
+) {
+    memset(out, 0xee, count * m->luns[n].block_size);
+    int st = run_io(hc, seen.luns[n], TENDRIL_MSC_READ, lba, count, out);
+    return st == TENDRIL_OK && same(m, n, lba, count, out);
+}
+
 static bool read_back(
     struct tendril_hc *hc,
     struct model_msc *m,
@@ -242,9 +256,7 @@ static bool read_back(
     uint64_t lba,
     size_t count
 ) {
-    memset(buf, 0xee, count * m->luns[n].block_size);
-    int st = run_io(hc, seen.luns[n], TENDRIL_MSC_READ, lba, count, buf);
-    return st == TENDRIL_OK && same(m, n, lba, count, buf);
+    return read_into(hc, m, n, lba, count, buf);
 }
 
 // Writes blocks of unit `n` and checks that the device took them.
@@ -341,6 +353,35 @@ static void sense_fault(struct model_msc *m, int opcode, uint32_t sense, size_t 
     struct model_msc_fault *f = model_msc_fault(m, MODEL_MSC_FAULT_SENSE, opcode);
     f->value = sense;
     f->count = count;
+}
+
+struct wait {
+    const size_t *value;
+    size_t target;
+};
+
+static bool reached(void *ctx) {
+    const struct wait *w = ctx;
+    return *w->value >= w->target;
+}
+
+static bool reset_held(void *ctx) {
+    return ((struct model_msc *)ctx)->held_request == 0xff;
+}
+
+// Gives up on the device through a read of unit `n` that fails its reset
+// recovery and then the device reset's allocation.
+static void break_device(struct tendril_hc *hc, struct model_msc *m, size_t n) {
+    struct io io;
+    model_msc_fault(m, MODEL_MSC_FAULT_CSW_STATUS, OP_READ10)->value = 2;
+    model_msc_fault(m, MODEL_MSC_FAULT_RESET_PENDING, MODEL_MSC_ANY);
+    CHECK(submit(seen.luns[n], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reset_held, m, 1000));
+    // The clears of both halts allocate, then the device reset.
+    glue_fail_alloc(3);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000));
+    glue_fail_alloc(0);
+    CHECK(io.req.status == TENDRIL_ERR_IO);
 }
 
 // Bulk-Only disks
@@ -579,10 +620,22 @@ static void no_medium(void) {
     model_msc_change(&m, 0, true);
     CHECK(check_medium(hc, lun) == TENDRIL_OK);
     CHECK(seen.changes == 2 && tendril_msc_blocks(lun) == 1024);
+    // Its size, block length, and write protection changed without a unit
+    // attention.
+    m.luns[0].blocks = 1000;
+    CHECK(check_medium(hc, lun) == TENDRIL_OK);
+    CHECK(seen.changes == 3 && tendril_msc_blocks(lun) == 1000);
+    model_msc_lun(&m, 0, 0x00, 1024, 1000);
+    m.luns[0].removable = true;
+    CHECK(check_medium(hc, lun) == TENDRIL_OK);
+    CHECK(seen.changes == 4 && tendril_msc_block_size(lun) == 1024);
+    m.luns[0].write_protected = true;
+    CHECK(check_medium(hc, lun) == TENDRIL_OK);
+    CHECK(seen.changes == 5 && tendril_msc_write_protected(lun));
     // Removed.
     model_msc_change(&m, 0, false);
     CHECK(check_medium(hc, lun) == TENDRIL_OK);
-    CHECK(seen.changes == 3 && !tendril_msc_present(lun));
+    CHECK(seen.changes == 6 && !tendril_msc_present(lun));
     finish(hc, &m);
 }
 
@@ -646,6 +699,9 @@ static void probe_inquiry(void) {
     model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
     sense_fault(&m, OP_INQUIRY, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x02), SIZE_MAX);
     CHECK(plug_once(&m, &present) == 0);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    sense_fault(&m, OP_INQUIRY, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x01), SIZE_MAX);
+    CHECK(plug_once(&m, &present) == 0);
 }
 
 // TEST UNIT READY refused, and READ CAPACITY failing or giving nothing of use.
@@ -669,6 +725,9 @@ static void probe_capacity(void) {
     CHECK(m.counts[OP_TEST_UNIT_READY] == 2);
     model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
     sense_fault(&m, OP_READ_CAPACITY10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x01), 2);
+    CHECK(plug_once(&m, &present) == 1 && present);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    sense_fault(&m, OP_READ_CAPACITY10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x02), 1);
     CHECK(plug_once(&m, &present) == 1 && present);
     model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
     sense_fault(&m, OP_READ_CAPACITY10, MODEL_MSC_SENSE(KEY_ILLEGAL_REQUEST, 0x20, 0), 1);
@@ -773,6 +832,20 @@ static void probe_mode_sense(void) {
     sense_fault(&m, OP_MODE_SENSE6, MODEL_MSC_SENSE(KEY_UNIT_ATTENTION, 0x28, 0), 1);
     CHECK(plug_once(&m, &present) == 1 && present);
     CHECK(m.counts[OP_MODE_SENSE6] == 2);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    sense_fault(&m, OP_MODE_SENSE6, MODEL_MSC_SENSE(KEY_UNIT_ATTENTION, 0x28, 0), 2);
+    CHECK(plug_once(&m, &present) == 1 && present);
+    CHECK(m.counts[OP_MODE_SENSE6] == 2 && m.counts[OP_MODE_SENSE10] == 0);
+    // Refused otherwise than as an illegal request: the medium counts as
+    // writable, and MODE SENSE is asked again at the next probe.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.luns[0].write_protected = true;
+    sense_fault(&m, OP_MODE_SENSE6, MODEL_MSC_SENSE(KEY_DATA_PROTECT, 0x27, 0), 1);
+    hc = start(&m);
+    CHECK(seen.luns[0] != NULL && !tendril_msc_write_protected(seen.luns[0]));
+    CHECK(check_medium(hc, seen.luns[0]) == TENDRIL_OK);
+    CHECK(tendril_msc_write_protected(seen.luns[0]) && seen.changes == 1);
+    finish(hc, &m);
     // Too short to hold the header's write protect bit.
     model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
     m.luns[0].write_protected = true;
@@ -851,6 +924,11 @@ static void few_callbacks(void) {
     model_msc_change(&m, 0, false);
     CHECK(check_medium(hc, seen.luns[0]) == TENDRIL_OK);
     CHECK(!tendril_msc_present(seen.luns[0]));
+    // A change found during the call, on a device given up on.
+    model_msc_change(&m, 0, true);
+    CHECK(check_medium(hc, seen.luns[0]) == TENDRIL_OK);
+    break_device(hc, &m, 0);
+    CHECK(check_medium(hc, seen.luns[0]) == TENDRIL_OK);
     fake_hc_remove(hc);
     tendril_msc_register(&callbacks);
     model_msc_free(&m);
@@ -889,6 +967,12 @@ static void sense_formats(void) {
     m.luns[0].present = false;
     CHECK(plug_once(&m, &present) == 1 && !present);
     CHECK(m.counts[OP_TEST_UNIT_READY] == 8);
+    // Descriptor format sense data too short even for the key.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.descriptor_sense = true;
+    m.sense_length = 1;
+    model_msc_unit_attention(&m, 0, 0x29, 0x00);
+    CHECK(plug_once(&m, &present) == 1 && present);
     // Deferred errors, in both formats, the descriptor one with the key alone.
     model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
     m.deferred_sense = true;
@@ -906,7 +990,9 @@ static void sense_formats(void) {
     model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
     sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_MEDIUM_ERROR, 0x11, 0), 2);
     sense_fault(&m, OP_REQUEST_SENSE, MODEL_MSC_SENSE(KEY_ABORTED, 0, 0), 1);
-    model_msc_fault(&m, MODEL_MSC_FAULT_CSW_STATUS, OP_REQUEST_SENSE)->value = 2;
+    struct model_msc_fault *f = model_msc_fault(&m, MODEL_MSC_FAULT_CSW_STATUS, OP_REQUEST_SENSE);
+    f->skip = 1;
+    f->value = 2;
     hc = start(&m);
     CHECK(read_back(hc, &m, 0, 0, 1));
     CHECK(m.counts[OP_READ10] == 3 && m.resets == 1);
@@ -983,6 +1069,10 @@ static void request_order(void) {
     for (size_t i = 0; i < 3; i++) {
         CHECK(chain_ios[i].done && same(&m, 0, i, 1, chain_bufs[i]));
     }
+    // SYNCHRONIZE CACHE refused as the medium is write protected.
+    sense_fault(&m, OP_SYNC_CACHE10, MODEL_MSC_SENSE(KEY_DATA_PROTECT, 0x27, 0), 1);
+    CHECK(run_io(hc, lun, TENDRIL_MSC_FLUSH, 0, 0, NULL) == TENDRIL_ERR_WRITE_PROTECTED);
+    CHECK(tendril_msc_write_protected(lun));
     finish(hc, &m);
 }
 
@@ -1043,6 +1133,9 @@ static void request_not_ready(void) {
     CHECK(a.done && a.req.status == TENDRIL_OK && b.done && b.req.status == TENDRIL_OK);
     CHECK(same(&m, 0, 0, 4, buf) && same(&m, 0, 8, 4, data));
     sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x01), SIZE_MAX);
+    CHECK(run_io(hc, lun, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_ERR_TIMEOUT);
+    // Started again and again, then waited for.
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x02), SIZE_MAX);
     CHECK(run_io(hc, lun, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_ERR_TIMEOUT);
     finish(hc, &m);
     // Century EX35QUAT has no START STOP UNIT: it is waited for.
@@ -1191,7 +1284,7 @@ static void passthrough(void) {
     CHECK(r.status == TENDRIL_ERR_PROTOCOL);
     CHECK(command(hc, lun, read1, 10, data, 512, false, NULL, &r) == TENDRIL_OK);
     CHECK(r.status == TENDRIL_ERR_PROTOCOL);
-    CHECK(command(hc, lun, write2, 10, data, 512, false, NULL, &r) == TENDRIL_OK);
+    CHECK(command(hc, lun, write2, 10, data, 512, false, sense, &r) == TENDRIL_OK);
     CHECK(r.status == TENDRIL_ERR_PROTOCOL);
     CHECK(m.resets == resets + 5);
     // A command whose sense data is asked of the device for it.
@@ -1361,10 +1454,6 @@ static void bbb_device_lost(void) {
 
 // The device reset itself failing: the device is given up on, and its requests
 // and commands fail.
-static bool reset_held(void *ctx) {
-    return ((struct model_msc *)ctx)->held_request == 0xff;
-}
-
 static void bbb_broken(void) {
     static const uint8_t tur[6] = { OP_TEST_UNIT_READY };
     struct model_msc m;
@@ -1392,6 +1481,7 @@ static void bbb_broken(void) {
     CHECK(command(hc, lun, tur, 6, NULL, 0, false, NULL, &r) == TENDRIL_OK);
     CHECK(r.status == TENDRIL_ERR_IO);
     CHECK(check_medium(hc, lun) == TENDRIL_OK);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
     // Nothing of a device given up on holds a suspend back.
     struct check c = { false, 0 };
     struct tendril_device *dev = tendril_hc_port_device(hc, 1);
@@ -1480,6 +1570,16 @@ static void controller_failure(void) {
     CHECK(fake_hc_settle(hc, SETTLE_MS));
     CHECK(seen.detaches == 1 && seen.attaches == 2);
     CHECK(read_back(hc, &m, 0, 0, 4));
+    // Dying under the REQUEST SENSE of a failed command.
+    struct wait w = { &m.counts[OP_REQUEST_SENSE], m.counts[OP_REQUEST_SENSE] + 1 };
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_MEDIUM_ERROR, 0x11, 0), 1);
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_REQUEST_SENSE);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    fake_hc_fail(hc);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 1000));
+    CHECK(io.req.status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
     finish(hc, &m);
 }
 
@@ -1835,6 +1935,12 @@ static void cbi_disk(void) {
     model_msc_fault(&m, MODEL_MSC_FAULT_RESET_STALL, MODEL_MSC_ANY);
     CHECK(read_back(hc, &m, 0, 0, 4));
     CHECK(m.port_resets == port_resets + 1);
+    // Recovery whose command block reset fails, the interrupt pipe halted.
+    port_resets = m.port_resets;
+    model_msc_fault(&m, MODEL_MSC_FAULT_STATUS_IO, OP_READ10);
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESET_STALL, MODEL_MSC_ANY);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    CHECK(m.port_resets == port_resets + 1);
     // A write failing: its data pipe stalled, then cleared.
     sense_fault(&m, OP_WRITE10, MODEL_MSC_SENSE(KEY_DATA_PROTECT, 0x27, 0), 1);
     CHECK(run_io(hc, lun, TENDRIL_MSC_WRITE, 0, 4, data) == TENDRIL_ERR_WRITE_PROTECTED);
@@ -1862,6 +1968,10 @@ static void cbi_ufi(void) {
     CHECK(run_io(hc, lun, TENDRIL_MSC_FLUSH, 0, 0, NULL) == TENDRIL_OK);
     CHECK(m.counts[OP_SYNC_CACHE10] == 0);
     sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_MEDIUM_ERROR, 0x11, 0), 1);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    // The interrupt of REQUEST SENSE goes unheeded too.
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_MEDIUM_ERROR, 0x11, 0), 1);
+    model_msc_fault(&m, MODEL_MSC_FAULT_CSW_STATUS, OP_REQUEST_SENSE)->value = 0x11;
     CHECK(read_back(hc, &m, 0, 0, 4));
     model_msc_change(&m, 0, false);
     CHECK(check_medium(hc, lun) == TENDRIL_OK);
@@ -2138,7 +2248,7 @@ static void stream_replay(void) {
         model_msc_init(&m, wires[i], TENDRIL_SPEED_HIGH);
         model_msc_fault(&m, MODEL_MSC_FAULT_DATA_STALL, OP_READ10)->bytes = 512;
         m.device.tape = &a;
-        exercise_device(&m.device);
+        CHECK(exercise_device(&m.device));
         CHECK(!a.full && a.size != 0);
         size_t head = model_stream_head(
             replay_input, sizeof(replay_input), TENDRIL_SPEED_HIGH, m.device_desc, m.config
@@ -2151,7 +2261,7 @@ static void stream_replay(void) {
         memcpy(replay_input + head, tape_a, a.size);
         model_stream_init(&stream, replay_input, head + a.size);
         stream.device.tape = &b;
-        exercise_device(&stream.device);
+        CHECK(exercise_device(&stream.device));
         CHECK(b.size == a.size && memcmp(tape_a, tape_b, a.size) == 0);
         model_msc_free(&m);
     }
@@ -2426,6 +2536,1138 @@ static void request_edges(void) {
     finish(hc, &m);
 }
 
+// SuperSpeed, and UAS with streams
+
+static uint8_t big[2 * 1024 * 1024];
+static struct io many[8];
+
+static bool many_done(void *ctx) {
+    size_t n = *(const size_t *)ctx;
+    for (size_t i = 0; i < n; i++) {
+        if (!many[i].done) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Runs the first `n` of `many` to their ends; whether they all ended well.
+static bool run_many(struct tendril_hc *hc, size_t n) {
+    bool ok = fake_hc_run_until(hc, many_done, &n, 120000);
+    for (size_t i = 0; i < n && ok; i++) {
+        ok = many[i].req.status == TENDRIL_OK;
+    }
+    return ok;
+}
+
+// Bulk-Only at SuperSpeed, whose commands move up to 1 MiB.
+static void ss_bulk_only(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_SUPER);
+    model_msc_lun(&m, 1, 0x00, 4096, 512);
+    struct tendril_hc *hc = start(&m);
+    CHECK(seen.attaches == 2);
+    CHECK(tendril_device_speed(tendril_hc_port_device(hc, 1)) == TENDRIL_SPEED_SUPER);
+    CHECK(read_into(hc, &m, 0, 0, 2048, big));
+    CHECK(m.counts[OP_READ10] == 1);
+    CHECK(read_into(hc, &m, 1, 0, 300, big));
+    CHECK(m.counts[OP_READ10] == 3);
+    finish(hc, &m);
+}
+
+// UAS with streams: requests of both units at once, some of several commands,
+// blocks a write under way covers, a flush behind requests, and ready IUs.
+static void uas_streams(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    model_msc_lun(&m, 1, 0x00, 4096, 256);
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *a = seen.luns[0];
+    struct tendril_msc_lun *b = seen.luns[1];
+    CHECK(seen.attaches == 2 && m.device.alts[0] == 1);
+    fill(data, 64 * 512, 31);
+    fill(big + 1024 * 1024, 56 * 4096, 32);
+    CHECK(submit(b, &many[0], TENDRIL_MSC_READ, 0, 200, big) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 0, 64, buf) == TENDRIL_OK);
+    CHECK(submit(a, &many[2], TENDRIL_MSC_WRITE, 100, 64, data) == TENDRIL_OK);
+    CHECK(submit(b, &many[3], TENDRIL_MSC_WRITE, 200, 56, big + 1024 * 1024) == TENDRIL_OK);
+    CHECK(run_many(hc, 4));
+    CHECK(same(&m, 1, 0, 200, big) && same(&m, 0, 0, 64, buf));
+    CHECK(same(&m, 0, 100, 64, data) && same(&m, 1, 200, 56, big + 1024 * 1024));
+    CHECK(m.counts[OP_READ10] == 3 && m.counts[OP_WRITE10] == 2);
+    // A read of blocks that a write under way covers waits for it.
+    fill(data, 8 * 512, 33);
+    CHECK(submit(a, &many[0], TENDRIL_MSC_WRITE, 0, 8, data) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 4, 8, buf) == TENDRIL_OK);
+    CHECK(run_many(hc, 2));
+    CHECK(memcmp(buf, data + 4 * 512, 4 * 512) == 0 && same(&m, 0, 4, 8, buf));
+    // A flush behind requests under way.
+    CHECK(submit(a, &many[0], TENDRIL_MSC_READ, 0, 64, buf) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_FLUSH, 0, 0, NULL) == TENDRIL_OK);
+    CHECK(submit(a, &many[2], TENDRIL_MSC_READ, 64, 64, data) == TENDRIL_OK);
+    CHECK(run_many(hc, 3) && m.luns[0].flushes == 1);
+    // Ready IUs, which streams make needless.
+    m.ready_with_streams = true;
+    CHECK(read_back(hc, &m, 0, 0, 8));
+    CHECK(write_through(hc, &m, 0, 8, 8, 34));
+    finish(hc, &m);
+}
+
+// Faults of UAS commands with streams.
+static void uas_streams_faults(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    model_msc_lun(&m, 1, 0x00, 4096, 256);
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *a = seen.luns[0];
+    struct tendril_msc_lun *b = seen.luns[1];
+    // Two commands fail: the first one's ABORT TASK fails, so its unit is
+    // reset, which ends the unit's command that the device holds, and keeps
+    // the other unit's for its own ABORT TASK.
+    size_t tm = m.tm_requests;
+    fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_READ10, 1);
+    struct model_msc_fault *f = model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10);
+    f->skip = 1;
+    f->count = 2;
+    f->value = 0x02;
+    tm_fail(&m, 1);
+    CHECK(submit(a, &many[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 8, 4, data) == TENDRIL_OK);
+    CHECK(submit(b, &many[2], TENDRIL_MSC_READ, 0, 4, big) == TENDRIL_OK);
+    CHECK(run_many(hc, 3));
+    CHECK(same(&m, 0, 0, 4, buf) && same(&m, 0, 8, 4, data) && same(&m, 1, 0, 4, big));
+    CHECK(m.tm_requests == tm + 3);
+    // TASK SET FULL with commands under way: the unit takes no more than they
+    // until enough have gone well.
+    f = model_msc_fault(&m, MODEL_MSC_FAULT_STATUS, OP_READ10);
+    f->skip = 1;
+    f->value = SCSI_TASK_SET_FULL;
+    for (size_t i = 0; i < 6; i++) {
+        CHECK(submit(a, &many[i], TENDRIL_MSC_READ, 16 * i, 16, big + 8192 * i) == TENDRIL_OK);
+    }
+    CHECK(run_many(hc, 6));
+    for (size_t i = 0; i < 6; i++) {
+        CHECK(same(&m, 0, 16 * i, 16, big + 8192 * i));
+    }
+    // A request of two commands: one waits for the unit to hold more while the
+    // other is refused.
+    model_msc_fault(&m, MODEL_MSC_FAULT_STATUS, OP_READ10)->value = SCSI_TASK_SET_FULL;
+    f = model_msc_fault(&m, MODEL_MSC_FAULT_SENSE, OP_READ10);
+    f->skip = 1;
+    f->value = MODEL_MSC_SENSE(KEY_ILLEGAL_REQUEST, 0x24, 0);
+    CHECK(run_io(hc, b, TENDRIL_MSC_READ, 0, 200, big) == TENDRIL_ERR_INVALID);
+    // Data stalled, data given up on, and a stray IU.
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_STALL, OP_READ10)->bytes = 512;
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_ABORT, OP_READ10);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    model_msc_fault(&m, MODEL_MSC_FAULT_STRAY, OP_READ10);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    // Both task management functions failing: the device is reset, and gets
+    // its streams again.
+    size_t port_resets = m.port_resets;
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10)->value = 0x02;
+    tm_fail(&m, 2);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    CHECK(m.port_resets == port_resets + 1);
+    CHECK(read_back(hc, &m, 1, 0, 4));
+    finish(hc, &m);
+}
+
+// Two streams: one tag, which the units' commands take in turn.
+static void uas_one_tag(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    m.stream_exp = 1;
+    model_msc_layout(&m, MODEL_MSC_PLAIN);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    struct tendril_hc *hc = start(&m);
+    CHECK(seen.attaches == 2);
+    CHECK(submit(seen.luns[0], &many[0], TENDRIL_MSC_READ, 0, 8, buf) == TENDRIL_OK);
+    CHECK(submit(seen.luns[1], &many[1], TENDRIL_MSC_READ, 0, 8, data) == TENDRIL_OK);
+    CHECK(run_many(hc, 2));
+    CHECK(same(&m, 0, 0, 8, buf) && same(&m, 1, 0, 8, data));
+    finish(hc, &m);
+    // No streams at all: Bulk-Only instead.
+    bool present;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    m.stream_exp = 0;
+    model_msc_layout(&m, MODEL_MSC_PLAIN);
+    CHECK(plug_once(&m, &present) == 1 && present);
+    CHECK(m.device.alts[0] == 0 && m.max_lun_requests == 1);
+}
+
+// Task management's response too short, again and again: it is given up on,
+// and the unit reset.
+static void uas_tm_short(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start(&m);
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10)->value = 0x02;
+    struct model_msc_fault *f = model_msc_fault(&m, MODEL_MSC_FAULT_TM_SHORT, MODEL_MSC_ANY);
+    f->value = 33;
+    f->bytes = 4;
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    CHECK(m.tm_function == 0x08);
+    finish(hc, &m);
+}
+
+// Configuration changes
+
+static struct check config_done;
+
+// Setup stopped by alternate settings that the device never takes, and an
+// auto-install CD-ROM whose other configuration needs more power than the port
+// has.
+static void setup_refused(void) {
+    struct model_msc m;
+    bool present;
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_ALT_FIRST);
+    m.hold_settings = (uint32_t)1 << 1;
+    CHECK(plug_once(&m, &present) == 0 && m.commands == 0);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_UAS_BROKEN);
+    m.hold_settings = (uint32_t)1 << 0;
+    CHECK(plug_once(&m, &present) == 0 && m.commands == 0);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.max_power[1] = 255;
+    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+    struct tendril_hc *hc = start(&m);
+    CHECK(m.device.configuration == 1 && seen.attaches == 1);
+    CHECK(seen.luns[0] != NULL && tendril_msc_type(seen.luns[0]) == 0x05);
+    finish(hc, &m);
+}
+
+// The allocations of a device's setup failing one at a time, for each kind of
+// setup: UAS falling back to Bulk-Only, UAS with streams, CBI with the Shuttle
+// request, its buffers bounced, Bulk-Only at SuperSpeed with the auto-install
+// CD-ROM check, and the eject of REALTEK RTW8821CU_CD.
+static void setup_alloc_failures(void) {
+    for (size_t kind = 0; kind < 5; kind++) {
+        size_t total = 0;
+        for (size_t n = 0; n == 0 || n <= total; n++) {
+            struct model_msc m;
+            switch (kind) {
+                case 0: {
+                    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+                    model_msc_layout(&m, MODEL_MSC_UAS_BROKEN);
+                    break;
+                }
+                case 1: {
+                    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+                    break;
+                }
+                case 2: {
+                    model_msc_init(&m, MODEL_MSC_CBI, TENDRIL_SPEED_FULL);
+                    model_msc_set_ids(&m, 0x04e6, 0x0001, 0x0100);
+                    break;
+                }
+                case 3: {
+                    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+                    model_msc_set_ids(&m, 0x0bda, 0x1a2b, 0x0100);
+                    break;
+                }
+                default: {
+                    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_SUPER);
+                    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+                    break;
+                }
+            }
+            struct tendril_hc *hc = plug(&m);
+            size_t before = glue_allocations();
+            glue_map_split(kind == 2 ? 1 : 0);
+            glue_fail_alloc(n);
+            (void)fake_hc_settle(hc, 20000);
+            if (n == 0) {
+                total = glue_allocations() - before;
+            }
+            glue_fail_alloc(0);
+            glue_map_split(0);
+            fake_hc_plug(hc, 1, NULL);
+            fake_hc_run(hc, 500);
+            finish(hc, &m);
+            CHECK(glue_outstanding() == 0);
+        }
+    }
+}
+
+// Synchronous failures: the status pipe listened to again after a stray IU,
+// its buffer bounced, and GET MAX LUN refused while the configuration changes,
+// as the Shuttle request it follows is cancelled.
+static void submit_failures(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start(&m);
+    struct io io;
+    struct wait w = { &m.counts[OP_READ10], m.counts[OP_READ10] + 1 };
+    glue_map_split(64);
+    model_msc_fault(&m, MODEL_MSC_FAULT_STRAY, OP_READ10);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    glue_fail_alloc(1);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000));
+    CHECK(io.req.status == TENDRIL_OK && same(&m, 0, 0, 4, buf));
+    CHECK(m.tm_requests == 1);
+    // The command IU's buffer failing after the status pipe's.
+    glue_map_split(16);
+    glue_fail_alloc(2);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    glue_fail_alloc(0);
+    glue_map_split(0);
+    // A ready IU for a command without data.
+    model_msc_fault(&m, MODEL_MSC_FAULT_READY_WRONG, OP_TEST_UNIT_READY)->value = 2;
+    CHECK(check_medium(hc, seen.luns[0]) == TENDRIL_OK);
+    finish(hc, &m);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_set_ids(&m, 0x066f, 0x8008, 0x0100);
+    model_msc_fault(&m, MODEL_MSC_FAULT_SHUTTLE_PENDING, MODEL_MSC_ANY);
+    hc = plug(&m);
+    struct wait shuttle = { &m.shuttle_requests, 1 };
+    CHECK(fake_hc_run_until(hc, reached, &shuttle, 10000));
+    memset(&config_done, 0, sizeof(struct check));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(tendril_device_set_configuration(dev, 1, check_done, &config_done) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, check_finished, &config_done, 10000));
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(seen.attaches == 1 && m.max_lun_requests == 1);
+    finish(hc, &m);
+}
+
+// Interfaces of every shape the driver looks at: UAS pipes the wrong way or
+// without usage descriptors, a setting without bulk IN, vendor settings in the
+// way, an old protocol code, the auto-install CD-ROM check for each command
+// set it covers, and the mass storage interface second.
+static void interface_shapes(void) {
+    static const uint8_t flips[] = {
+        MODEL_MSC_FLIP_STATUS, MODEL_MSC_FLIP_DATA_IN, MODEL_MSC_FLIP_DATA_OUT
+    };
+    static const uint8_t subclasses[] = {
+        0x04, 0x02, 0x05
+    };
+    struct model_msc m;
+    bool present;
+    for (size_t i = 0; i < sizeof(flips); i++) {
+        model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+        m.uas_flip = flips[i];
+        model_msc_layout(&m, MODEL_MSC_PLAIN);
+        CHECK(plug_once(&m, &present) == 1 && present);
+        CHECK(m.device.alts[0] == 0 && m.counts[OP_REPORT_LUNS] == 0);
+    }
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_UAS_NO_PIPES);
+    CHECK(plug_once(&m, &present) == 1 && m.counts[OP_REPORT_LUNS] == 0);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_NO_BULK_IN);
+    CHECK(plug_once(&m, &present) == 0 && m.commands == 0);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_ALT_FIRST | MODEL_MSC_VENDOR_ALT);
+    CHECK(plug_once(&m, &present) == 1 && m.device.alts[0] == 2);
+    model_msc_init(&m, MODEL_MSC_CB, TENDRIL_SPEED_FULL);
+    model_msc_set_ids(&m, 0x05ab, 0x081a, 0x0100);
+    model_msc_layout(&m, MODEL_MSC_ALT_FIRST | MODEL_MSC_VENDOR_ALT);
+    CHECK(plug_once(&m, &present) == 1 && m.device.alts[0] == 2);
+    model_msc_init(&m, MODEL_MSC_CB, TENDRIL_SPEED_FULL);
+    model_msc_set_ids(&m, 0x05ab, 0x081a, 0x0100);
+    CHECK(plug_once(&m, &present) == 1 && m.device.alts[0] == 0);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_ALT_FIRST | MODEL_MSC_VENDOR_ALT);
+    CHECK(plug_once(&m, &present) == 1 && m.device.alts[0] == 3);
+    CHECK(m.counts[OP_REPORT_LUNS] == 1);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_set_interface(&m, 0x06, 0x02);
+    CHECK(plug_once(&m, &present) == 1 && present);
+    for (size_t i = 0; i < sizeof(subclasses); i++) {
+        model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+        model_msc_set_interface(&m, subclasses[i], 0x50);
+        model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+        CHECK(plug_once(&m, &present) == 1 && present);
+        CHECK(m.device.configuration == 2);
+    }
+    // KINGSTON HYPERX3_0 is sent no INQUIRY, so no check.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_set_ids(&m, 0x0951, 0x162b, 0x0100);
+    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+    CHECK(plug_once(&m, &present) == 1 && m.device.configuration == 1);
+    // A first configuration that is no CD-ROM after all, and one whose check
+    // gives no data.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.first_config_disk = true;
+    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+    CHECK(plug_once(&m, &present) == 1 && present && m.device.configuration == 1);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.inquiry_length = 0;
+    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+    CHECK(plug_once(&m, &present) == 0 && m.device.configuration == 1);
+    // REALTEK RTW8821CU_CD checked for a CD-ROM, then ejected.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_set_ids(&m, 0x0bda, 0x1a2b, 0x0100);
+    m.first_config_disk = true;
+    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+    CHECK(plug_once(&m, &present) == 0);
+    CHECK(m.counts[OP_INQUIRY] == 1 && m.luns[0].ejects == 1 && m.device.configuration == 0);
+    // The mass storage interface second.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.msc_interface = 1;
+    model_msc_layout(&m, MODEL_MSC_SECOND_INTERFACE);
+    struct tendril_hc *hc = start(&m);
+    CHECK(seen.attaches == 1 && m.max_lun_requests == 1);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    finish(hc, &m);
+}
+
+// Suspends refused while the driver has something under way, and allowed where
+// nothing is.
+static void suspend_states(void) {
+    struct model_msc m;
+    struct io io;
+    struct result r;
+    struct check c = { false, 0 };
+    static const uint8_t read1[] = { OP_READ10, 0, 0, 0, 0, 5, 0, 0, 1, 0 };
+    // During setup.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_fault(&m, MODEL_MSC_FAULT_MAX_LUN_PENDING, MODEL_MSC_ANY);
+    struct tendril_hc *hc = plug(&m);
+    struct wait w = { &m.max_lun_requests, 1 };
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_ERR_BUSY);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    // A Bulk-Only command under way.
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_READ10);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_ERR_BUSY);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000));
+    // A unit probing, waiting to be ready.
+    struct check probe = { false, 0 };
+    m.luns[0].not_ready = 3;
+    CHECK(tendril_msc_check_medium(seen.luns[0], check_done, &probe) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_ERR_BUSY);
+    CHECK(fake_hc_run_until(hc, check_finished, &probe, 10000));
+    // A probe waiting for a request held for the unit.
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x01), 3);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    probe.done = false;
+    CHECK(tendril_msc_check_medium(seen.luns[0], check_done, &probe) == TENDRIL_OK);
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_ERR_BUSY);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 10000));
+    CHECK(fake_hc_run_until(hc, check_finished, &probe, 10000));
+    finish(hc, &m);
+    // UAS: a command under way, a command waiting for task management, and
+    // task management alone.
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    hc = start(&m);
+    dev = tendril_hc_port_device(hc, 1);
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_READ10);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_ERR_BUSY);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000));
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10)->value = 0x02;
+    model_msc_fault(&m, MODEL_MSC_FAULT_TM_PENDING, MODEL_MSC_ANY);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_ERR_BUSY);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000));
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10)->value = 0x02;
+    model_msc_fault(&m, MODEL_MSC_FAULT_TM_PENDING, MODEL_MSC_ANY);
+    memset(&r, 0, sizeof(struct result));
+    int st = tendril_msc_command(seen.luns[0], read1, 10, buf, 512, true, NULL, command_done, &r);
+    CHECK(st == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    CHECK(r.done && tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_ERR_BUSY);
+    fake_hc_run(hc, 30000);
+    finish(hc, &m);
+    // A medium check whose end waits to be reported holds nothing back.
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x01, 512, 100);
+    hc = start(&m);
+    dev = tendril_hc_port_device(hc, 1);
+    probe.done = false;
+    CHECK(tendril_msc_check_medium(seen.luns[1], check_done, &probe) == TENDRIL_OK);
+    c.done = false;
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, check_finished, &c, 10000) && c.status == TENDRIL_OK);
+    CHECK(probe.done);
+    finish(hc, &m);
+    // A driver that gave up on its setup suspends at once.
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_UAS_ONLY | MODEL_MSC_UAS_BROKEN);
+    hc = start(&m);
+    dev = tendril_hc_port_device(hc, 1);
+    c.done = false;
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, check_finished, &c, 10000) && c.status == TENDRIL_OK);
+    finish(hc, &m);
+}
+
+// More of UAS with streams: commands that wait for a unit starting or becoming
+// ready, blocks that do not overlap, a medium check behind commands under way,
+// a request whose commands both fail, another unit's command held through a
+// unit reset, a halt cleared before the status comes, and a request submitted
+// during a device reset.
+static void uas_streams_more(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    model_msc_lun(&m, 1, 0x00, 4096, 256);
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *a = seen.luns[0];
+    struct tendril_msc_lun *b = seen.luns[1];
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x02), 2);
+    CHECK(submit(a, &many[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 8, 4, data) == TENDRIL_OK);
+    CHECK(run_many(hc, 2));
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x01), 2);
+    CHECK(submit(a, &many[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 8, 4, data) == TENDRIL_OK);
+    CHECK(run_many(hc, 2));
+    fill(data, 8 * 512, 41);
+    CHECK(submit(a, &many[0], TENDRIL_MSC_WRITE, 100, 8, data) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 0, 8, buf) == TENDRIL_OK);
+    CHECK(run_many(hc, 2));
+    struct check probe = { false, 0 };
+    CHECK(submit(a, &many[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(tendril_msc_check_medium(a, check_done, &probe) == TENDRIL_OK);
+    CHECK(run_many(hc, 1));
+    CHECK(fake_hc_run_until(hc, check_finished, &probe, 10000));
+    struct model_msc_fault *f = model_msc_fault(&m, MODEL_MSC_FAULT_SENSE, OP_READ10);
+    f->count = 2;
+    f->value = MODEL_MSC_SENSE(KEY_ILLEGAL_REQUEST, 0x24, 0);
+    CHECK(run_io(hc, b, TENDRIL_MSC_READ, 0, 200, big) == TENDRIL_ERR_INVALID);
+    fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_READ10, 1);
+    f = model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10);
+    f->skip = 1;
+    f->value = 0x02;
+    tm_fail(&m, 1);
+    CHECK(submit(b, &many[0], TENDRIL_MSC_READ, 0, 4, big) == TENDRIL_OK);
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(run_many(hc, 2));
+    struct io io;
+    struct wait w = { &m.data_stages, m.data_stages + 1 };
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_STALL, OP_READ10)->bytes = 512;
+    CHECK(submit(a, &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    m.pause = true;
+    fake_hc_run(hc, 5);
+    m.pause = false;
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000) && io.req.status == TENDRIL_OK);
+    size_t port_resets = m.port_resets;
+    struct wait reset = { &m.port_resets, port_resets + 1 };
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10)->value = 0x02;
+    tm_fail(&m, 2);
+    CHECK(submit(a, &many[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reached, &reset, 60000));
+    CHECK(submit(a, &many[1], TENDRIL_MSC_READ, 8, 4, data) == TENDRIL_OK);
+    CHECK(run_many(hc, 2));
+    finish(hc, &m);
+}
+
+// REPORT LUNS failing in other ways, more units than the driver keeps, and the
+// controller dying under it.
+static void uas_report_luns_more(void) {
+    struct model_msc m;
+    bool present;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    sense_fault(&m, OP_REPORT_LUNS, MODEL_MSC_SENSE(KEY_MEDIUM_ERROR, 0x11, 0), 1);
+    CHECK(plug_once(&m, &present) == 2);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    sense_fault(&m, OP_REPORT_LUNS, MODEL_MSC_SENSE(KEY_UNIT_ATTENTION, 0x29, 0), SIZE_MAX);
+    CHECK(plug_once(&m, &present) == 1 && m.counts[OP_REPORT_LUNS] == 8);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_SHORT, OP_REPORT_LUNS)->bytes = 4;
+    CHECK(plug_once(&m, &present) == 1);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    m.report_extra = 20;
+    CHECK(plug_once(&m, &present) == 2);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_REPORT_LUNS, 1);
+    struct tendril_hc *hc = plug(&m);
+    struct wait w = { &m.counts[OP_REPORT_LUNS], 1 };
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 3000);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(seen.attaches == 1);
+    finish(hc, &m);
+}
+
+// Controllers of other options
+
+// Adds a controller of `options`, with the callbacks that record what
+// attaches.
+static struct tendril_hc *add_with(const struct fake_hc_options *options) {
+    memset(&seen, 0, sizeof(struct seen));
+    open_requests = 0;
+    tendril_msc_register(&callbacks);
+    return fake_hc_add_with(1, options);
+}
+
+static void plug_settle(struct tendril_hc *hc, struct model_msc *m) {
+    fake_hc_plug(hc, 1, &m->device);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+}
+
+// Streams the controller cannot give a SuperSpeed UAS device: too few for a
+// command and task management, refused once asked for, or none at all, where
+// Bulk-Only serves instead; and a device lost as they are asked for.
+static void stream_setup(void) {
+    struct model_msc m;
+    struct fake_hc_options options = { 0 };
+    options.max_streams = 1;
+    struct tendril_hc *hc = add_with(&options);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    plug_settle(hc, &m);
+    CHECK(seen.attaches == 1 && m.max_lun_requests == 1);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    finish(hc, &m);
+    options.max_streams = 0;
+    hc = add_with(&options);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    fake_hc_fail_op(FAKE_HC_OP_ALLOC_STREAMS, 1, 1, TENDRIL_ERR_IO, true);
+    plug_settle(hc, &m);
+    CHECK(seen.attaches == 1 && m.max_lun_requests == 1);
+    finish(hc, &m);
+    options.omit = (uint32_t)1 << FAKE_HC_OP_ALLOC_STREAMS;
+    hc = add_with(&options);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    plug_settle(hc, &m);
+    CHECK(seen.attaches == 1 && m.max_lun_requests == 1 && m.counts[OP_REPORT_LUNS] == 0);
+    finish(hc, &m);
+    options.omit = 0;
+    options.quirks = TENDRIL_HC_QUIRK_NO_STREAMS;
+    hc = add_with(&options);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    plug_settle(hc, &m);
+    CHECK(seen.attaches == 1 && m.max_lun_requests == 1 && m.counts[OP_REPORT_LUNS] == 0);
+    finish(hc, &m);
+    options.quirks = 0;
+    hc = add_with(&options);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    model_msc_layout(&m, MODEL_MSC_UAS_ONLY);
+    fake_hc_fail_op(FAKE_HC_OP_ALLOC_STREAMS, 1, 1, TENDRIL_ERR_NO_DEVICE, false);
+    plug_settle(hc, &m);
+    CHECK(seen.attaches == 0 && m.commands == 0);
+    finish(hc, &m);
+}
+
+// The device reset of a failed reset recovery: tried again while it finds the
+// device busy, until it has for 5 seconds, and failing when ended by another
+// reset; the device is given up on where it fails.
+static void reset_busy(void) {
+    static const int statuses[] = { TENDRIL_ERR_BUSY, TENDRIL_ERR_BUSY, TENDRIL_ERR_RESET };
+    static const size_t counts[] = { 1, 51, 1 };
+    for (size_t i = 0; i < sizeof(statuses) / sizeof(int); i++) {
+        struct model_msc m;
+        model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+        struct tendril_hc *hc = start(&m);
+        model_msc_fault(&m, MODEL_MSC_FAULT_CSW_STATUS, OP_READ10)->value = 2;
+        model_msc_fault(&m, MODEL_MSC_FAULT_RESET_STALL, MODEL_MSC_ANY);
+        // The reset's first operation drops the device's endpoints.
+        fake_hc_fail_op(FAKE_HC_OP_CONFIGURE, 1, counts[i], statuses[i], false);
+        if (i == 0) {
+            CHECK(read_back(hc, &m, 0, 0, 4));
+            CHECK(!glue_logged("giving up on the device"));
+        } else {
+            CHECK(run_io(hc, seen.luns[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_ERR_IO);
+            CHECK(glue_logged("giving up on the device"));
+        }
+        CHECK(fake_hc_op_calls(FAKE_HC_OP_CONFIGURE) >= counts[i] + 1);
+        finish(hc, &m);
+    }
+}
+
+// Clears of halts that the device stalls for endpoint `clear_target`, or
+// leaves unanswered while `clears_held`.
+static uint8_t clear_target;
+static bool clears_held;
+
+static int clear_intercept(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *answer,
+    size_t length,
+    size_t *actual
+) {
+    (void)model;
+    (void)answer;
+    (void)length;
+    (void)actual;
+    if (setup->request_type != (TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_ENDPOINT)
+     || setup->request != TENDRIL_REQ_CLEAR_FEATURE) {
+        return MODEL_PASS;
+    }
+    if (clears_held) {
+        return MODEL_PENDING;
+    }
+    if (setup->index == clear_target) {
+        return TENDRIL_ERR_STALL;
+    }
+    return MODEL_PASS;
+}
+
+// CBI recovery after a bus error on the interrupt pipe whose clear fails: the
+// device is reset, and the command goes again.
+static void cbi_intr_clear(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_CBI, TENDRIL_SPEED_FULL);
+    struct tendril_hc *hc = start(&m);
+    clear_target = 0x83;
+    clears_held = false;
+    m.device.intercept = clear_intercept;
+    size_t port_resets = m.port_resets;
+    model_msc_fault(&m, MODEL_MSC_FAULT_STATUS_IO, OP_READ10);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    CHECK(m.port_resets == port_resets + 1);
+    m.device.intercept = NULL;
+    finish(hc, &m);
+}
+
+// Task management meeting a response of another tag first, and its status pipe
+// refusing to be read again.
+static void uas_tm_strays(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start(&m);
+    size_t tm = m.tm_requests;
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10)->value = 0x02;
+    model_msc_fault(&m, MODEL_MSC_FAULT_TM_STRAY, MODEL_MSC_ANY)->value = 1;
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    CHECK(m.tm_requests == tm + 1 && m.tm_function == 0x01);
+    struct io io;
+    model_msc_fault(&m, MODEL_MSC_FAULT_RESPONSE, OP_READ10)->value = 0x02;
+    struct model_msc_fault *f = model_msc_fault(&m, MODEL_MSC_FAULT_TM_SHORT, MODEL_MSC_ANY);
+    f->value = 8;
+    f->bytes = 4;
+    struct wait w = { &m.tm_requests, m.tm_requests + 1 };
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reached, &w, 60000));
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_IO, false);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000) && io.req.status == TENDRIL_OK);
+    CHECK(m.tm_function == 0x08);
+    finish(hc, &m);
+}
+
+// REPORT LUNS meeting a unit attention for a changed medium is asked again.
+static void uas_report_luns_changed(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    sense_fault(&m, OP_REPORT_LUNS, MODEL_MSC_SENSE(KEY_UNIT_ATTENTION, 0x28, 0), 1);
+    struct tendril_hc *hc = start(&m);
+    CHECK(seen.attaches == 2 && m.counts[OP_REPORT_LUNS] == 2);
+    finish(hc, &m);
+}
+
+// Units the device lacks, freed, hold back no suspend; a unit without a medium
+// from the start is reported so.
+static void freed_unit(void) {
+    struct model_msc m;
+    struct check c = { false, 0 };
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 2, 0x00, 512, 64);
+    m.luns[1].type = 0x1f;
+    m.luns[2].present = false;
+    m.luns[2].removable = true;
+    struct tendril_hc *hc = start(&m);
+    CHECK(seen.attaches == 2 && seen.luns[1] == NULL && seen.luns[2] != NULL);
+    CHECK(glue_logged("LUN 2: no medium") && !tendril_msc_present(seen.luns[2]));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(tendril_device_suspend(dev, false, check_done, &c) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, check_finished, &c, 10000) && c.status == TENDRIL_OK);
+    c.done = false;
+    CHECK(tendril_device_resume(dev, check_done, &c) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, check_finished, &c, 10000) && c.status == TENDRIL_OK);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    finish(hc, &m);
+}
+
+// A unit that keeps asking for START STOP UNIT is sent it a few times, then
+// waited for as one becoming ready is.
+static void start_required(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start(&m);
+    size_t starts = m.counts[OP_START_STOP_UNIT];
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x02), 6);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    CHECK(m.counts[OP_START_STOP_UNIT] == starts + 4);
+    finish(hc, &m);
+}
+
+// The second configuration comes malformed once read whole: its own descriptor
+// too short.
+static int config_intercept(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *answer,
+    size_t length,
+    size_t *actual
+) {
+    struct model_msc *m = model->ctx;
+    if (setup->request_type != (TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE)
+     || setup->request != TENDRIL_REQ_GET_DESCRIPTOR
+     || setup->value != (TENDRIL_DT_CONFIGURATION << 8 | 1)
+     || length <= 9) {
+        return MODEL_PASS;
+    }
+    size_t n = model_config_length(m->config2);
+    *actual = n < length ? n : length;
+    memcpy(answer, m->config2, *actual);
+    answer[0] = 8;
+    return TENDRIL_OK;
+}
+
+// Shapes of configurations: an alternate setting after the UAS one; a first
+// interface of an unknown protocol, which leaves the auto-install CD-ROM check
+// undone, and that of a configuration chosen later, which makes none; and an
+// auto-install CD-ROM whose other configuration is malformed, which stays a
+// CD-ROM.
+static void config_shapes(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_ALT_LAST);
+    struct tendril_hc *hc = start(&m);
+    CHECK(seen.attaches == 1 && m.device.alts[0] == 1 && m.counts[OP_REPORT_LUNS] == 1);
+    finish(hc, &m);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.first_config_unknown = true;
+    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+    hc = start(&m);
+    CHECK(m.device.configuration == 1 && seen.attaches == 0);
+    size_t inquiries = m.counts[OP_INQUIRY];
+    struct check c = { false, 0 };
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(tendril_device_set_configuration(dev, 2, check_done, &c) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, check_finished, &c, 10000) && c.status == TENDRIL_OK);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(m.device.configuration == 2 && seen.attaches == 1 && seen.luns[0] != NULL);
+    CHECK(m.counts[OP_INQUIRY] == inquiries + 1);
+    finish(hc, &m);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_layout(&m, MODEL_MSC_AUTO_CDROM);
+    m.device.intercept = config_intercept;
+    hc = start(&m);
+    CHECK(m.device.configuration == 1 && seen.attaches == 1);
+    CHECK(seen.luns[0] != NULL && tendril_msc_type(seen.luns[0]) == 0x05);
+    m.device.intercept = NULL;
+    finish(hc, &m);
+}
+
+static bool configured(void *ctx) {
+    return ((struct model_msc *)ctx)->device.configuration != 0;
+}
+
+// Devices lost during setup: under the choice of the UAS setting, under REPORT
+// LUNS, which ends once the device is found gone, and under GET MAX LUN.
+static void setup_lost(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    m.hold_settings = (uint32_t)1 << 1;
+    struct tendril_hc *hc = plug(&m);
+    CHECK(fake_hc_run_until(hc, configured, &m, 10000));
+    fake_hc_run(hc, 50);
+    fake_hc_plug(hc, 1, NULL);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(seen.attaches == 0 && m.commands == 0);
+    finish(hc, &m);
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_fault(&m, MODEL_MSC_FAULT_STATUS_PENDING, OP_REPORT_LUNS);
+    hc = plug(&m);
+    struct wait w = { &m.counts[OP_REPORT_LUNS], 1 };
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    fake_hc_run(hc, 50);
+    fake_hc_plug(hc, 1, NULL);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(seen.attaches == 0);
+    finish(hc, &m);
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_fault(&m, MODEL_MSC_FAULT_MAX_LUN_PENDING, MODEL_MSC_ANY);
+    hc = plug(&m);
+    w.value = &m.max_lun_requests;
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    fake_hc_run(hc, 50);
+    fake_hc_plug(hc, 1, NULL);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(seen.attaches == 0 && m.commands == 0);
+    finish(hc, &m);
+}
+
+// Units lost with commands of both under way, on streams: what the first finds
+// stops the driver, and the second's command, failing otherwise, goes no
+// further.
+static void streams_lost(void) {
+    for (size_t i = 0; i < 2; i++) {
+        struct model_msc m;
+        struct io io;
+        struct check c = { false, 0 };
+        model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+        model_msc_lun(&m, 1, 0x00, 512, 64);
+        struct tendril_hc *hc = start(&m);
+        struct wait w = { &m.counts[OP_TEST_UNIT_READY], m.counts[OP_TEST_UNIT_READY] + 1 };
+        model_msc_fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_READ10);
+        model_msc_fault(&m, MODEL_MSC_FAULT_STATUS_PENDING, OP_TEST_UNIT_READY);
+        if (i == 0) {
+            CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+            CHECK(tendril_msc_check_medium(seen.luns[1], check_done, &c) == TENDRIL_OK);
+        } else {
+            CHECK(tendril_msc_check_medium(seen.luns[1], check_done, &c) == TENDRIL_OK);
+            CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+        }
+        CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+        fake_hc_run(hc, 50);
+        fake_hc_plug(hc, 1, NULL);
+        CHECK(fake_hc_run_until(hc, io_finished, &io, 10000));
+        CHECK(io.req.status == TENDRIL_ERR_NO_DEVICE);
+        CHECK(fake_hc_run_until(hc, check_finished, &c, 10000));
+        CHECK(c.status == TENDRIL_ERR_NO_DEVICE);
+        CHECK(fake_hc_settle(hc, SETTLE_MS));
+        finish(hc, &m);
+    }
+}
+
+// A controller dying while one unit waits to become ready, on streams: its
+// wait ends with the device.
+static void streams_dead(void) {
+    struct model_msc m;
+    struct io io;
+    struct check c = { false, 0 };
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    struct tendril_hc *hc = start(&m);
+    m.luns[1].not_ready = 1000;
+    struct wait w = { &m.counts[OP_TEST_UNIT_READY], m.counts[OP_TEST_UNIT_READY] + 1 };
+    CHECK(tendril_msc_check_medium(seen.luns[1], check_done, &c) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_READ10);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    fake_hc_run(hc, 5);
+    fake_hc_fail(hc);
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 1000));
+    CHECK(io.req.status == TENDRIL_ERR_NO_DEVICE);
+    fake_hc_run(hc, 3000);
+    CHECK(c.done && c.status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    finish(hc, &m);
+}
+
+// A submission finding the device gone at once: the driver stops, what was
+// under way ends with nothing more sent, a check that needs no more ends as
+// usual, and a unit's wait to become ready ends with the device.
+static void found_gone(void) {
+    struct model_msc m;
+    struct io io;
+    struct io other;
+    struct check c = { false, 0 };
+    struct check waiting = { false, 0 };
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    for (size_t i = 1; i < 5; i++) {
+        model_msc_lun(&m, i, 0x00, 512, 64);
+    }
+    m.luns[4].removable = true;
+    struct tendril_hc *hc = start(&m);
+    m.luns[3].not_ready = 1000;
+    model_msc_change(&m, 4, false);
+    struct check empty = { false, 0 };
+    CHECK(check_medium(hc, seen.luns[4]) == TENDRIL_OK);
+    struct wait w = { &m.counts[OP_TEST_UNIT_READY], m.counts[OP_TEST_UNIT_READY] + 1 };
+    CHECK(tendril_msc_check_medium(seen.luns[3], check_done, &waiting) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    fake_hc_run(hc, 5);
+    size_t commands = m.commands;
+    CHECK(submit(seen.luns[1], &other, TENDRIL_MSC_READ, 0, 4, data) == TENDRIL_OK);
+    CHECK(tendril_msc_check_medium(seen.luns[2], check_done, &c) == TENDRIL_OK);
+    CHECK(tendril_msc_check_medium(seen.luns[4], check_done, &empty) == TENDRIL_OK);
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_NO_DEVICE, false);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    fake_hc_run(hc, 1000);
+    CHECK(io.done && io.req.status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(other.done && other.req.status == TENDRIL_OK);
+    CHECK(c.done && c.status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(empty.done && empty.status == TENDRIL_OK && !tendril_msc_present(seen.luns[4]));
+    CHECK(!waiting.done && m.commands == commands + 3);
+    finish(hc, &m);
+    CHECK(waiting.done && waiting.status == TENDRIL_ERR_NO_DEVICE);
+}
+
+static const struct tendril_msc_callbacks detach_only = { .detach = on_detach };
+static struct result attach_result;
+static bool attach_announced;
+
+// On the attachment of unit 0, gives the device up during a command sent from
+// the callback: the abort of the unit 1 command it meets, the reset of that
+// unit, and the device reset all fail at once. Unit 1, probed meanwhile, is
+// announced from tendril_hc_poll(), or to no one with `attach_announced`
+// false.
+static void attach_then_break(struct tendril_msc_lun *lun) {
+    static const uint8_t tur[6] = { OP_TEST_UNIT_READY };
+    on_attach(lun);
+    if (tendril_msc_lun_number(lun) != 0) {
+        return;
+    }
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 3, TENDRIL_ERR_IO, false);
+    // The command's own allocation, then the device reset's.
+    glue_fail_alloc(2);
+    memset(&attach_result, 0, sizeof(struct result));
+    int st = tendril_msc_command(lun, tur, 6, NULL, 0, false, NULL, command_done, &attach_result);
+    glue_fail_alloc(0);
+    CHECK(st == TENDRIL_OK && !attach_result.done);
+    if (attach_announced) {
+        tendril_msc_register(&callbacks);
+    } else {
+        tendril_msc_register(&detach_only);
+    }
+}
+
+static const struct tendril_msc_callbacks breaking = {
+    .attach = attach_then_break,
+    .detach = on_detach,
+    .medium_changed = on_changed
+};
+
+// A unit whose probe ends during a call from the embedder is announced from
+// tendril_hc_poll(), when there is anyone to announce it to.
+static void attach_in_call(void) {
+    for (size_t i = 0; i < 2; i++) {
+        struct model_msc m;
+        model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+        model_msc_lun(&m, 1, 0x00, 512, 64);
+        memset(&seen, 0, sizeof(struct seen));
+        open_requests = 0;
+        attach_announced = i == 0;
+        tendril_msc_register(&breaking);
+        struct tendril_hc *hc = fake_hc_add(1);
+        fake_hc_plug(hc, 1, &m.device);
+        CHECK(fake_hc_settle(hc, SETTLE_MS));
+        CHECK(attach_result.done && attach_result.status == TENDRIL_ERR_IO);
+        CHECK(glue_logged("giving up on the device"));
+        if (i == 0) {
+            CHECK(seen.attaches == 2 && seen.luns[1] != NULL);
+            CHECK(tendril_msc_present(seen.luns[1]));
+            finish(hc, &m);
+        } else {
+            CHECK(seen.attaches == 1);
+            fake_hc_remove(hc);
+            CHECK(seen.detaches == 2);
+            model_msc_free(&m);
+            tendril_msc_register(&callbacks);
+        }
+    }
+}
+
+// The configuration chosen again under a UAS command: its transfers are
+// cancelled, and the request fails before the unit goes.
+static void config_change_uas(void) {
+    struct model_msc m;
+    struct io io;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start(&m);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    model_msc_fault(&m, MODEL_MSC_FAULT_DATA_PENDING, OP_READ10);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    fake_hc_run(hc, 50);
+    memset(&config_done, 0, sizeof(struct check));
+    CHECK(tendril_device_set_configuration(dev, 1, check_done, &config_done) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, check_finished, &config_done, 10000));
+    CHECK(config_done.status == TENDRIL_OK);
+    CHECK(fake_hc_settle(hc, SETTLE_MS));
+    CHECK(seen.detaches == 1 && seen.attaches == 2);
+    CHECK(io.done && io.req.status != TENDRIL_OK);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    finish(hc, &m);
+}
+
+static struct check late_check;
+
+// Asks for a medium check as the request completes.
+static void check_on_done(struct tendril_msc_request *req) {
+    io_done(req);
+    late_check.done = false;
+    int st = tendril_msc_check_medium(req->internal.lun, check_done, &late_check);
+    CHECK(st == TENDRIL_OK);
+}
+
+// On streams, a request of two commands, one refused and the other waiting for
+// the unit, completes once the wait is over, and a medium check asked for then
+// holds back what was to follow.
+static void streams_wait_ended(void) {
+    struct model_msc m;
+    struct io io;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_SUPER);
+    struct tendril_hc *hc = start(&m);
+    sense_fault(&m, OP_READ10, MODEL_MSC_SENSE(KEY_ILLEGAL_REQUEST, 0x24, 0), 1);
+    struct model_msc_fault *f = model_msc_fault(&m, MODEL_MSC_FAULT_SENSE, OP_READ10);
+    f->skip = 1;
+    f->value = MODEL_MSC_SENSE(KEY_NOT_READY, 0x04, 0x01);
+    CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 2000, big) == TENDRIL_OK);
+    io.req.done = check_on_done;
+    CHECK(fake_hc_run_until(hc, io_finished, &io, 60000));
+    CHECK(io.req.status == TENDRIL_ERR_INVALID);
+    CHECK(fake_hc_run_until(hc, check_finished, &late_check, 10000));
+    CHECK(late_check.status == TENDRIL_OK);
+    finish(hc, &m);
+}
+
+// The device found gone as the first of its units is probed: the others are
+// not.
+static void lost_at_first_unit(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_UAS, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    struct tendril_hc *hc = plug(&m);
+    struct wait w = { &m.counts[OP_REPORT_LUNS], 1 };
+    CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+    // REPORT LUNS's data and status are still to be read.
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 3, 1, TENDRIL_ERR_NO_DEVICE, false);
+    fake_hc_run(hc, 1000);
+    CHECK(seen.attaches == 0 && m.counts[OP_INQUIRY] == 0);
+    finish(hc, &m);
+}
+
+static struct result stop_result;
+
+// Sends a command that finds the device gone at once as the request completes.
+static void stop_on_done(struct tendril_msc_request *req) {
+    static const uint8_t tur[6] = { OP_TEST_UNIT_READY };
+    io_done(req);
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_NO_DEVICE, false);
+    memset(&stop_result, 0, sizeof(struct result));
+    int st = tendril_msc_command(
+        req->internal.lun, tur, 6, NULL, 0, false, NULL, command_done, &stop_result
+    );
+    CHECK(st == TENDRIL_OK);
+}
+
+// A flush that needs no command, of a write-protected unit, completing between
+// two reads, its callback finding the device gone: the second read waits, and
+// fails with the device.
+static void stopped_between_requests(void) {
+    struct model_msc m;
+    struct io first;
+    struct io flush;
+    struct io second;
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.luns[0].write_protected = true;
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *lun = seen.luns[0];
+    CHECK(tendril_msc_write_protected(lun));
+    CHECK(submit(lun, &first, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(submit(lun, &flush, TENDRIL_MSC_FLUSH, 0, 0, NULL) == TENDRIL_OK);
+    flush.req.done = stop_on_done;
+    CHECK(submit(lun, &second, TENDRIL_MSC_READ, 8, 4, data) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, result_done, &stop_result, 10000));
+    CHECK(first.req.status == TENDRIL_OK && flush.req.status == TENDRIL_OK);
+    CHECK(stop_result.status == TENDRIL_ERR_NO_DEVICE && !second.done);
+    finish(hc, &m);
+    CHECK(second.done && second.req.status == TENDRIL_ERR_NO_DEVICE);
+}
+
 static const struct check_case cases[] = {
     { "bbb_disk", bbb_disk },
     { "bbb_luns", bbb_luns },
@@ -2488,7 +3730,36 @@ static const struct check_case cases[] = {
     { "interface_kinds", interface_kinds },
     { "other_class", other_class },
     { "request_edges", request_edges },
+    { "ss_bulk_only", ss_bulk_only },
+    { "uas_streams", uas_streams },
+    { "uas_streams_faults", uas_streams_faults },
+    { "uas_one_tag", uas_one_tag },
+    { "uas_tm_short", uas_tm_short },
+    { "setup_refused", setup_refused },
+    { "interface_shapes", interface_shapes },
+    { "suspend_states", suspend_states },
+    { "uas_streams_more", uas_streams_more },
+    { "uas_report_luns_more", uas_report_luns_more },
+    { "submit_failures", submit_failures },
     { "stream_replay", stream_replay },
+    { "setup_alloc_failures", setup_alloc_failures },
+    { "stream_setup", stream_setup },
+    { "reset_busy", reset_busy },
+    { "cbi_intr_clear", cbi_intr_clear },
+    { "uas_tm_strays", uas_tm_strays },
+    { "uas_report_luns_changed", uas_report_luns_changed },
+    { "freed_unit", freed_unit },
+    { "start_required", start_required },
+    { "config_shapes", config_shapes },
+    { "setup_lost", setup_lost },
+    { "streams_lost", streams_lost },
+    { "streams_dead", streams_dead },
+    { "found_gone", found_gone },
+    { "attach_in_call", attach_in_call },
+    { "config_change_uas", config_change_uas },
+    { "streams_wait_ended", streams_wait_ended },
+    { "lost_at_first_unit", lost_at_first_unit },
+    { "stopped_between_requests", stopped_between_requests },
     { "alloc_failures", alloc_failures }
 };
 

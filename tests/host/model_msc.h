@@ -51,6 +51,10 @@
 #define MODEL_MSC_UAS_ONLY ((uint32_t)1 << 1)
 // The UAS command pipe's endpoint is an IN one, which no host can use.
 #define MODEL_MSC_UAS_BROKEN ((uint32_t)1 << 2)
+// For uas_flip: the UAS pipes whose endpoints go the wrong way.
+#define MODEL_MSC_FLIP_STATUS ((uint8_t)1 << 0)
+#define MODEL_MSC_FLIP_DATA_IN ((uint8_t)1 << 1)
+#define MODEL_MSC_FLIP_DATA_OUT ((uint8_t)1 << 2)
 // A second configuration, the first being an auto-install CD-ROM: while it is
 // active, the device has one unit, a CD-ROM drive.
 #define MODEL_MSC_AUTO_CDROM ((uint32_t)1 << 3)
@@ -59,15 +63,29 @@
 #define MODEL_MSC_UAS_EXTRA ((uint32_t)1 << 4)
 // The Bulk-Only, CBI, or CB setting lacks its bulk OUT endpoint.
 #define MODEL_MSC_NO_BULK_OUT ((uint32_t)1 << 5)
+// A vendor interface of two alternate settings, without endpoints, besides; it
+// takes the number the mass storage interface leaves.
+#define MODEL_MSC_SECOND_INTERFACE ((uint32_t)1 << 6)
+// The UAS setting's pipe usage descriptors are left out.
+#define MODEL_MSC_UAS_NO_PIPES ((uint32_t)1 << 7)
+// The Bulk-Only, CBI, or CB setting lacks its bulk IN endpoint.
+#define MODEL_MSC_NO_BULK_IN ((uint32_t)1 << 8)
+// A vendor alternate setting, without endpoints, comes before the one in use,
+// after MODEL_MSC_ALT_FIRST's.
+#define MODEL_MSC_VENDOR_ALT ((uint32_t)1 << 9)
+// A vendor alternate setting, without endpoints, comes after the others.
+#define MODEL_MSC_ALT_LAST ((uint32_t)1 << 10)
 
 #define MODEL_MSC_LUNS 16
 #define MODEL_MSC_FAULTS 32
-#define MODEL_MSC_CONFIG 128
+#define MODEL_MSC_CONFIG 256
 // The bytes of each unit's blocks that are kept: blocks past them read as
 // model_msc_pattern() and drop what is written to them.
 #define MODEL_MSC_STORE ((size_t)1024 * 1024)
 #define MODEL_MSC_IUS 4
 #define MODEL_MSC_IU 48
+// UAS tags and stream IDs, task management's included, that the model keeps.
+#define MODEL_MSC_TAGS 34
 
 // Faults of commands: each hits the commands of its operation code, or every
 // one with MODEL_MSC_ANY, as the command block arrives.
@@ -82,8 +100,10 @@
 #define MODEL_MSC_FAULT_COMMAND_STALL 3
 #define MODEL_MSC_FAULT_COMMAND_PENDING 4
 #define MODEL_MSC_FAULT_COMMAND_IO 5
-// Bulk-Only: the CBW is taken for an invalid one.
+// Bulk-Only: the CBW is taken for an invalid one, or the CSW comes in place of
+// the data.
 #define MODEL_MSC_FAULT_INVALID 6
+#define MODEL_MSC_FAULT_CSW_AS_DATA 24
 // The data stage stalls, or meets a bus error, after `bytes` bytes, failing
 // the command with ABORTED COMMAND; never gets an answer; or moves `bytes`
 // bytes at most, the residue telling the rest.
@@ -105,10 +125,13 @@
 #define MODEL_MSC_FAULT_CSW_STATUS 17
 #define MODEL_MSC_FAULT_CSW_RESIDUE 18
 #define MODEL_MSC_FAULT_INTR_TYPE 19
+// The command moves its data, then fails with sense data `value`.
+#define MODEL_MSC_FAULT_SENSE_LATE 25
 // UAS: a RESPONSE IU of response code `value` answers the command; `value` IUs
 // of another tag, at least one, come before its own; the ready IU is the wrong
-// one, or with `value` 1 comes twice; or the device ends the command with
-// ABORTED COMMAND after its ready IU, moving no data.
+// one, with `value` 1 comes twice, and with `value` 2 comes for a command
+// without data; or the device ends the command with ABORTED COMMAND after its
+// ready IU, moving no data.
 #define MODEL_MSC_FAULT_RESPONSE 20
 #define MODEL_MSC_FAULT_STRAY 21
 #define MODEL_MSC_FAULT_READY_WRONG 22
@@ -119,7 +142,8 @@
 // Storage Reset, or CBI's command block reset) stalls or never gets an answer,
 // until a port reset; the Shuttle request stalls; and UAS task management
 // fails with response code `value`, never gets an answer, until the next,
-// leaves the IUs of the tasks it ended to come first, or stalls.
+// leaves the IUs of the tasks it ended to come first, with `value` a response
+// of another tag after them too, or stalls.
 #define MODEL_MSC_FAULT_MAX_LUN_STALL 32
 #define MODEL_MSC_FAULT_MAX_LUN_PENDING 33
 #define MODEL_MSC_FAULT_MAX_LUN_EMPTY 34
@@ -130,6 +154,11 @@
 #define MODEL_MSC_FAULT_TM_PENDING 39
 #define MODEL_MSC_FAULT_TM_STRAY 40
 #define MODEL_MSC_FAULT_TM_STALL 41
+// The Shuttle request goes unanswered until a port reset.
+#define MODEL_MSC_FAULT_SHUTTLE_PENDING 43
+// UAS without streams: task management's response is `bytes` long, and comes
+// again for each read of the status pipe, `value` times in all.
+#define MODEL_MSC_FAULT_TM_SHORT 42
 
 #define MODEL_MSC_SENSE(key, asc, ascq) \
     ((uint32_t)(key) << 16 | (uint32_t)(asc) << 8 | (uint32_t)(ascq))
@@ -184,6 +213,44 @@ struct model_msc_lun {
     size_t ejects;
 };
 
+// A command's state, private to the model: the one under way, and on UAS with
+// streams one per tag.
+struct model_msc_command {
+    bool used;
+    int phase;
+    int dir;
+    uint8_t cdb[16];
+    size_t lun;
+    uint32_t tag;
+    bool host_in;
+    size_t host_len;
+    size_t host_pos;
+    bool good;
+    uint8_t scsi_status;
+    uint8_t status;
+    uint8_t key;
+    uint8_t asc;
+    uint8_t ascq;
+    size_t dev_len;
+    size_t dev_pos;
+    size_t moved;
+    bool mismatch;
+    bool disk;
+    uint64_t lba;
+    uint8_t buf[512];
+    uint32_t active;
+    size_t status_stalls;
+    size_t strays;
+    // UAS with streams: a ready IU to give first, the IU that ends the command
+    // once there is one, and a stage that waits for task management.
+    bool ready;
+    bool iu_ready;
+    bool iu_final;
+    uint8_t iu[MODEL_MSC_IU];
+    size_t iu_size;
+    bool held;
+};
+
 struct model_msc {
     struct model_device device;
     uint8_t device_desc[18];
@@ -226,36 +293,37 @@ struct model_msc {
     bool sense_keeps_ua;
     // A port reset raises POWER ON RESET on every unit.
     bool ua_on_reset;
-    // UAS: REPORT LUNS gives flat space addresses, and an entry of two levels
-    // and a duplicate besides.
+    // UAS: REPORT LUNS gives flat space addresses; entries of no use, of other
+    // addressing methods and levels, and a duplicate, besides; and
+    // `report_extra` entries of units the device lacks.
     bool flat_luns;
     bool odd_luns;
+    size_t report_extra;
+    // The mass storage interface's number, the UAS pipes that go the wrong
+    // way, and, with MODEL_MSC_AUTO_CDROM, a first configuration whose unit is
+    // a disk after all.
+    uint8_t msc_interface;
+    uint8_t uas_flip;
+    bool first_config_disk;
+    // With MODEL_MSC_AUTO_CDROM, the first configuration's interface speaks an
+    // unknown protocol rather than Bulk-Only, CBI, or CB.
+    bool first_config_unknown;
+    // UAS at SuperSpeed: 2^stream_exp streams on the pipes that take them, 0
+    // for none, and a ready IU for each command, which needs none with
+    // streams.
+    uint8_t stream_exp;
+    bool ready_with_streams;
+    // SET_INTERFACE to setting n of interface i, for bit i * 4 + n, goes
+    // unanswered; every bulk and interrupt transfer does too, with `pause`.
+    uint32_t hold_settings;
+    bool pause;
+    // The power that configurations 1 and 2 draw, in units of 2 mA.
+    uint8_t max_power[2];
     struct model_msc_fault faults[MODEL_MSC_FAULTS];
     size_t num_faults;
-    // The command under way, private to the model.
-    int phase;
-    int dir;
-    uint8_t cdb[16];
-    size_t lun;
-    uint32_t tag;
-    bool host_in;
-    size_t host_len;
-    size_t host_pos;
-    bool good;
-    uint8_t scsi_status;
-    uint8_t status;
-    uint8_t key;
-    uint8_t asc;
-    uint8_t ascq;
-    size_t dev_len;
-    size_t dev_pos;
-    size_t moved;
-    bool mismatch;
-    bool disk;
-    uint64_t lba;
-    uint8_t buf[512];
-    uint32_t active;
-    size_t status_stalls;
+    // Private to the model.
+    struct model_msc_command cur;
+    struct model_msc_command tasks[MODEL_MSC_TAGS];
     bool hung;
     bool needs_reset;
     uint8_t held_request;
@@ -264,10 +332,12 @@ struct model_msc {
     bool iu_final[MODEL_MSC_IUS];
     size_t iu_head;
     size_t iu_count;
-    size_t strays;
     bool uas_command_hold;
     uint16_t uas_hold_tag;
-    // What the host did.
+    uint8_t tm_iu[8];
+    size_t tm_repeats;
+    size_t tm_bytes;
+    // What the host did, and data stages ended.
     size_t commands;
     size_t counts[256];
     size_t resets;
@@ -277,11 +347,12 @@ struct model_msc {
     size_t invalid_cbws;
     size_t tm_requests;
     uint8_t tm_function;
+    size_t data_stages;
 };
 
 // A device of transport `wire` at `speed`, with one unit: a direct access disk
-// of 2048 blocks of 512 bytes, its medium present. Free it with
-// model_msc_free().
+// of 2048 blocks of 512 bytes, its medium present. At SuperSpeed its endpoints
+// have companions, and UAS 32 streams. Free it with model_msc_free().
 void model_msc_init(struct model_msc *msc, int wire, int speed);
 void model_msc_free(struct model_msc *msc);
 void model_msc_set_ids(struct model_msc *msc, uint16_t vendor, uint16_t product, uint16_t bcd);
