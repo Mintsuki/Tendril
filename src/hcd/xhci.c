@@ -1651,14 +1651,21 @@ static uint32_t ext_cap_next(uint32_t off, uint32_t cap, size_t *seen) {
     return off + (next << 2);
 }
 
+// Whether `size` bytes at `off` lie within the register window, where the
+// embedder gave its size.
+static bool in_window(struct tendril_hc *hc, uint32_t off, size_t size) {
+    size_t window = hc->config.regs_size;
+    return window == 0 || (off <= window && size <= window - off);
+}
+
 static void bios_handoff(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
     uint32_t off = HCC1_XECP(x->hcc1) << 2;
     size_t seen = 0;
 
-    while (off != 0) {
+    while (off != 0 && in_window(hc, off, 4)) {
         uint32_t cap = hc_read32(hc, off);
-        if ((cap & 0xff) == 1) {
+        if ((cap & 0xff) == 1 && in_window(hc, off, 8)) {
             if ((cap & ((uint32_t)1 << 16)) != 0) {
                 LOG_DEBUG("xHCI: taking over from firmware");
                 hc_write32(hc, off, cap | ((uint32_t)1 << 24));
@@ -1690,17 +1697,17 @@ static void parse_protocols(struct tendril_hc *hc) {
     uint32_t off = HCC1_XECP(x->hcc1) << 2;
     size_t seen = 0;
 
-    while (off != 0) {
+    while (off != 0 && in_window(hc, off, 4)) {
         uint32_t cap = hc_read32(hc, off);
-        if ((cap & 0xff) == 2) {
+        if ((cap & 0xff) == 2 && in_window(hc, off, 16)) {
             uint8_t major = (uint8_t)(cap >> 24);
             uint32_t ports = hc_read32(hc, off + 8);
             size_t offset = ports & 0xff;
             size_t count = (ports >> 8) & 0xff;
             size_t psic = ports >> 28;
             const uint32_t *psi = NULL;
-            if (psic != 0
-             && x->proto_psi_used + psic <= ARRAY_SIZE(x->proto_psi)) {
+            if (psic != 0 && x->proto_psi_used + psic <= ARRAY_SIZE(x->proto_psi)
+             && in_window(hc, off, 16 + 4 * psic)) {
                 for (size_t i = 0; i < psic; i++) {
                     x->proto_psi[x->proto_psi_used + i] = hc_read32(
                         hc, off + 16 + 4 * (uint32_t)i

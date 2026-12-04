@@ -450,6 +450,10 @@ Takes a controller over from firmware, resets it, and starts it.
   they stay off and the embedder only polls.
 - `config->quirks`: `TENDRIL_HC_QUIRK_*` to apply on top of the built-in
   tables.
+- `config->regs_size`: the size in bytes of the register window, or 0 if
+  unknown. Where it is known, the registers that the controller's registers
+  point at, an xHCI controller's extended capabilities, are read only within
+  it, as a broken controller may point past it.
 - `out`: receives the controller, only on success.
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_UNSUPPORTED` for an unknown type, one
   compiled out with `TENDRIL_NO_UHCI`, `TENDRIL_NO_OHCI`, `TENDRIL_NO_EHCI`, or

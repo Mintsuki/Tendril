@@ -262,6 +262,10 @@ struct tendril_hc_config {
     bool irq;
     // TENDRIL_HC_QUIRK_* to apply on top of the built-in tables.
     uint32_t quirks;
+    // The size in bytes of the register window, or 0 if unknown. Where it is
+    // known, registers that the controller's registers point at are read only
+    // within it.
+    size_t regs_size;
 };
 
 // Maps a PCI class code (class << 16 | subclass << 8 | prog-if) to a type.
