@@ -1025,8 +1025,11 @@ management over it, are found the way it finds them.
   flow control on a CDC ACM or CH34x adapter, mark or space parity or 1.5 stop
   bits on a CH34x one, or a break on a CDC ACM device that does not support
   SendBreak), or `TENDRIL_ERR_NO_MEMORY`. A configuration is refused before
-  anything is sent, leaving the line as it was. Writes go out in order, and
-  their data must stay valid until `done`.
+  anything is sent, leaving the line as it was. A CDC ACM function that does
+  not list the line requests (bmCapabilities D1 of its Abstract Control
+  Management descriptor clear) may stall them, as one that drives no real
+  line does: such a stall counts as success. Writes go out in order, and their
+  data must stay valid until `done`.
 - `tendril_serial_configure_sync()` and `tendril_serial_write_sync()` are the
   synchronous forms.
 

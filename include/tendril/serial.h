@@ -103,7 +103,8 @@ struct tendril_serial_config {
 // `done`; those still queued fail with TENDRIL_ERR_NO_DEVICE if the port goes
 // away. tendril_serial_configure() refuses a setting the adapter cannot make
 // with TENDRIL_ERR_UNSUPPORTED, and a rate out of its reach with
-// TENDRIL_ERR_INVALID, before sending anything.
+// TENDRIL_ERR_INVALID, before sending anything. A CDC ACM function that does
+// not list the line requests may stall them, which counts as success.
 int tendril_serial_configure(
     struct tendril_serial *port,
     const struct tendril_serial_config *config,

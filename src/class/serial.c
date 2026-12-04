@@ -358,6 +358,7 @@
 #define CM_HANDLES 0x01
 #define CM_OVER_DATA 0x02
 #define ACM_COMM_FEATURE 0x01
+#define ACM_LINE 0x02
 #define ACM_BREAK 0x04
 #define ACM_SET_COMM_FEATURE 0x02
 #define ACM_SET_LINE_CODING 0x20
@@ -1758,7 +1759,8 @@ static void done_work_fn(struct tendril_work *work) {
 
 static void op_request_done(struct tendril_serial *port, int st) {
     struct serial_op *op = port->op;
-    if (st == TENDRIL_ERR_SHORT) {
+    if (st == TENDRIL_ERR_SHORT
+     || (st == TENDRIL_ERR_STALL && op->reqs[op->next - 1].stall_ok)) {
         st = TENDRIL_OK;
     }
     if (st == TENDRIL_ERR_NO_DEVICE) {
@@ -1850,6 +1852,27 @@ static int op_queue_call(struct tendril_serial *port, struct serial_op *op) {
 
 // CDC ACM
 
+// Adds SET_LINE_CODING or SET_CONTROL_LINE_STATE, which a function without
+// them (CDC PSTN 1.2, 5.3.2, Table 4: bmCapabilities D1 clear) may stall, as
+// one driving no real line does: the stall then completes the request, as it
+// does when the port is set up.
+static void acm_line_request(
+    struct tendril_serial *port,
+    struct serial_op *op,
+    uint8_t request,
+    uint16_t value,
+    const void *data,
+    size_t length
+) {
+    size_t count = op->count;
+    tendril_serial_op_add(
+        op, REQ_CLASS_OUT, request, value, port->ctrl_intf->number, data, length
+    );
+    if (op->count != count && (port->acm_caps & ACM_LINE) == 0) {
+        op->reqs[count].stall_ok = true;
+    }
+}
+
 static void acm_line(struct tendril_serial *port, struct serial_op *op) {
     const struct tendril_serial_config *c = &port->config;
 
@@ -1863,17 +1886,12 @@ static void acm_line(struct tendril_serial *port, struct serial_op *op) {
     coding[4] = c->stop_bits;
     coding[5] = c->parity;
     coding[6] = c->data_bits;
-    tendril_serial_op_add(
-        op, REQ_CLASS_OUT, ACM_SET_LINE_CODING, 0, port->ctrl_intf->number, coding, sizeof(coding)
-    );
+    acm_line_request(port, op, ACM_SET_LINE_CODING, 0, coding, sizeof(coding));
 }
 
 static void acm_lines(struct tendril_serial *port, struct serial_op *op) {
-    tendril_serial_op_add(
-        op, REQ_CLASS_OUT, ACM_SET_CONTROL_LINE_STATE,
-        (uint16_t)((port->dtr ? 1 : 0) | (port->rts ? 2 : 0)), port->ctrl_intf->number, NULL,
-        0
-    );
+    uint16_t state = (uint16_t)((port->dtr ? 1 : 0) | (port->rts ? 2 : 0));
+    acm_line_request(port, op, ACM_SET_CONTROL_LINE_STATE, state, NULL, 0);
 }
 
 static void acm_break(struct tendril_serial *port, struct serial_op *op) {
