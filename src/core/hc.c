@@ -327,6 +327,10 @@ static void pci_enable(struct tendril_hc *hc) {
     tendril_glue_pci_write16(hc->ctx, 0x04, cmd);
 }
 
+static void offer_work(struct tendril_work *work) {
+    tendril_offer_drivers(CONTAINER_OF(work, struct tendril_hc, offer_work));
+}
+
 int tendril_hc_add(const struct tendril_hc_config *config, struct tendril_hc **out) {
     const struct tendril_hcd_ops *ops = hcd_ops(config->type);
     if (ops == NULL) {
@@ -344,6 +348,8 @@ int tendril_hc_add(const struct tendril_hc_config *config, struct tendril_hc **o
     list_init(&hc->work);
     list_init(&hc->timers);
     list_init(&hc->enum_queue);
+    tendril_work_init(&hc->offer_work, offer_work);
+    hc->drivers_offered = tendril_driver_count();
 
     if (config->pci) {
         hc->pci_vendor = tendril_glue_pci_read16(hc->ctx, 0x00);
@@ -527,6 +533,10 @@ static bool at_rest(struct tendril_hc *hc, bool ready) {
         }
         if (dev->pm_busy
          || (ready && (dev->config_busy || tendril_interfaces_busy(dev)))) {
+            return false;
+        }
+        if (ready && dev->drivers_offered != tendril_driver_count()
+         && tendril_device_offerable(dev)) {
             return false;
         }
         struct tendril_hub *hub = dev->hub;
@@ -713,6 +723,10 @@ uint64_t tendril_hc_poll(struct tendril_hc *hc) {
     tendril_idle_policy(hc);
     if (!hc->dead) {
         hc->ops->poll(hc);
+    }
+    if (hc->drivers_offered != tendril_driver_count() && !hc->dead && !hc->removing
+     && !hc->suspended) {
+        tendril_queue_work(hc, &hc->offer_work);
     }
     uint64_t now = tendril_now();
     while (!list_empty(&hc->timers)) {

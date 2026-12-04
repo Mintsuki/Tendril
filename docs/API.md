@@ -371,6 +371,9 @@ wait, such as bootloaders.
 - Every other call concerning a controller, or a device or driver object behind
   it, must be serialised with that controller's `tendril_hc_poll()`. Calls made
   from within callbacks are fine.
+- `tendril_driver_register()` and the class drivers' register functions concern
+  every controller: they must be serialised with the `tendril_hc_poll()` of
+  each.
 - Controllers are independent of each other: each can be driven from its own
   thread, provided the glue functions can run on several threads at once.
 
@@ -534,7 +537,8 @@ both. `tendril_hc_suspend()` waits for this one.
 #### `bool tendril_hc_ready(struct tendril_hc *hc)`
 
 **Returns** true once the devices plugged in so far are all up:
-`tendril_hc_settled()` holds, no device is changing configuration, every
+`tendril_hc_settled()` holds, no device is changing configuration or awaits
+drivers registered after it was added (see [Drivers](#drivers)), every
 interface a driver claimed has been set up or given up on (the `busy` member of
 `struct tendril_driver`), and every port the library switched on with nothing
 connected has had 1 s for a device to connect (TSVLD_CON_PWD, USB 2.0 Connect
@@ -1034,16 +1038,23 @@ and it carries on across a controller restart.
 ## Drivers
 
 `struct tendril_driver` is filled in by the driver and registered with
-`void tendril_driver_register(struct tendril_driver *driver)` before the first
-controller is added. Registering the same structure again does nothing.
+`void tendril_driver_register(struct tendril_driver *driver)`, serialised with
+the `tendril_hc_poll()` of every controller. Registering the same structure
+again does nothing.
+
+A driver registered once controllers were added is offered the devices already
+present, from each controller's next `tendril_hc_poll()`: their unclaimed
+interfaces, then its `device_added` hook. A device changing configuration or
+being reset waits until that is over, and one suspended, but by the idle
+policy, until it is resumed.
 
 | Member | Meaning |
 | ------ | ------- |
 | `name` | For logs |
-| `bool (*probe)(struct tendril_interface *intf)` | Offered each unclaimed interface of a newly configured device, drivers in the order they were registered; true claims it. A driver without `probe` only watches devices come and go. The first interface of a hub belongs to the hub driver |
+| `bool (*probe)(struct tendril_interface *intf)` | Offered each unclaimed interface of a newly configured device, drivers in the order they were registered, and those of the devices already present when it is registered; true claims it. A driver without `probe` only watches devices come and go. The first interface of a hub belongs to the hub driver |
 | `bool (*busy)(struct tendril_interface *intf)` | Whether the driver is still setting up the interface it probed and claimed, until the interface is usable or given up on; `tendril_hc_ready()` waits for it. Called with the controller's lock held, so it must not call into the library. A driver without it is never busy |
 | `void (*disconnect)(struct tendril_interface *intf)` | The interface it probed is going away (unplugged, configuration change, controller removal); its transfers have all completed. Interfaces it claimed along with it are released with it |
-| `void (*device_added)(struct tendril_device *dev)`, `void (*device_removed)(struct tendril_device *dev)` | Called on every registered driver: after a device's interfaces were offered, and after they were disconnected |
+| `void (*device_added)(struct tendril_device *dev)`, `void (*device_removed)(struct tendril_device *dev)` | Called on every registered driver: after a device's interfaces were offered to it, and after they were disconnected if it was told of the device |
 | `bool (*suspend)(struct tendril_interface *intf)` | The device is being suspended: stop submitting; the core cancels what is still outstanding. False refuses, failing the suspend with `TENDRIL_ERR_BUSY`. A device bound to a driver without this hook cannot be suspended |
 | `void (*resume)(struct tendril_interface *intf)` | The device resumed, or a suspend failed after `suspend` was called |
 | `void (*device_woke)(struct tendril_device *dev)` | The device resumed because it signalled remote wakeup, after the `resume` hooks ran |
@@ -1083,12 +1094,12 @@ or the same driver along with another interface, has it.
 
 ## Class drivers
 
-Each class driver is registered before the first controller is added, with a
-structure of callbacks; its `attach` callback hands over an object for each
-function found (a keyboard, a disk, a serial port, a network adapter) and
-`detach` takes it back once everything it had in flight has completed. Each
-object can carry a pointer for the embedder, through its `set_user` and `user`
-functions, and their asynchronous calls follow the [conventions](#conventions).
+Each class driver is registered with a structure of callbacks; its `attach`
+callback hands over an object for each function found (a keyboard, a disk, a
+serial port, a network adapter) and `detach` takes it back once everything it
+had in flight has completed. Each object can carry a pointer for the embedder,
+through its `set_user` and `user` functions, and their asynchronous calls
+follow the [conventions](#conventions).
 
 Building Tendril with `TENDRIL_NO_HID`, `TENDRIL_NO_MSC`, `TENDRIL_NO_SERIAL`,
 or `TENDRIL_NO_NET` defined leaves the corresponding class driver out, with

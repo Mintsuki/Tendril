@@ -311,12 +311,13 @@ void tendril_hc_wait(struct tendril_hc *hc, volatile bool *flag);
 bool tendril_hc_settled(struct tendril_hc *hc);
 
 // Whether the devices plugged in so far are all up: tendril_hc_settled()
-// holds, no device is changing configuration, every interface a driver claimed
-// has been set up or given up on, every port the library switched on with
-// nothing connected has had TSVLD_CON_PWD (USB 2.0 Connect Timing ECN) for a
-// device to connect and its hub the time to report it, and every root port a
-// controller's reset left disconnected the time to see a device still on it.
-// True once the controller has died.
+// holds, no device is changing configuration or awaits drivers registered
+// after it was added, every interface a driver claimed has been set up or
+// given up on, every port the library switched on with nothing connected has
+// had TSVLD_CON_PWD (USB 2.0 Connect Timing ECN) for a device to connect and
+// its hub the time to report it, and every root port a controller's reset left
+// disconnected the time to see a device still on it. True once the controller
+// has died.
 bool tendril_hc_ready(struct tendril_hc *hc);
 
 // Prepares the controller for system sleep: suspends every device, arming
@@ -685,9 +686,11 @@ struct tendril_driver {
     bool (*busy)(struct tendril_interface *intf);
     // The claimed interface is going away; its transfers have all completed.
     void (*disconnect)(struct tendril_interface *intf);
-    // A device finished configuration, after its interfaces were offered.
+    // A device finished configuration, or was there when the driver was
+    // registered, after its interfaces were offered.
     void (*device_added)(struct tendril_device *dev);
-    // A device is going away, after its interfaces were disconnected.
+    // A device the driver was told of is going away, after its interfaces were
+    // disconnected.
     void (*device_removed)(struct tendril_device *dev);
     // The device is being suspended: the driver stops submitting on the
     // interface, after which the core cancels whatever is still outstanding on
@@ -718,7 +721,8 @@ struct tendril_driver {
     struct tendril_driver *next;
 };
 
-// Drivers must be registered before the first controller is added.
+// Serialised with every controller's tendril_hc_poll(), whose next call offers
+// the driver the devices already present.
 void tendril_driver_register(struct tendril_driver *driver);
 // Claims an interface besides the one probed, such as a CDC data interface.
 bool tendril_interface_claim(struct tendril_interface *intf, struct tendril_driver *driver);

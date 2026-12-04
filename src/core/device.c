@@ -1255,6 +1255,7 @@ static size_t collect_open_endpoints(
 static void enum_finish(struct tendril_device *dev) {
     dev->step = STEP_RUNNING;
     tendril_enum_done(dev->port, dev, TENDRIL_OK);
+    dev->drivers_offered = tendril_driver_count();
     tendril_bind_interfaces(dev);
     dev->announced = true;
     tendril_notify_added(dev);
@@ -1262,6 +1263,12 @@ static void enum_finish(struct tendril_device *dev) {
     dev->last_active = tendril_now();
     idle_arm(dev);
     hc_unlock(dev->hc);
+}
+
+// The idle policy wakes a device it suspended for the drivers' requests.
+bool tendril_device_offerable(struct tendril_device *dev) {
+    return dev->announced && !dev->gone && dev->step == STEP_RUNNING && !dev->config_busy
+        && !dev->pm_busy && !dev->resetting && (!dev->suspended || dev->idle_suspend);
 }
 
 static bool is_hub(struct tendril_device *dev) {

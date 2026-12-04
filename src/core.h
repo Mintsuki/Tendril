@@ -477,6 +477,8 @@ struct tendril_device {
     bool teardown_wait;
     bool op_busy;
     bool announced;
+    // How many drivers, in registration order, the device was offered to.
+    size_t drivers_offered;
     bool config_busy;
     // While a configuration change runs, the only transfer the device takes is
     // its own.
@@ -651,6 +653,9 @@ struct tendril_hc {
     uint32_t addresses[4];
     struct tendril_list work;
     struct tendril_list timers;
+    // How many drivers every device announced was offered to.
+    size_t drivers_offered;
+    struct tendril_work offer_work;
     struct tendril_list enum_queue;
     // Holder of the enumeration slot: a port resetting, then its new device.
     struct tendril_port *enum_port;
@@ -808,8 +813,12 @@ bool tendril_config_valid(const uint8_t *config, size_t size);
 // Drivers and quirks
 
 extern struct tendril_driver *tendril_drivers;
+size_t tendril_driver_count(void);
 
 void tendril_bind_interfaces(struct tendril_device *dev);
+void tendril_offer_drivers(struct tendril_hc *hc);
+// Lock held.
+bool tendril_device_offerable(struct tendril_device *dev);
 void tendril_unbind_interfaces(struct tendril_device *dev);
 void tendril_notify_added(struct tendril_device *dev);
 void tendril_notify_removed(struct tendril_device *dev);
