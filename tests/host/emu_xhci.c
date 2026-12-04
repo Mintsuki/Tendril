@@ -2029,7 +2029,10 @@ static int run_isoch(
             // Nothing of the TD moved.
             uint64_t trb = emu->missed_null ? 0 : td->addr[0];
             size_t residual = trb_len(&td->trb[0]);
-            transfer_event(emu, id, dci, trb, EMU_XHCI_CC_MISSED_SERVICE, residual, false);
+            if (!emu->missed_silent) {
+                transfer_event(emu, id, dci, trb, EMU_XHCI_CC_MISSED_SERVICE, residual, false);
+            }
+            ep->dry = false;
             td_complete(ep, ring, td);
             return TD_DONE;
         }

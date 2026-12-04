@@ -661,6 +661,70 @@ static void iso_full(void) {
     done(0);
 }
 
+// TDs missed (xHCI 1.2, 4.10.3.2): with a Missed Service Error that names no
+// TRB, and with none, before a TD that runs and as the last on the ring, which
+// then runs dry. Their packets are missed, and their transfers end.
+static void iso_missed(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x02, TENDRIL_ENDPOINT_XFER_ISOC, 192, 1, 0, 0, 0, 0, 0, 0, 0 }
+    };
+    struct tendril_device *dev = dev_setup(TENDRIL_SPEED_FULL, eps, 1);
+    if (dev != NULL) {
+        struct tendril_endpoint *out = dev_ep(dev, 0x02);
+        emu.missed_null = true;
+        uint32_t frame = tendril_hc_frame_number(hc);
+        CHECK(iso(out, 4, 192, 0, frame - 20) == TENDRIL_OK);
+        CHECK(packets_are(4, TENDRIL_ERR_MISSED, 0));
+        emu.missed_silent = true;
+        frame = tendril_hc_frame_number(hc);
+        CHECK(iso(out, 4, 192, 0, frame - 2) == TENDRIL_OK);
+        CHECK(packets_are(2, TENDRIL_ERR_MISSED, 0));
+        CHECK(packets[2].status == TENDRIL_OK && packets[3].status == TENDRIL_OK);
+        frame = tendril_hc_frame_number(hc);
+        CHECK(iso(out, 4, 192, 0, frame - 20) == TENDRIL_OK);
+        CHECK(packets_are(4, TENDRIL_ERR_MISSED, 0));
+        // A transfer passed whole, before one that runs.
+        struct tendril_transfer gone;
+        struct tendril_transfer next;
+        iso_prepare(&gone, out, iso_buf, packets, 2, 192);
+        gone.flags = 0;
+        gone.start_frame = tendril_hc_frame_number(hc) - 20;
+        iso_prepare(&next, out, iso_buf + 2 * 192, packets + 2, 2, 192);
+        CHECK(tendril_transfer_submit(&gone) == TENDRIL_OK);
+        CHECK(run_xfer(&next) == TENDRIL_OK && tendril_transfer_done(&gone));
+        CHECK(gone.status == TENDRIL_OK && packets_are(2, TENDRIL_ERR_MISSED, 0));
+        CHECK(packets[2].status == TENDRIL_OK && packets[3].status == TENDRIL_OK);
+    }
+    done(0);
+}
+
+// An isochronous transfer cancelled behind one that waits for its frame, which
+// the stop leaves to run then.
+static void iso_cancel(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x02, TENDRIL_ENDPOINT_XFER_ISOC, 192, 1, 0, 0, 0, 0, 0, 0, 0 }
+    };
+    struct tendril_device *dev = dev_setup(TENDRIL_SPEED_FULL, eps, 1);
+    if (dev != NULL) {
+        struct tendril_endpoint *out = dev_ep(dev, 0x02);
+        struct tendril_transfer first;
+        struct tendril_transfer second;
+        iso_prepare(&first, out, iso_buf, packets, 2, 192);
+        first.flags = 0;
+        first.start_frame = tendril_hc_frame_number(hc) + 50;
+        iso_prepare(&second, out, iso_buf + 2 * 192, packets + 2, 2, 192);
+        CHECK(tendril_transfer_submit(&first) == TENDRIL_OK);
+        CHECK(tendril_transfer_submit(&second) == TENDRIL_OK);
+        emu_xhci_run(&emu, 5);
+        tendril_transfer_cancel(&second);
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &second, 1000));
+        CHECK(second.status == TENDRIL_ERR_CANCELLED && !tendril_transfer_done(&first));
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &first, 1000));
+        CHECK(first.status == TENDRIL_OK && packets_are(2, TENDRIL_OK, 192));
+    }
+    done(0);
+}
+
 static void iso_high(void) {
     const struct emu_xhci_dev_ep eps[] = {
         { 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 1024 | 2 << 11, 1, 0, 0, 0, 0, 3000, 0, 0 },
@@ -1498,6 +1562,8 @@ static const struct check_case cases[] = {
     { "stop_codes", stop_codes },
     { "reset_waits", reset_waits },
     { "iso_full", iso_full },
+    { "iso_missed", iso_missed },
+    { "iso_cancel", iso_cancel },
     { "iso_high", iso_high },
     { "iso_super", iso_super },
     { "iso_ring", iso_ring },

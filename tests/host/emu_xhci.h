@@ -306,6 +306,8 @@ struct emu_xhci {
     bool u3_plc;
     // A Missed Service Error names no TRB.
     bool missed_null;
+    // A TD missed goes without a Missed Service Error.
+    bool missed_silent;
     // A TD that a Link TRB splits mid-packet fails with a TRB Error, as xHCI
     // 1.2, 4.11.7.1 allows.
     bool strict_link;

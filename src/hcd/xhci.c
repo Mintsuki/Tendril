@@ -473,6 +473,9 @@ struct xhci {
 #define XD_FLAGS 3
 #define XD_ACTUAL 4
 #define XD_STATUS_TRB 5
+// Isochronous transfers: the next packet to report, in the place of
+// XD_STATUS_TRB, which only control transfers use.
+#define XD_PACKET 5
 
 #define XF_CANCEL ((uint32_t)1 << 0)
 #define XF_SHORT ((uint32_t)1 << 1)
@@ -1027,6 +1030,141 @@ static void doorbell_ep(struct tendril_hc *hc, struct xhci_ep *xep) {
     }
 }
 
+// Isochronous TDs
+
+// The packet of `xfer` whose TD holds TRB `index`, and where that TD starts.
+static size_t iso_packet(
+    struct xhci_ring *ring,
+    struct tendril_transfer *xfer,
+    size_t index,
+    size_t *td_first
+) {
+    size_t packet = 0;
+    *td_first = xfer_first(xfer);
+    for (size_t i = xfer_first(xfer); i != index; i = ring_next(ring, i)) {
+        if ((trb_d(&ring->trbs[i], 3) & TRB_CH) == 0) {
+            packet++;
+            *td_first = ring_next(ring, i);
+        }
+    }
+    return packet;
+}
+
+// The controller passed the TDs of the packets of `xfer` before `packet` that
+// are yet to be reported, with no event or with a Missed Service Error that
+// names none of them (xHCI 1.2, 4.10.3.2): they were missed.
+static void miss_packets(struct tendril_transfer *xfer, size_t packet) {
+    uintptr_t *hd = xfer->internal.hcd_data;
+    for (; hd[XD_PACKET] < packet && hd[XD_PACKET] < xfer->num_iso_packets; hd[XD_PACKET]++) {
+        xfer->iso_packets[hd[XD_PACKET]].status = TENDRIL_ERR_MISSED;
+        xfer->iso_packets[hd[XD_PACKET]].actual = 0;
+    }
+}
+
+static void miss_xfer(struct tendril_hc *hc, struct tendril_transfer *xfer) {
+    miss_packets(xfer, xfer->num_iso_packets);
+    complete_xfer(hc, xfer, TENDRIL_OK, xfer->internal.hcd_data[XD_ACTUAL]);
+}
+
+// The transfers older than `xfer` were passed, but for those cancelled, which
+// their sweep completes.
+static void miss_older(
+    struct tendril_hc *hc,
+    struct xhci_ep *xep,
+    struct tendril_transfer *xfer
+) {
+    struct tendril_list *it;
+    struct tendril_list *tmp;
+    LIST_FOR_EACH_SAFE(it, tmp, &xep->ep->transfers) {
+        struct tendril_transfer *older = CONTAINER_OF(it, struct tendril_transfer, internal.node);
+        if (older == xfer) {
+            return;
+        }
+        if ((older->internal.hcd_data[XD_FLAGS] & XF_CANCEL) == 0) {
+            miss_xfer(hc, older);
+        }
+    }
+}
+
+// A Missed Service Error that names no TRB stands for the oldest TD yet to be
+// reported, if not for more.
+static void miss_oldest(struct tendril_hc *hc, struct xhci_ep *xep) {
+    struct tendril_list *it;
+    LIST_FOR_EACH(it, &xep->ep->transfers) {
+        struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
+        uintptr_t *hd = xfer->internal.hcd_data;
+        if (hd[XD_PACKET] < xfer->num_iso_packets) {
+            miss_packets(xfer, hd[XD_PACKET] + 1);
+            if (hd[XD_PACKET] == xfer->num_iso_packets && (hd[XD_FLAGS] & XF_CANCEL) == 0) {
+                complete_xfer(hc, xfer, TENDRIL_OK, hd[XD_ACTUAL]);
+            }
+            return;
+        }
+    }
+}
+
+// With the endpoint stopped at TRB `index` of `ring`, the TDs before it that
+// are yet to be reported were passed.
+static void miss_before(
+    struct tendril_hc *hc,
+    struct xhci_ep *xep,
+    struct xhci_ring *ring,
+    size_t index
+) {
+    size_t usable = ring->size - 1;
+    size_t ahead = (index + usable - ring->deq) % usable;
+    struct tendril_list *it;
+    struct tendril_list *tmp;
+    LIST_FOR_EACH_SAFE(it, tmp, &xep->ep->transfers) {
+        struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
+        size_t first = xfer_first(xfer);
+        if (span_contains(ring, first, xfer_count(xfer), index)) {
+            size_t td_first;
+            miss_packets(xfer, iso_packet(ring, xfer, index, &td_first));
+            return;
+        }
+        if ((first + usable - ring->deq) % usable >= ahead) {
+            return;
+        }
+        if ((xfer->internal.hcd_data[XD_FLAGS] & XF_CANCEL) == 0) {
+            miss_xfer(hc, xfer);
+        }
+    }
+}
+
+// The TD of TRB `index` of `xfer` ended, after those of the packets before it.
+static void finish_isoc(
+    struct tendril_hc *hc,
+    struct xhci_ep *xep,
+    struct tendril_transfer *xfer,
+    struct xhci_ring *ring,
+    size_t index,
+    int code,
+    size_t residual
+) {
+    uintptr_t *hd = xfer->internal.hcd_data;
+    size_t td_first;
+    size_t packet = iso_packet(ring, xfer, index, &td_first);
+    miss_older(hc, xep, xfer);
+    miss_packets(xfer, packet);
+    // A TD already reported, as a short packet, may report its end again.
+    if (packet == hd[XD_PACKET] && packet < xfer->num_iso_packets) {
+        struct tendril_iso_packet *pkt = &xfer->iso_packets[packet];
+        pkt->actual = bytes_through(ring, td_first, index, residual);
+        pkt->status = cc_status(code);
+        hd[XD_ACTUAL] += pkt->actual;
+        hd[XD_PACKET] = packet + 1;
+    }
+    size_t td_last = index;
+    while ((trb_d(&ring->trbs[td_last], 3) & TRB_CH) != 0) {
+        td_last = ring_next(ring, td_last);
+    }
+    size_t last = span_last(ring, xfer_first(xfer), xfer_count(xfer));
+    if (td_last == last || packet + 1 >= xfer->num_iso_packets) {
+        complete_xfer(hc, xfer, TENDRIL_OK, hd[XD_ACTUAL]);
+    }
+}
+
 // Halt recovery and cancellation
 
 static void start_stop(struct tendril_hc *hc, struct xhci_ep *xep);
@@ -1104,6 +1242,9 @@ static size_t sweep_ring(
     struct tendril_list *it;
     struct tendril_list *tmp;
 
+    if (xep->ep->type == TENDRIL_ENDPOINT_XFER_ISOC) {
+        miss_before(hc, xep, ring, hw_index);
+    }
     LIST_FOR_EACH_SAFE(it, tmp, &xep->ep->transfers) {
         struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
         if (xfer_ring(xfer) != ring
@@ -1347,7 +1488,16 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
         return;
     }
     struct xhci_ep *xep = x->devs[slot]->eps[dci];
-    if (xep == NULL || code == CC_RING_UNDERRUN || code == CC_RING_OVERRUN) {
+    if (xep == NULL) {
+        return;
+    }
+    bool isoc = xep->ep->type == TENDRIL_ENDPOINT_XFER_ISOC;
+    if (code == CC_RING_UNDERRUN || code == CC_RING_OVERRUN) {
+        // An isochronous ring ran dry with TDs on it, which the controller
+        // passed without a word or which came after: stopped, it says which.
+        if (isoc && has_pending(xep) && !xep->stopping && !xep->recovering) {
+            start_stop(hc, xep);
+        }
         return;
     }
 
@@ -1367,8 +1517,9 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
 
     if (code == CC_STOPPED || code == CC_STOPPED_LENGTH_INVALID
      || code == CC_STOPPED_SHORT) {
+        // An isochronous transfer counts what its packets moved.
         if (xfer != NULL && code != CC_STOPPED_LENGTH_INVALID
-         && xep->ep->type != TENDRIL_ENDPOINT_XFER_CONTROL) {
+         && xep->ep->type != TENDRIL_ENDPOINT_XFER_CONTROL && !isoc) {
             xfer->internal.hcd_data[XD_ACTUAL] = bytes_through(
                 ring, xfer_first(xfer), index, residual
             );
@@ -1376,7 +1527,9 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
         return;
     }
     if (xfer == NULL) {
-        if (halting_code(code) && !xep->recovering) {
+        if (isoc && code == CC_MISSED_SERVICE && ptr == 0) {
+            miss_oldest(hc, xep);
+        } else if (halting_code(code) && !xep->recovering) {
             start_recovery(hc, xep);
         }
         return;
@@ -1392,28 +1545,7 @@ static void handle_transfer_event(struct tendril_hc *hc, struct xhci_trb *ev) {
             break;
         }
         case TENDRIL_ENDPOINT_XFER_ISOC: {
-            // Each packet is one TD; count TD ends before the event TRB.
-            size_t packet = 0;
-            size_t td_first = first;
-            for (size_t i = first; i != index; i = ring_next(ring, i)) {
-                if ((trb_d(&ring->trbs[i], 3) & TRB_CH) == 0) {
-                    packet++;
-                    td_first = ring_next(ring, i);
-                }
-            }
-            if (packet < xfer->num_iso_packets) {
-                struct tendril_iso_packet *pkt = &xfer->iso_packets[packet];
-                pkt->actual = (uint32_t)bytes_through(ring, td_first, index, residual);
-                pkt->status = cc_status(code);
-                hd[XD_ACTUAL] += pkt->actual;
-            }
-            size_t td_last = index;
-            while ((trb_d(&ring->trbs[td_last], 3) & TRB_CH) != 0) {
-                td_last = ring_next(ring, td_last);
-            }
-            if (td_last == last || packet + 1 >= xfer->num_iso_packets) {
-                complete_xfer(hc, xfer, TENDRIL_OK, hd[XD_ACTUAL]);
-            }
+            finish_isoc(hc, xep, xfer, ring, index, code, residual);
             break;
         }
         default: {
