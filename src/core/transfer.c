@@ -528,7 +528,7 @@ static void xfer_done_work(struct tendril_work *work) {
     bool async = type == TENDRIL_ENDPOINT_XFER_CONTROL
               || type == TENDRIL_ENDPOINT_XFER_BULK;
     if (async && tt_error(xfer->status) && dev->tt_hub != NULL && !dev->gone) {
-        tendril_hub_clear_tt(dev, xfer->endpoint);
+        tendril_hub_clear_tt(dev, xfer);
     }
 
     // The callback may resubmit or free the transfer; keep the device alive.

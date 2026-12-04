@@ -813,12 +813,19 @@ static void queue_tt(struct tendril_device *dev, uint8_t request, uint16_t value
 }
 // END FreeBSD sys/dev/usb/usb_hub.c
 
-void tendril_hub_clear_tt(struct tendril_device *dev, struct tendril_endpoint *ep) {
-    // USB 2.0 Table 11-18.
+void tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_transfer *xfer) {
+    const struct tendril_endpoint *ep = xfer->endpoint;
+    // USB 2.0 11.24.2.3 and Table 11-18: the direction is the failed split
+    // transaction's, taken for a control transfer from its data stage, or as
+    // OUT without one.
+    bool in = (ep->address & TENDRIL_ENDPOINT_DIR_MASK) != 0;
+    if (ep->type == TENDRIL_ENDPOINT_XFER_CONTROL) {
+        in = (xfer->setup.request_type & TENDRIL_DIR_IN) != 0 && xfer->setup.length != 0;
+    }
     uint32_t value = (uint32_t)(ep->address & TENDRIL_ENDPOINT_NUMBER_MASK)
                    | (uint32_t)(dev->address & 0x7f) << 4
                    | (uint32_t)(ep->type & 3) << 11
-                   | ((ep->address & TENDRIL_ENDPOINT_DIR_MASK) != 0 ? (uint32_t)1 << 15 : 0);
+                   | (in ? (uint32_t)1 << 15 : 0);
     queue_tt(dev, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, (uint16_t)value);
 }
 

@@ -232,6 +232,7 @@ static struct model_rule *rule(
 #define STD_OUT_INTERFACE (TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_INTERFACE)
 
 #define EP_OUT (TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_ENDPOINT)
+#define VENDOR_IN (TENDRIL_DIR_IN | TENDRIL_TYPE_VENDOR | TENDRIL_RECIP_DEVICE)
 
 static void unplug(struct tendril_hc *hc) {
     fake_hc_plug(hc, 1, NULL);
@@ -988,6 +989,39 @@ static void translators(void) {
     fake_hc_remove(hc);
 }
 
+// A full-speed device behind the hub's translator, on its port 2.
+static struct tendril_hc *behind_tt(void) {
+    model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
+    model_loop_init(&loop, TENDRIL_SPEED_FULL);
+    model_hub_plug(&hub, 2, &loop.device);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc != NULL) {
+        fake_hc_plug(hc, 1, &hub.device);
+        CHECK(fake_hc_settle(hc, 10000));
+    }
+    return hc;
+}
+
+// A control transfer that fails has the translator's buffer cleared for the
+// direction of its data stage.
+static void tt_direction(void) {
+    struct tendril_hc *hc = behind_tt();
+    if (hc == NULL) {
+        return;
+    }
+    struct tendril_device *dev = child(hc);
+    if (CHECK(dev != NULL)) {
+        uint8_t buf[4];
+        size_t actual;
+        int st = tendril_control(dev, VENDOR_IN, MODEL_LOOP_NEVER, 0, 0, buf, 4, &actual, 20);
+        CHECK(st == TENDRIL_ERR_TIMEOUT);
+        fake_hc_run(hc, 100);
+        CHECK(hub.tt_request == TENDRIL_HUB_REQ_CLEAR_TT_BUFFER);
+        CHECK((hub.tt_value & 0x8000) != 0);
+    }
+    fake_hc_remove(hc);
+}
+
 // The hub goes while its descriptor is read.
 static void gone_in_setup(void) {
     model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
@@ -1027,6 +1061,7 @@ static const struct check_case cases[] = {
     { "port_trouble", port_trouble_case },
     { "indicators", indicators },
     { "translators", translators },
+    { "tt_direction", tt_direction },
     { "gone_in_setup", gone_in_setup }
 };
 
