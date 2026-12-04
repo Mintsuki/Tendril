@@ -1106,7 +1106,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ## OpenBSD: `sys/dev/usb/uchcom.c`
 
 Commit `5b720493f16d755c8d1c195241eb5dfe6899c844`. CH34x mark and space parity
-values (`src/class/serial.c`).
+values, the registers that set the rate and the line control, and the early
+CH340 (`src/class/serial.c`).
 
 ```text
 Copyright (c) 2007 The NetBSD Foundation, Inc.
