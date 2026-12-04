@@ -3110,6 +3110,31 @@ static void bbb_csw_as_data(void) {
     finish(hc, &m);
 }
 
+// CHECK CONDITION with NO SENSE after the data, which Bulk-Only reports as
+// GOOD: so does UAS.
+static void no_sense(void) {
+    static const uint8_t read1[] = { OP_READ10, 0, 0, 0, 0, 5, 0, 0, 1, 0 };
+    static const int wires[] = { MODEL_MSC_BBB, MODEL_MSC_UAS };
+    for (size_t i = 0; i < sizeof(wires) / sizeof(int); i++) {
+        struct model_msc m;
+        struct result r;
+        model_msc_init(&m, wires[i], TENDRIL_SPEED_HIGH);
+        struct tendril_hc *hc = start(&m);
+        struct model_msc_fault *f = model_msc_fault(&m, MODEL_MSC_FAULT_SENSE_LATE, OP_READ10);
+        f->value = MODEL_MSC_SENSE(0x0, 0, 0);
+        f->count = 2;
+        CHECK(command(hc, seen.luns[0], read1, 10, buf, 512, true, NULL, &r) == TENDRIL_OK);
+        CHECK(r.status == TENDRIL_OK && r.actual == 512 && same(&m, 0, 5, 1, buf));
+        CHECK(r.scsi_status == SCSI_GOOD);
+        CHECK(read_back(hc, &m, 0, 0, 4));
+        // Another key after the data is a failure.
+        f = model_msc_fault(&m, MODEL_MSC_FAULT_SENSE_LATE, OP_READ10);
+        f->value = MODEL_MSC_SENSE(KEY_MEDIUM_ERROR, 0x11, 0);
+        CHECK(read_back(hc, &m, 0, 0, 4));
+        finish(hc, &m);
+    }
+}
+
 // Controllers of other options
 
 // Adds a controller of `options`, with the callbacks that record what
@@ -3754,6 +3779,7 @@ static const struct check_case cases[] = {
     { "uas_report_luns_more", uas_report_luns_more },
     { "submit_failures", submit_failures },
     { "bbb_csw_as_data", bbb_csw_as_data },
+    { "no_sense", no_sense },
     { "stream_replay", stream_replay },
     { "setup_alloc_failures", setup_alloc_failures },
     { "stream_setup", stream_setup },

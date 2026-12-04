@@ -2249,6 +2249,13 @@ static void uas_status_iu(struct tendril_msc *msc, struct msc_cmd *cmd) {
             size_t len = MIN((size_t)get_be16(iu + 14), n - 16);
             cmd->sense_len = (uint8_t)MIN(len, sizeof(cmd->sense));
             memcpy(cmd->sense, iu + 16, cmd->sense_len);
+            // NO SENSE means the command passed, as transport_finish() takes
+            // it for the other transports.
+            uint8_t key, asc, ascq;
+            if (cmd->scsi_status == STATUS_CHECK && sense_codes(cmd, &key, &asc, &ascq)
+             && key == SENSE_NO_SENSE) {
+                cmd->scsi_status = STATUS_GOOD;
+            }
             // After a failure the device may never move the rest of the data.
             if (cmd->scsi_status != STATUS_GOOD) {
                 tendril_transfer_cancel(&cmd->data_xfer);
