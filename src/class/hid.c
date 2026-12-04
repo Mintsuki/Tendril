@@ -375,8 +375,9 @@ struct digitiser {
     size_t remaining;
     uint32_t frame_buttons;
     // The applications whose last event had a contact in range or a button
-    // down.
+    // down, and the pointer buttons each holds where it gives pointer events.
     uint32_t held[MAX_DIGITISERS];
+    uint32_t held_buttons[MAX_DIGITISERS];
     size_t num_held;
 };
 
@@ -406,8 +407,10 @@ struct tendril_hid {
     struct tendril_timer retry;
     uint8_t keys[32];
     uint8_t modifiers;
-    // The pointer's last state, buttons and absolute axes.
+    // The pointer's last state, buttons and absolute axes, and the buttons its
+    // mouse applications hold, besides those of digitisers.
     struct tendril_hid_pointer_event pointer;
+    uint32_t mouse_buttons;
     // The consumer and system controls held down.
     uint32_t controls[MAX_CONTROLS];
     size_t num_controls;
@@ -634,6 +637,16 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
     hid->modifiers = mods;
 }
 
+// The pointer's buttons: those of its mouse applications, and those that the
+// digitisers giving pointer events hold.
+static uint32_t pointer_buttons(struct tendril_hid *hid) {
+    uint32_t buttons = hid->mouse_buttons;
+    for (size_t h = 0; hid->dig != NULL && h < hid->dig->num_held; h++) {
+        buttons |= hid->dig->held_buttons[h];
+    }
+    return buttons;
+}
+
 static void process_pointer(
     struct tendril_hid *hid,
     uint8_t id,
@@ -745,7 +758,8 @@ static void process_pointer(
     if (!have) {
         return;
     }
-    ev.buttons = (ev.buttons & ~covered) | (pressed & covered);
+    hid->mouse_buttons = (hid->mouse_buttons & ~covered) | (pressed & covered);
+    ev.buttons = pointer_buttons(hid);
     hid->pointer = ev;
     if (hid_callbacks->pointer != NULL) {
         hid_callbacks->pointer(hid, &ev);
@@ -1064,41 +1078,51 @@ static void contact_defaults(struct tendril_hid_contact *c, uint8_t seen, size_t
 // 1 to 3, besides the digitiser's own buttons.
 static void digitiser_pointer(
     struct tendril_hid *hid,
+    uint32_t application,
     const struct tendril_hid_contact *contacts,
     size_t count,
     uint32_t buttons
 ) {
+    struct digitiser *dig = hid->dig;
+    const struct tendril_hid_contact *pick = NULL;
+    for (size_t i = 0; i < count && pick == NULL; i++) {
+        const struct tendril_hid_contact *c = &contacts[i];
+        uint32_t need = TENDRIL_HID_CONTACT_IN_RANGE | TENDRIL_HID_CONTACT_POSITION;
+        if ((c->flags & need) == need) {
+            pick = c;
+        }
+    }
+
     struct tendril_hid_pointer_event ev = hid->pointer;
     ev.dx = 0;
     ev.dy = 0;
     ev.wheel = 0;
     ev.pan = 0;
     ev.absolute = false;
-    ev.buttons = buttons;
-    for (size_t i = 0; i < count; i++) {
-        const struct tendril_hid_contact *c = &contacts[i];
-        if ((c->flags & TENDRIL_HID_CONTACT_IN_RANGE) == 0
-         || (c->flags & TENDRIL_HID_CONTACT_POSITION) == 0) {
-            continue;
-        }
+    if (pick != NULL) {
         ev.absolute = true;
-        ev.x = c->x;
-        ev.y = c->y;
-        ev.x_min = c->x_min;
-        ev.x_max = c->x_max;
-        ev.y_min = c->y_min;
-        ev.y_max = c->y_max;
-        if ((c->flags & TENDRIL_HID_CONTACT_TIP) != 0) {
-            ev.buttons |= (uint32_t)1 << 0;
+        ev.x = pick->x;
+        ev.y = pick->y;
+        ev.x_min = pick->x_min;
+        ev.x_max = pick->x_max;
+        ev.y_min = pick->y_min;
+        ev.y_max = pick->y_max;
+        if ((pick->flags & TENDRIL_HID_CONTACT_TIP) != 0) {
+            buttons |= (uint32_t)1 << 0;
         }
-        if ((c->flags & TENDRIL_HID_CONTACT_BARREL) != 0) {
-            ev.buttons |= (uint32_t)1 << 1;
+        if ((pick->flags & TENDRIL_HID_CONTACT_BARREL) != 0) {
+            buttons |= (uint32_t)1 << 1;
         }
-        if ((c->flags & TENDRIL_HID_CONTACT_SECONDARY_BARREL) != 0) {
-            ev.buttons |= (uint32_t)1 << 2;
+        if ((pick->flags & TENDRIL_HID_CONTACT_SECONDARY_BARREL) != 0) {
+            buttons |= (uint32_t)1 << 2;
         }
-        break;
     }
+    for (size_t h = 0; h < dig->num_held; h++) {
+        if (dig->held[h] == application) {
+            dig->held_buttons[h] = buttons;
+        }
+    }
+    ev.buttons = pointer_buttons(hid);
     hid->pointer = ev;
     if (hid_callbacks->pointer != NULL) {
         hid_callbacks->pointer(hid, &ev);
@@ -1123,9 +1147,12 @@ static void digitiser_event(
         h++;
     }
     if (held && h == dig->num_held && h < MAX_DIGITISERS) {
+        dig->held_buttons[dig->num_held] = 0;
         dig->held[dig->num_held++] = application;
     } else if (!held && h < dig->num_held) {
-        dig->held[h] = dig->held[--dig->num_held];
+        dig->num_held--;
+        dig->held[h] = dig->held[dig->num_held];
+        dig->held_buttons[h] = dig->held_buttons[dig->num_held];
     }
 
     if (hid_callbacks->digitiser != NULL) {
@@ -1136,7 +1163,7 @@ static void digitiser_event(
         ev.buttons = buttons;
         hid_callbacks->digitiser(hid, &ev);
     } else if (application != DIG_TOUCH_PAD) {
-        digitiser_pointer(hid, contacts, count, buttons);
+        digitiser_pointer(hid, application, contacts, count, buttons);
     }
 }
 
@@ -1262,6 +1289,7 @@ static void release_all(struct tendril_hid *hid) {
             hid_callbacks->control(hid, usage, false);
         }
     }
+    hid->mouse_buttons = 0;
     if (hid->pointer.buttons != 0) {
         struct tendril_hid_pointer_event ev;
         memset(&ev, 0, sizeof(struct tendril_hid_pointer_event));
