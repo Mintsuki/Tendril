@@ -176,6 +176,7 @@
 #define SET_ETHERNET_MULTICAST_FILTERS 0x40
 #define SET_ETHERNET_PACKET_FILTER 0x43
 #define GET_NTB_PARAMETERS 0x80
+#define SET_NET_ADDRESS 0x82
 #define SET_NTB_FORMAT 0x84
 #define SET_NTB_INPUT_SIZE 0x86
 #define GET_MAX_DATAGRAM_SIZE 0x87
@@ -186,6 +187,7 @@
 
 // bmNetworkCapabilities (CDC NCM 1.0 Errata 1, 5.2.1, Table 5-2)
 #define NCM_CAP_PACKET_FILTER ((uint32_t)1 << 0)
+#define NCM_CAP_NET_ADDRESS ((uint32_t)1 << 1)
 #define NCM_CAP_MAX_DATAGRAM ((uint32_t)1 << 3)
 
 // CDC NCM 1.0 Errata 1, 3 and 6.2.1
@@ -306,9 +308,10 @@ static const struct tendril_id_quirk net_quirks[] = {
 #define STEP_NTB_FORMAT 2
 #define STEP_NTB_INPUT_SIZE 3
 #define STEP_MAX_DATAGRAM 4
-#define STEP_DATA_ALT 5
-#define STEP_FILTER 6
-#define STEP_DONE 7
+#define STEP_NET_ADDRESS 5
+#define STEP_DATA_ALT 6
+#define STEP_FILTER 7
+#define STEP_DONE 8
 
 // A frame queued by tendril_net_send().
 struct net_frame {
@@ -385,6 +388,8 @@ struct tendril_net {
     uint8_t ncm_caps;
 
     uint8_t mac[MAC_LEN];
+    // The station address was made up, and the function could not be told it.
+    bool mac_unknown;
     size_t max_frame;
     // The longest frame an ECM or NCM function sends: max_frame, unless an NCM
     // function's OUT NTBs are too small for frames as long as its own.
@@ -854,6 +859,16 @@ static void make_up_mac(struct tendril_net *net) {
 }
 // END OpenBSD sys/dev/usb/if_uncm.c
 
+// A packet filter that passes on directed frames passes on every frame while
+// the function does not know the station address, as it passes on only those
+// to its own (CDC ECM 1.2, 6.2.4, Table 8).
+static uint16_t directed_filter(const struct tendril_net *net, uint16_t filter) {
+    if (net->mac_unknown && (filter & TENDRIL_NET_FILTER_DIRECTED) != 0) {
+        filter = (uint16_t)(filter | TENDRIL_NET_FILTER_PROMISCUOUS);
+    }
+    return filter;
+}
+
 static bool power_of_two(uint32_t v) {
     return v != 0 && (v & (v - 1)) == 0;
 }
@@ -1012,6 +1027,7 @@ static void setup_result(struct tendril_net *net, int status, size_t actual) {
         case STEP_MAC: {
             if (status != TENDRIL_OK || !parse_mac(net)) {
                 make_up_mac(net);
+                net->mac_unknown = true;
             }
             setup_goto(net, STEP_NTB_PARAMS);
             break;
@@ -1060,6 +1076,13 @@ static void setup_result(struct tendril_net *net, int status, size_t actual) {
                     net->max_frame = MIN((size_t)size, net->ntb_frame_cap);
                     net->rx_max_frame = size;
                 }
+            }
+            setup_goto(net, STEP_NET_ADDRESS);
+            break;
+        }
+        case STEP_NET_ADDRESS: {
+            if (status == TENDRIL_OK) {
+                net->mac_unknown = false;
             }
             setup_goto(net, STEP_DATA_ALT);
             break;
@@ -1180,6 +1203,7 @@ static void setup_run(struct tendril_net *net) {
         case STEP_MAC: {
             if (net->mac_string == 0) {
                 make_up_mac(net);
+                net->mac_unknown = true;
                 setup_goto(net, STEP_NTB_PARAMS);
                 break;
             }
@@ -1228,6 +1252,18 @@ static void setup_run(struct tendril_net *net) {
             if ((net->ncm_caps & NCM_CAP_MAX_DATAGRAM) != 0) {
                 setup_request(net, REQ_IN, GET_MAX_DATAGRAM_SIZE, 0, 2);
             } else {
+                setup_goto(net, STEP_NET_ADDRESS);
+            }
+            break;
+        }
+        case STEP_NET_ADDRESS: {
+            // A function that filters passes on only the frames to its own
+            // address, so it is told the made-up one, while the data interface
+            // is in alternate setting 0 (CDC NCM 1.0 Errata 1, 6.2.3).
+            if (net->mac_unknown && (net->ncm_caps & NCM_CAP_NET_ADDRESS) != 0) {
+                memcpy(net->ctrl_buf, net->mac, MAC_LEN);
+                setup_request(net, REQ_OUT, SET_NET_ADDRESS, 0, MAC_LEN);
+            } else {
                 setup_goto(net, STEP_DATA_ALT);
             }
             break;
@@ -1251,7 +1287,9 @@ static void setup_run(struct tendril_net *net) {
              || (net->ncm_caps & NCM_CAP_PACKET_FILTER) != 0) {
                 uint16_t filter = TENDRIL_NET_FILTER_DIRECTED | TENDRIL_NET_FILTER_BROADCAST
                                 | TENDRIL_NET_FILTER_ALL_MULTICAST;
-                setup_request(net, REQ_OUT, SET_ETHERNET_PACKET_FILTER, filter, 0);
+                setup_request(
+                    net, REQ_OUT, SET_ETHERNET_PACKET_FILTER, directed_filter(net, filter), 0
+                );
             } else {
                 setup_goto(net, STEP_DONE);
             }
@@ -3236,7 +3274,9 @@ int tendril_net_set_filter(
      && (net->ncm_caps & NCM_CAP_PACKET_FILTER) == 0) {
         return TENDRIL_ERR_UNSUPPORTED;
     }
-    return op_queue(net, SET_ETHERNET_PACKET_FILTER, filter, NULL, 0, done, ctx);
+    return op_queue(
+        net, SET_ETHERNET_PACKET_FILTER, directed_filter(net, filter), NULL, 0, done, ctx
+    );
 }
 
 // SET_ETHERNET_MULTICAST_FILTERS (CDC ECM 1.2, 6.2.1)

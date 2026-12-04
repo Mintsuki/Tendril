@@ -53,8 +53,9 @@ struct tendril_net;
 
 struct tendril_net_callbacks {
     // An adapter is ready. One with a packet filter has been asked to pass on
-    // directed, broadcast, and all multicast frames. Its link counts as down
-    // until `link` reports it up.
+    // directed, broadcast, and all multicast frames, or every frame where its
+    // station address had to be made up and could not be given to it. Its link
+    // counts as down until `link` reports it up.
     void (*attach)(struct tendril_net *net);
     // The adapter is gone; its sends and operations have all completed.
     void (*detach)(struct tendril_net *net);
@@ -87,7 +88,9 @@ int tendril_net_send(
 #define TENDRIL_NET_FILTER_MULTICAST ((uint32_t)1 << 4)
 
 // Picks the frames the adapter passes on; adapters may pass on more than asked
-// for. TENDRIL_ERR_UNSUPPORTED if the adapter has no packet filter.
+// for, and directed frames take every frame where the station address had to
+// be made up and could not be given to the adapter. TENDRIL_ERR_UNSUPPORTED if
+// the adapter has no packet filter.
 int tendril_net_set_filter(
     struct tendril_net *net,
     uint16_t filter,
