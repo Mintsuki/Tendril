@@ -3098,6 +3098,18 @@ static void uas_report_luns_more(void) {
     finish(hc, &m);
 }
 
+// A device that sends its CSW in place of the data: a 13-byte data stage that
+// holds this CBW's CSW ends the command, without waiting for another.
+static void bbb_csw_as_data(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start(&m);
+    fault(&m, MODEL_MSC_FAULT_CSW_AS_DATA, OP_READ10, 1);
+    CHECK(read_back(hc, &m, 0, 0, 4));
+    CHECK(m.resets == 0);
+    finish(hc, &m);
+}
+
 // Controllers of other options
 
 // Adds a controller of `options`, with the callbacks that record what
@@ -3741,6 +3753,7 @@ static const struct check_case cases[] = {
     { "uas_streams_more", uas_streams_more },
     { "uas_report_luns_more", uas_report_luns_more },
     { "submit_failures", submit_failures },
+    { "bbb_csw_as_data", bbb_csw_as_data },
     { "stream_replay", stream_replay },
     { "setup_alloc_failures", setup_alloc_failures },
     { "stream_setup", stream_setup },

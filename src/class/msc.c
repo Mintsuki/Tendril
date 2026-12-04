@@ -1860,6 +1860,15 @@ static void read_csw(struct tendril_msc *msc) {
     submit(msc, T_CSW, msc->bulk_in, msc->csw, CSW_SIZE, msc->active->timeout_ms);
 }
 
+// A data stage that ended short with this command's CSW, which some devices
+// send in place of the data.
+static bool csw_in_data(struct tendril_msc *msc) {
+    const struct msc_cmd *cmd = msc->active;
+    const uint8_t *d = cmd->data;
+    return cmd->in && cmd->len > CSW_SIZE && msc->xfer.actual == CSW_SIZE
+        && get_le32(d) == CSW_SIGNATURE && get_le32(d + 4) == msc->tag;
+}
+
 static void bbb_check_csw(struct tendril_msc *msc) {
     struct msc_cmd *cmd = msc->active;
     const uint8_t *csw = msc->csw;
@@ -2007,6 +2016,10 @@ static void transport_step(struct tendril_msc *msc, int st) {
                 clear_halt(msc, T_DATA_CLEAR, cmd->in ? msc->bulk_in : msc->bulk_out);
             } else if (st != TENDRIL_OK) {
                 start_recovery(msc, st);
+            } else if (msc->transport == TRANSPORT_BBB && csw_in_data(msc)) {
+                memcpy(msc->csw, cmd->data, CSW_SIZE);
+                cmd->actual = 0;
+                bbb_check_csw(msc);
             } else if (msc->transport == TRANSPORT_BBB) {
                 read_csw(msc);
             } else {
