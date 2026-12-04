@@ -102,6 +102,8 @@
 #define PL2303_HX 1
 #define PL2303_HXD 2
 #define PL2303_HXN 3
+#define PL2303_TA 4
+#define PL2303_TB 5
 
 #define PL2303_VENDOR 0x01
 #define PL2303_HXN_WRITE 0x80
@@ -168,21 +170,48 @@ static void hxn_write(struct serial_op *op, uint16_t value, uint16_t index) {
     tendril_serial_op_add(op, REQ_VENDOR_OUT, PL2303_HXN_WRITE, value, index, NULL, 0);
 }
 
+// The chip, by bcdUSB and bcdDevice (clean-room specification). A USB 2.0
+// one's TA, TB, or one of a release not listed is an HXN where it rejects the
+// older request code, which setup tries.
 void tendril_serial_pl2303_init(struct tendril_serial *port) {
     const struct tendril_device_descriptor *desc = &port->dev->desc;
     uint16_t bcd = tendril_le16(desc->bcd_device);
     int chip;
 
-    if (bcd == 0x0300) {
-        chip = PL2303_HX;
-    } else if (bcd == 0x0400 || bcd == 0x0500) {
-        chip = PL2303_HXD;
-    } else if (desc->device_class == TENDRIL_CLASS_CDC) {
+    if (desc->device_class == TENDRIL_CLASS_CDC || desc->max_packet_size0 != 64) {
         chip = PL2303_ORIGINAL;
-    } else if (desc->max_packet_size0 == 64) {
-        chip = PL2303_HX;
+    } else if (tendril_le16(desc->bcd_usb) != 0x0200) {
+        chip = bcd == 0x0400 ? PL2303_HXD : PL2303_HX;
     } else {
-        chip = PL2303_ORIGINAL;
+        switch (bcd) {
+            case 0x0300: {
+                chip = PL2303_TA;
+                break;
+            }
+            case 0x0500: {
+                chip = PL2303_TB;
+                break;
+            }
+            case 0x0100:
+            case 0x0105:
+            case 0x0305:
+            case 0x0400:
+            case 0x0405:
+            case 0x0505:
+            case 0x0600:
+            case 0x0605:
+            case 0x0700:
+            case 0x0705:
+            case 0x0905:
+            case 0x1005: {
+                chip = PL2303_HXN;
+                break;
+            }
+            default: {
+                chip = PL2303_HX;
+                break;
+            }
+        }
     }
     port->chip = chip;
 }
@@ -227,9 +256,8 @@ static void probe_done(
 }
 
 void tendril_serial_pl2303_setup(struct tendril_serial *port, struct serial_op *op) {
-    if (port->chip == PL2303_HX) {
-        // An HXN, guessed as an HX, rejects the older request code (clean-room
-        // specification).
+    if (tendril_le16(port->dev->desc.bcd_usb) == 0x0200
+     && (port->chip == PL2303_HX || port->chip == PL2303_TA || port->chip == PL2303_TB)) {
         vendor_read(op, 0x8080, port->intf->number);
         op->after = probe_done;
         return;
@@ -253,13 +281,17 @@ static uint32_t nearest_quotient(uint64_t divisor) {
 static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
     uint32_t max;
 
-    // The G series takes every rate as it is (clean-room specification).
+    // The G series takes every rate as it is, and the TA no more than the HX
+    // (clean-room specification).
     if (chip == PL2303_HXN) {
         if (rate == 0 || rate > 12000000) {
             return false;
         }
         *out = rate;
         return true;
+    }
+    if (chip == PL2303_TA && rate > 6000000) {
+        return false;
     }
     // BEGIN FreeBSD sys/dev/usb/serial/uplcom.c
     switch (chip) {
