@@ -3557,15 +3557,18 @@ static void setup_step(struct tendril_msc *msc, int st) {
             msc->num_streams = MAX_TAGS + 1;
             msc->setup = SETUP_STREAMS;
             st = tendril_endpoint_alloc_streams(eps, 3, &msc->num_streams, setup_done, msc);
-            if (st == TENDRIL_OK && msc->num_streams < 2) {
-                st = TENDRIL_ERR_UNSUPPORTED;
-            }
             if (st != TENDRIL_OK) {
                 fall_back(msc, st);
             }
             break;
         }
         case SETUP_STREAMS: {
+            // Fewer than two streams, for a command and for task management,
+            // are of no use, but the fallback waits for the allocation to
+            // finish, whose completion it would otherwise take for its own.
+            if (st == TENDRIL_OK && msc->num_streams < 2) {
+                st = TENDRIL_ERR_UNSUPPORTED;
+            }
             if (st != TENDRIL_OK) {
                 fall_back(msc, st);
                 break;
