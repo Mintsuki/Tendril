@@ -594,12 +594,38 @@ static bool find_data_alt(struct tendril_interface *intf, size_t *alt) {
     return false;
 }
 
+// The Ethernet Networking Functional Descriptor (CDC ECM 1.2, 5.4, Table 3) of
+// a communications interface.
+static const uint8_t *find_ethernet_desc(struct tendril_interface *intf) {
+    struct tendril_device *dev = intf->dev;
+    size_t size = 0;
+    const uint8_t *desc = tendril_interface_descriptors(intf, &size);
+    const uint8_t *eth = NULL;
+
+    if (desc != NULL) {
+        eth = find_cs_desc(desc, desc + size, CDC_DESC_ETHERNET, 13);
+    }
+    if (eth == NULL && dev->active_config < dev->num_configs) {
+        // Some devices put it elsewhere in the configuration (clean-room
+        // specification).
+        const uint8_t *config = dev->configs[dev->active_config];
+        if (config != NULL) {
+            eth = find_cs_desc(
+                config, config + dev->config_sizes[dev->active_config], CDC_DESC_ETHERNET, 13
+            );
+        }
+    }
+    return eth;
+}
+
 static bool match_class(
-    struct tendril_device *dev,
+    struct tendril_interface *intf,
     const struct tendril_interface_descriptor *id,
     int *kind,
     bool *vendor_ncm
 ) {
+    struct tendril_device *dev = intf->dev;
+
     if (id->interface_class == TENDRIL_CLASS_CDC) {
         switch (id->interface_subclass) {
             case CDC_SUBCLASS_ECM: {
@@ -613,9 +639,11 @@ static bool match_class(
             case CDC_SUBCLASS_MDLM: {
                 // Some handheld devices running Linux present their Ethernet
                 // function so, with ECM's descriptors and protocol (clean-room
-                // specification).
+                // specification). MDLM carries other functions too, which its
+                // own functional descriptors tell apart (CDC 1.2, Table 13),
+                // so one without ECM's is not taken.
                 *kind = TENDRIL_NET_ECM;
-                return true;
+                return find_ethernet_desc(intf) != NULL;
             }
             default: {
                 return false;
@@ -731,26 +759,13 @@ static struct tendril_interface *find_rndis_data_interface(struct tendril_interf
 // END FreeBSD sys/dev/usb/net/if_urndis.c
 
 static void read_functional(struct tendril_net *net) {
-    struct tendril_device *dev = net->dev;
     size_t size = 0;
     const uint8_t *desc = tendril_interface_descriptors(net->ctrl_intf, &size);
-    const uint8_t *eth = NULL;
+    const uint8_t *eth = find_ethernet_desc(net->ctrl_intf);
     const uint8_t *ncm = NULL;
 
-    // Ethernet Networking Functional Descriptor (CDC ECM 1.2, 5.4, Table 3)
     if (desc != NULL) {
-        eth = find_cs_desc(desc, desc + size, CDC_DESC_ETHERNET, 13);
         ncm = find_cs_desc(desc, desc + size, CDC_DESC_NCM, 6);
-    }
-    if (eth == NULL && dev->active_config < dev->num_configs) {
-        // Some devices put it elsewhere in the configuration (clean-room
-        // specification).
-        const uint8_t *config = dev->configs[dev->active_config];
-        if (config != NULL) {
-            eth = find_cs_desc(
-                config, config + dev->config_sizes[dev->active_config], CDC_DESC_ETHERNET, 13
-            );
-        }
     }
 
     net->max_frame = DEFAULT_MAX_FRAME;
@@ -1334,7 +1349,7 @@ static bool net_probe(struct tendril_interface *intf) {
             return false;
         }
     } else {
-        if (id == NULL || !match_class(dev, id, &kind, &vendor_ncm)) {
+        if (id == NULL || !match_class(intf, id, &kind, &vendor_ncm)) {
             return false;
         }
         data_intf = find_data_interface(intf);
