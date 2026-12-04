@@ -1297,6 +1297,9 @@ struct tendril_msc_lun {
     bool attached;
     bool no_sync_cache;
     bool no_mode_sense;
+    // Which MODE SENSE the unit is asked, and whether it refused the other.
+    bool mode_sense10;
+    bool mode_sense_swapped;
     uint64_t blocks;
     size_t block_size;
     char vendor[9];
@@ -2500,16 +2503,15 @@ static void probe_capacity16(struct tendril_msc_lun *lun) {
 static void probe_mode_sense(struct tendril_msc_lun *lun) {
     uint8_t cdb[10] = { 0 };
     // All pages, current values; only the header's write protect bit matters.
-    if (lun->msc->cmdset == CMDSET_SCSI) {
-        cdb[0] = SCSI_MODE_SENSE6;
-        cdb[2] = 0x3f;
-        cdb[4] = sizeof(lun->buf);
-        lun_issue(lun, LUN_MODE_SENSE, cdb, 6, lun->buf, sizeof(lun->buf), true, CMD_TIMEOUT_MS);
-    } else {
+    cdb[2] = 0x3f;
+    if (lun->mode_sense10) {
         cdb[0] = SCSI_MODE_SENSE10;
-        cdb[2] = 0x3f;
         put_be16(cdb + 7, sizeof(lun->buf));
         lun_issue(lun, LUN_MODE_SENSE, cdb, 10, lun->buf, sizeof(lun->buf), true, CMD_TIMEOUT_MS);
+    } else {
+        cdb[0] = SCSI_MODE_SENSE6;
+        cdb[4] = sizeof(lun->buf);
+        lun_issue(lun, LUN_MODE_SENSE, cdb, 6, lun->buf, sizeof(lun->buf), true, CMD_TIMEOUT_MS);
     }
 }
 
@@ -2831,10 +2833,19 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
         }
         case LUN_MODE_SENSE: {
             if (v == V_OK) {
-                size_t off = msc->cmdset == CMDSET_SCSI ? 2 : 3;
+                size_t off = lun->mode_sense10 ? 3 : 2;
                 lun->write_protected = cmd->actual > off
                                     && (lun->buf[off] & 0x80) != 0;
             } else if ((v == V_RETRY || v == V_CHANGED) && ++lun->tries < 2) {
+                probe_mode_sense(lun);
+                return;
+            } else if (v == V_FAIL && st == TENDRIL_ERR_INVALID && !lun->mode_sense_swapped
+                    && (msc->cmdset == CMDSET_SCSI || msc->cmdset == CMDSET_RBC)) {
+                // A unit refusing one MODE SENSE may take the other; the UFI
+                // and ATAPI command sets have MODE SENSE (10) alone.
+                lun->mode_sense_swapped = true;
+                lun->mode_sense10 = !lun->mode_sense10;
+                lun->tries = 0;
                 probe_mode_sense(lun);
                 return;
             } else if (v == V_FAIL) {
@@ -3222,6 +3233,7 @@ static void create_luns(struct tendril_msc *msc, size_t count) {
         }
         lun->msc = msc;
         lun->number = (uint8_t)i;
+        lun->mode_sense10 = msc->cmdset != CMDSET_SCSI;
         list_init(&lun->requests);
         list_init(&lun->cmd.node);
         tendril_timer_init(&lun->timer, lun_timer_work);
