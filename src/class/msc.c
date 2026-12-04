@@ -1494,6 +1494,9 @@ struct tendril_msc {
     struct msc_cmd pre_cmd;
     uint8_t pre_buf[36];
     struct tendril_timer pre_timer;
+    // Clears of halts on UAS pipes without streams under way, which commands
+    // and task management wait for.
+    size_t unhalting;
     uint8_t luns_buf[8 + 8 * MAX_LUNS];
     // Requests and commands that finished during a call from the embedder,
     // whose `done` waits for tendril_hc_poll() to run done_work, and how many
@@ -2201,11 +2204,19 @@ static void uas_status_iu(struct tendril_msc *msc, struct msc_cmd *cmd) {
 }
 // END SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
 
+static void uas_unhalt_done(void *ctx, int st) {
+    struct tendril_msc *msc = ctx;
+    (void)st;
+    msc->unhalting--;
+    transport_kick(msc);
+}
+
 // A transfer that halted a pipe without streams leaves it taking nothing until
-// the halt is cleared.
-static void uas_unhalt(struct tendril_transfer *xfer) {
-    if (tendril_endpoint_halts(xfer->endpoint, xfer->status)) {
-        (void)tendril_endpoint_clear_halt(xfer->endpoint, NULL, NULL);
+// the halt is cleared, which commands and task management wait for.
+static void uas_unhalt(struct tendril_msc *msc, struct tendril_transfer *xfer) {
+    if (tendril_endpoint_halts(xfer->endpoint, xfer->status)
+     && tendril_endpoint_clear_halt(xfer->endpoint, uas_unhalt_done, msc) == TENDRIL_OK) {
+        msc->unhalting++;
     }
 }
 
@@ -2232,7 +2243,7 @@ static void uas_xfer_done(struct tendril_transfer *xfer) {
         if (st == TENDRIL_OK) {
             uas_status_iu(msc, cmd);
         } else {
-            uas_unhalt(xfer);
+            uas_unhalt(msc, xfer);
             uas_fail(cmd, st);
         }
     } else if (xfer == &cmd->data_xfer) {
@@ -2246,11 +2257,11 @@ static void uas_xfer_done(struct tendril_transfer *xfer) {
                 uas_fail(cmd, st);
             }
         } else if (st != TENDRIL_OK) {
-            uas_unhalt(xfer);
+            uas_unhalt(msc, xfer);
             uas_fail(cmd, st);
         }
     } else if (st != TENDRIL_OK) {
-        uas_unhalt(xfer);
+        uas_unhalt(msc, xfer);
         uas_fail(cmd, st);
     }
     if (cmd->pending == 0) {
@@ -2319,7 +2330,7 @@ static size_t uas_alloc_tag(struct tendril_msc *msc) {
 static void uas_kick(struct tendril_msc *msc) {
     uas_tm_kick(msc);
     while (!list_empty(&msc->queue) && !msc->stopped) {
-        if (msc->lun_reset || msc->resetting) {
+        if (msc->lun_reset || msc->resetting || msc->unhalting != 0) {
             break;
         }
         // Without streams the status pipe is shared, so commands go one at a
@@ -2447,8 +2458,8 @@ static void uas_tm_done(struct tendril_transfer *xfer) {
 }
 
 static void uas_tm_kick(struct tendril_msc *msc) {
-    if (msc->tm_busy || (msc->abort_mask == 0 && !msc->lun_reset) || msc->stopped
-     || msc->broken) {
+    if (msc->tm_busy || (msc->abort_mask == 0 && !msc->lun_reset) || msc->stopped || msc->broken
+     || msc->unhalting != 0) {
         return;
     }
     if (!msc->streams && msc->in_flight != 0) {
