@@ -268,13 +268,25 @@ static void sleep_refusals(void) {
 
 // Resuming: the controller dead while asleep, its state lost, its resume
 // failing, and a device that does not come back.
+static struct tendril_driver latecomer = {
+    .name = "latecomer"
+};
+
 static void resume_paths(void) {
-    struct tendril_hc *hc = start();
+    struct fake_hc_options options = { 0 };
+    options.pci = true;
+    struct tendril_hc *hc = start_with(&options);
     if (hc == NULL) {
         return;
     }
     CHECK(tendril_hc_suspend(hc, false) == TENDRIL_OK);
+    // A driver registered while the controller sleeps, then while it is dead,
+    // is offered nothing yet.
+    tendril_driver_register(&latecomer);
+    (void)tendril_hc_poll(hc);
+    CHECK(hc->drivers_offered != tendril_driver_count());
     fake_hc_fail(hc);
+    (void)tendril_hc_poll(hc);
     (void)tendril_hc_poll(hc);
     CHECK(hc->dead);
     CHECK(tendril_hc_resume(hc) == TENDRIL_ERR_NO_DEVICE);
@@ -296,6 +308,74 @@ static void resume_paths(void) {
         CHECK(tendril_hc_resume(hc) == TENDRIL_OK && glue_logged("did not resume"));
         fake_hc_remove(hc);
     }
+}
+
+// A device that signals a wakeup each time it is suspended, which would hold
+// the controller's suspend up for ever: given up on after 256 tries, the
+// device resumed. With remote wakeup armed, the device still resuming once its
+// suspend is over is passed over, and the controller suspended.
+static struct tendril_hc *wakeful_hc;
+static bool wakeful;
+
+static void wake_at_once(uint8_t port, struct tendril_port_status *st, void *ctx) {
+    (void)ctx;
+    struct tendril_device *dev = tendril_hc_port_device(wakeful_hc, port);
+    if (!wakeful || dev == NULL || !dev->pm_busy
+     || (st->status & TENDRIL_PORT_STAT_SUSPEND) == 0) {
+        return;
+    }
+    // Seen at the port once it has settled, and told of to the device layer as
+    // its suspend finishes.
+    struct fake_hc_port *p = fake_hc_port(port);
+    p->suspended = false;
+    p->change |= TENDRIL_PORT_STAT_C_SUSPEND;
+    tendril_roothub_changed(wakeful_hc, port);
+    tendril_device_woke(dev);
+}
+
+static void wakeful_device(void) {
+    struct tendril_hc *hc = start();
+    if (hc == NULL) {
+        return;
+    }
+    wakeful_hc = hc;
+    wakeful = true;
+    fake_hc_status_hook(wake_at_once, NULL);
+    CHECK(tendril_hc_suspend(hc, false) == TENDRIL_ERR_BUSY);
+    CHECK(!hc->suspended && fake_hc_settle(hc, 5000));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(dev != NULL && !tendril_device_suspended(dev));
+    CHECK(tendril_hc_suspend(hc, true) == TENDRIL_OK);
+    wakeful = false;
+    fake_hc_status_hook(NULL, NULL);
+    CHECK(tendril_hc_resume(hc) == TENDRIL_OK);
+    CHECK(fake_hc_settle(hc, 5000));
+    fake_hc_remove(hc);
+}
+
+// The idle policy starts to suspend one device as the controller's suspend
+// puts another to sleep: the controller's passes over it.
+static struct model_loop second;
+
+static void idle_in_sleep(void) {
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    model_loop_init(&second, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = fake_hc_add(2);
+    if (hc == NULL) {
+        CHECK(false);
+        return;
+    }
+    fake_hc_plug(hc, 1, &loop.device);
+    fake_hc_plug(hc, 2, &second.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    tendril_set_idle_suspend(30);
+    fake_hc_run(hc, 1);
+    fake_hc_run(hc, 24);
+    CHECK(tendril_hc_suspend(hc, false) == TENDRIL_OK);
+    tendril_set_idle_suspend(0);
+    fake_hc_run(hc, 100);
+    CHECK(tendril_hc_resume(hc) == TENDRIL_OK);
+    fake_hc_remove(hc);
 }
 
 // A hub and its child put to sleep, deepest first, and woken, shallowest
@@ -378,6 +458,8 @@ static const struct check_case cases[] = {
     { "nested_failure", nested_failure },
     { "sleep_refusals", sleep_refusals },
     { "resume_paths", resume_paths },
+    { "wakeful_device", wakeful_device },
+    { "idle_in_sleep", idle_in_sleep },
     { "sleep_order", sleep_order },
     { "readiness", readiness }
 };

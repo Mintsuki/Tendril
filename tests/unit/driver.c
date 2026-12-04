@@ -98,6 +98,23 @@ static int finish(struct tendril_hc *hc, struct op *op, int st) {
     return op->status;
 }
 
+// Where a hook of the function driver unplugs the device and polls.
+#define UNPLUG_NONE 0
+#define UNPLUG_PROBE 1
+#define UNPLUG_ADDED 2
+#define UNPLUG_RESUME 3
+#define UNPLUG_WOKE 4
+
+static int unplug_in;
+
+static void unplug_if(int hook) {
+    if (unplug_in == hook) {
+        unplug_in = UNPLUG_NONE;
+        fake_hc_plug(the_hc, 1, NULL);
+        (void)tendril_hc_poll(the_hc);
+    }
+}
+
 // The function driver: interfaces of subclass 1, claiming the next interface
 // too, and refusing to be suspended where asked. The companion claims are
 // checked as it probes.
@@ -119,6 +136,7 @@ static bool function_probe(struct tendril_interface *intf) {
         CHECK(companion != NULL && tendril_interface_claim(companion, intf->driver));
         CHECK(tendril_interface_claim(companion, intf->driver));
     }
+    unplug_if(UNPLUG_PROBE);
     return function_claims;
 }
 
@@ -127,6 +145,17 @@ static size_t function_resumes;
 static void function_resume(struct tendril_interface *intf) {
     (void)intf;
     function_resumes++;
+    unplug_if(UNPLUG_RESUME);
+}
+
+static void function_added(struct tendril_device *dev) {
+    (void)dev;
+    unplug_if(UNPLUG_ADDED);
+}
+
+static void function_woke(struct tendril_device *dev) {
+    (void)dev;
+    unplug_if(UNPLUG_WOKE);
 }
 
 static void function_disconnect(struct tendril_interface *intf) {
@@ -142,7 +171,9 @@ static struct tendril_driver function = {
     .name = "function",
     .probe = function_probe,
     .disconnect = function_disconnect,
-    .suspend = function_suspend
+    .device_added = function_added,
+    .suspend = function_suspend,
+    .device_woke = function_woke
 };
 
 // A driver of no probe, for the other drivers' order.
@@ -394,11 +425,145 @@ static void port_failures(void) {
     fake_hc_remove(hc);
 }
 
+// Devices that go as a hook of the first driver runs, with interfaces or
+// drivers still to come: as its interface is probed, as the driver hears of
+// the device, of its resume, and of its wakeup.
+static void gone_mid_loops(void) {
+    tendril_driver_register(&function);
+    tendril_driver_register(&late);
+    function_on = true;
+    function_claims = true;
+    function_companion = false;
+    late_on = true;
+    late_unplugs = false;
+    function.resume = function_resume;
+    static const int unplug_hooks[] = { UNPLUG_PROBE, UNPLUG_ADDED, UNPLUG_RESUME, UNPLUG_WOKE };
+    for (size_t i = 0; i < sizeof(unplug_hooks) / sizeof(int); i++) {
+        int hook = unplug_hooks[i];
+        composite_init();
+        struct tendril_hc *hc = fake_hc_add(1);
+        the_hc = hc;
+        if (hc == NULL) {
+            CHECK(false);
+            break;
+        }
+        unplug_in = hook <= UNPLUG_ADDED ? hook : UNPLUG_NONE;
+        fake_hc_plug(hc, 1, &composite);
+        fake_hc_run(hc, 1000);
+        struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+        CHECK((dev != NULL) == (hook > UNPLUG_ADDED));
+        if (dev != NULL) {
+            struct op op = { false, 0 };
+            bool wake = hook == UNPLUG_WOKE;
+            CHECK(finish(hc, &op, tendril_device_suspend(dev, wake, op_done, &op)) == 0);
+            unplug_in = hook;
+            if (hook == UNPLUG_RESUME) {
+                (void)finish(hc, &op, tendril_device_resume(dev, op_done, &op));
+            } else {
+                CHECK(fake_hc_wake(hc, 1));
+                fake_hc_run(hc, 200);
+            }
+        }
+        CHECK(unplug_in == UNPLUG_NONE);
+        fake_hc_run(hc, 500);
+        CHECK(fake_hc_settle(hc, 5000) && tendril_hc_port_device(hc, 1) == NULL);
+        fake_hc_remove(hc);
+    }
+    function.resume = NULL;
+    function_on = false;
+    late_on = false;
+}
+
+// A driver registered from within another's probe, as that one is offered a
+// device already there: offered the device at the next poll.
+static bool opener_on;
+static size_t follower_probes;
+
+static bool follower_probe(struct tendril_interface *intf) {
+    (void)intf;
+    follower_probes++;
+    return false;
+}
+
+static struct tendril_driver follower = {
+    .name = "follower",
+    .probe = follower_probe
+};
+
+static bool opener_probe(struct tendril_interface *intf) {
+    (void)intf;
+    if (opener_on) {
+        opener_on = false;
+        tendril_driver_register(&follower);
+    }
+    return false;
+}
+
+static struct tendril_driver opener = {
+    .name = "opener",
+    .probe = opener_probe
+};
+
+// Registered as a device is being enumerated, the drivers are offered it once
+// it is; registered as it sleeps, or as it is being suspended, once it is
+// awake, and they are not told of its wakeup or its removal before then.
+static struct tendril_driver early = {
+    .name = "early"
+};
+static struct tendril_driver sleeper = {
+    .name = "sleeper"
+};
+static struct tendril_driver dozer = {
+    .name = "dozer"
+};
+
+static bool has_device(void *ctx) {
+    (void)ctx;
+    return tendril_hc_port_device(the_hc, 1) != NULL;
+}
+
+static void registered_meanwhile(void) {
+    struct tendril_hc *hc = start();
+    if (hc == NULL) {
+        return;
+    }
+    opener_on = true;
+    follower_probes = 0;
+    tendril_driver_register(&opener);
+    fake_hc_run(hc, 100);
+    CHECK(!opener_on && follower_probes != 0);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    fake_hc_plug(hc, 1, &composite);
+    CHECK(fake_hc_run_until(hc, has_device, NULL, 2000));
+    tendril_driver_register(&early);
+    CHECK(fake_hc_settle(hc, 5000));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(dev != NULL && dev->drivers_offered == tendril_driver_count());
+    if (dev != NULL) {
+        struct op op = { false, 0 };
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, true, op_done, &op)) == 0);
+        tendril_driver_register(&sleeper);
+        fake_hc_run(hc, 100);
+        CHECK(dev->drivers_offered != tendril_driver_count() && tendril_hc_ready(hc));
+        CHECK(fake_hc_wake(hc, 1));
+        fake_hc_run(hc, 200);
+        CHECK(dev->drivers_offered == tendril_driver_count());
+        CHECK(tendril_device_suspend(dev, false, op_done, &op) == TENDRIL_OK);
+        tendril_driver_register(&dozer);
+        CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_OK);
+        CHECK(dev->drivers_offered != tendril_driver_count());
+    }
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "companions", companions },
     { "late_registration", late_registration },
     { "hooks", hooks },
     { "gone_in_hooks", gone_in_hooks },
+    { "gone_mid_loops", gone_mid_loops },
+    { "registered_meanwhile", registered_meanwhile },
     { "port_failures", port_failures }
 };
 
