@@ -92,6 +92,8 @@ struct globals {
 struct usage_range {
     uint32_t min;
     uint32_t max;
+    // Extended, or declared after a Usage Page of its own main item.
+    bool paged;
 };
 
 struct parser {
@@ -102,6 +104,8 @@ struct parser {
     size_t num_ranges;
     bool have_min;
     uint32_t pending_min;
+    // A Usage Page was declared since the last main item.
+    bool page_declared;
     bool delimiter;
     bool delimiter_used;
     uint32_t collections[MAX_COLLECTIONS];
@@ -173,9 +177,10 @@ static void clear_locals(struct parser *p) {
     p->num_ranges = 0;
     p->have_min = false;
     p->delimiter_used = false;
+    p->page_declared = false;
 }
 
-static void add_usage(struct parser *p, uint32_t min, uint32_t max) {
+static void add_usage(struct parser *p, uint32_t min, uint32_t max, bool paged) {
     // Inside a delimiter set, only the first usage counts.
     if (p->delimiter) {
         if (p->delimiter_used) {
@@ -186,7 +191,21 @@ static void add_usage(struct parser *p, uint32_t min, uint32_t max) {
     if (p->num_ranges < MAX_RANGES) {
         p->ranges[p->num_ranges].min = min;
         p->ranges[p->num_ranges].max = max;
+        p->ranges[p->num_ranges].paged = paged;
         p->num_ranges++;
+    }
+}
+
+// HID 1.11 6.2.2.8 has a main item give its 16-bit usages the last Usage Page
+// declared, while 6.2.2.7 has a Usage Page apply to the usages after it. The
+// usages at the end of the list declared before any Usage Page of their main
+// item take the last page, up to the first declared after one, which reads
+// descriptors written to either.
+static void page_usages(struct parser *p) {
+    uint32_t page = p->g.usage_page << 16;
+    for (size_t i = p->num_ranges; i-- > 0 && !p->ranges[i].paged; ) {
+        p->ranges[i].min = page | (p->ranges[i].min & 0xffff);
+        p->ranges[i].max = page | (p->ranges[i].max & 0xffff);
     }
 }
 
@@ -353,6 +372,7 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
         struct globals *g = &p->g;
 
         if (type == TYPE_MAIN) {
+            page_usages(p);
             switch (tag) {
                 case MAIN_INPUT: {
                     st = add_field(p, TENDRIL_HID_INPUT, v);
@@ -392,6 +412,7 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
             switch (tag) {
                 case GLOBAL_USAGE_PAGE: {
                     g->usage_page = v & 0xffff;
+                    p->page_declared = true;
                     break;
                 }
                 case GLOBAL_LOGICAL_MIN: {
@@ -450,8 +471,10 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
                     break;
                 }
                 case GLOBAL_POP: {
+                    // The usage page this restores counts as declared.
                     if (p->sp > 0) {
                         *g = p->stack[--p->sp];
+                        p->page_declared = true;
                     }
                     break;
                 }
@@ -463,14 +486,15 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
         }
 
         if (type == TYPE_LOCAL) {
-            // 16-bit usages take the current usage page; 32-bit ones carry
-            // their own.
+            // 16-bit usages take the current usage page, which page_usages()
+            // may change at the main item; 32-bit ones carry their own.
             uint32_t usage = len == 4
                            ? v
                            : (g->usage_page << 16) | (v & 0xffff);
+            bool paged = len == 4 || p->page_declared;
             switch (tag) {
                 case LOCAL_USAGE: {
-                    add_usage(p, usage, usage);
+                    add_usage(p, usage, usage, paged);
                     break;
                 }
                 case LOCAL_USAGE_MIN: {
@@ -480,7 +504,7 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
                 }
                 case LOCAL_USAGE_MAX: {
                     if (p->have_min && usage >= p->pending_min) {
-                        add_usage(p, p->pending_min, usage);
+                        add_usage(p, p->pending_min, usage, paged);
                     }
                     p->have_min = false;
                     break;
