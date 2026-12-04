@@ -2294,6 +2294,9 @@ static void controller_died(struct tendril_hc *hc, const char *why) {
     LOG_ERROR("EHCI: controller failed: %s", why);
     hc->dead = true;
     op_write(hc, OP_USBCMD, op_read(hc, OP_USBCMD) & ~CMD_RS);
+    // The ports go back to the companions (EHCI 1.0, 4.2.1), where their
+    // devices work at full or low speed rather than not at all.
+    op_write(hc, OP_CONFIGFLAG, 0);
     fail_everything(hc);
 }
 
