@@ -28,6 +28,7 @@
 // interrupt, and isochronous transfers, streams, halts and their recovery,
 // cancellation, and the devices behind hubs.
 
+#include <stdalign.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1351,7 +1352,8 @@ static void events_in_recovery(void) {
                     | (uint32_t)slot << 24;
         uint32_t stalled = (uint32_t)EMU_XHCI_CC_STALL << 24;
         uint32_t overrun = (uint32_t)EMU_XHCI_CC_DATA_BUFFER << 24;
-        static uint8_t buf[3][512];
+        // Each in one TRB, as none crosses a 64 KiB boundary.
+        static alignas(512) uint8_t buf[3][512];
         static struct tendril_transfer xfers[3];
         // Stopping.
         prepare(&xfers[0], in, buf[0], 512);
