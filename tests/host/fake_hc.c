@@ -72,6 +72,7 @@ struct fake {
     size_t num_asyncs;
     bool failing;
     bool absent_silent;
+    bool fail_on_suspend;
 };
 
 static struct fake fake;
@@ -355,6 +356,7 @@ static int fake_port_set_feature(struct tendril_hc *hc, uint8_t port, int featur
         }
         case TENDRIL_PORT_FEAT_SUSPEND: {
             p->suspended = p->enabled;
+            fake.failing |= fake.fail_on_suspend;
             return TENDRIL_OK;
         }
         default: {
@@ -472,6 +474,10 @@ static void fake_device_free(
 
 void fake_hc_absent_silent(bool silent) {
     fake.absent_silent = silent;
+}
+
+void fake_hc_fail_on_suspend(bool fail) {
+    fake.fail_on_suspend = fail;
 }
 
 bool fake_hc_wake(struct tendril_hc *hc, uint8_t port) {

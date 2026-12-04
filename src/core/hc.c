@@ -453,6 +453,7 @@ static void pm_wait_done(void *ctx, int status) {
     w->done = true;
 }
 
+// The caller holds a reference to the device, which may go meanwhile.
 static int run_device_pm(
     struct tendril_hc *hc,
     struct tendril_device *dev,
@@ -460,7 +461,6 @@ static int run_device_pm(
     bool wake
 ) {
     struct pm_wait w = { false, TENDRIL_OK };
-    tendril_device_ref(dev);
     int st = suspend
            ? tendril_device_suspend(dev, wake, pm_wait_done, &w)
            : tendril_device_resume(dev, pm_wait_done, &w);
@@ -468,7 +468,6 @@ static int run_device_pm(
         tendril_hc_wait(hc, &w.done);
         st = w.status;
     }
-    tendril_device_unref(dev);
     return st;
 }
 
@@ -566,12 +565,14 @@ bool tendril_hc_ready(struct tendril_hc *hc) {
 static void resume_devices(struct tendril_hc *hc) {
     struct tendril_device *dev;
     while ((dev = next_pm_device(hc, false)) != NULL) {
+        tendril_device_ref(dev);
         int st = run_device_pm(hc, dev, false, false);
         if (st != TENDRIL_OK && !dev->gone) {
             // Left suspended; its port gives up on it if it is gone.
             LOG_WARN("device %u did not resume: %s", dev->address, tendril_status_str(st));
             dev->pm_system = false;
         }
+        tendril_device_unref(dev);
     }
 }
 
@@ -601,11 +602,16 @@ int tendril_hc_suspend(struct tendril_hc *hc, bool wake) {
             resume_devices(hc);
             return TENDRIL_ERR_BUSY;
         }
+        tendril_device_ref(dev);
         int st = run_device_pm(hc, dev, true, wake);
+        bool refused = st != TENDRIL_OK && !dev->gone;
         if (st == TENDRIL_OK) {
             dev->pm_system = true;
-        } else if (!dev->gone) {
+        } else if (refused) {
             LOG_WARN("device %u cannot be suspended: %s", dev->address, tendril_status_str(st));
+        }
+        tendril_device_unref(dev);
+        if (refused) {
             resume_devices(hc);
             return st;
         }

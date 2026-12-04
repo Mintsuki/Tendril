@@ -57,6 +57,9 @@ bool fake_hc_wake(struct tendril_hc *hc, uint8_t port);
 // than failing with TENDRIL_ERR_IO at once; until the controller is removed.
 void fake_hc_absent_silent(bool silent);
 
+// The controller fails once a root port is suspended; until it is removed.
+void fake_hc_fail_on_suspend(bool fail);
+
 // Runs the controller for `ms` of fake time.
 void fake_hc_run(struct tendril_hc *hc, uint64_t ms);
 // Runs it until `done(ctx)` holds, for at most `ms`; whether it held.

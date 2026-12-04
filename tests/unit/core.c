@@ -578,6 +578,26 @@ static void controller_failure(void) {
     fake_hc_remove(hc);
 }
 
+// The controller fails while a device is suspended for system sleep, which
+// takes the device away; the sleep may then go on without it, and the device
+// comes back once plugged in again.
+static void failure_in_suspend(void) {
+    struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
+    fake_hc_fail_on_suspend(true);
+    int st = tendril_hc_suspend(hc, false);
+    fake_hc_fail_on_suspend(false);
+    if (st == TENDRIL_OK) {
+        CHECK(tendril_hc_resume(hc) == TENDRIL_OK);
+    }
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    fake_hc_plug(hc, 1, &loop.device);
+    fake_hc_run(hc, 100);
+    CHECK(fake_hc_settle(hc, 5000));
+    CHECK(tendril_hc_port_device(hc, 1) != NULL);
+    fake_hc_remove(hc);
+}
+
 static void names(void) {
     // Each in range, and one past it.
     for (size_t st = TENDRIL_OK; st <= TENDRIL_ERR_RESET + 1; st++) {
@@ -642,6 +662,7 @@ static const struct check_case cases[] = {
     { "quirks", quirks },
     { "references", references },
     { "controller_failure", controller_failure },
+    { "failure_in_suspend", failure_in_suspend },
     { "names", names },
     { "allocation_failures", allocation_failures }
 };
