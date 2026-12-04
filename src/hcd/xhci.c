@@ -359,6 +359,34 @@ struct xhci_dev {
     uint64_t in_ctx_dma;
     struct xhci_ep *eps[32];
     uint8_t speed_id;
+    // A command reading the input context is under way, and the operations
+    // that fill it next wait their turn, as it may be reused only once that
+    // command completes (xHCI 1.2, 3.2.5).
+    bool ctx_busy;
+    struct tendril_list ctx_wait;
+};
+
+#define CTX_ADDRESS 0
+#define CTX_EP0 1
+#define CTX_HUB 2
+#define CTX_CONFIGURE 3
+#define CTX_RESET 4
+#define CTX_STREAMS 5
+// As many as a configuration change drops and adds, 31 each.
+#define CTX_MAX_EPS 62
+
+// An operation on a device's contexts waiting for its turn.
+struct ctx_op {
+    struct tendril_list node;
+    int kind;
+    struct tendril_device *dev;
+    struct tendril_async *async;
+    // The endpoints to drop, then those to add, or those to reset or to give
+    // streams.
+    struct tendril_endpoint *eps[CTX_MAX_EPS];
+    size_t num_drop;
+    size_t num_eps;
+    size_t streams;
 };
 
 #define RESUME_IDLE 0
@@ -773,6 +801,14 @@ static bool ep_cmd_queue(
     return cmd_queue(hc, cmd, param, status, control);
 }
 
+static void ctx_next(struct tendril_hc *hc, struct xhci_dev *xd);
+
+static bool reads_input(uint32_t control) {
+    uint32_t type = TRB_GET_TYPE(control);
+    return type == TRB_ADDRESS_DEVICE || type == TRB_CONFIGURE_ENDPOINT
+        || type == TRB_EVALUATE_CONTEXT;
+}
+
 // The ring stopped for an abort (xHCI 1.2, 4.6.1.2). The event names the
 // command the ring stopped at, which has yet to run, and ringing the doorbell
 // starts the ring again there.
@@ -817,10 +853,17 @@ static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev
                 tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
             }
         }
+        struct tendril_device *dev = cmd->dev;
+        bool input = reads_input(cmd->control);
         cmd->done(hc, cmd, code, ev);
         // done() may have queued an embedded command anew.
         if (!cmd->embedded) {
             tendril_free(cmd, sizeof(struct xhci_cmd));
+        }
+        if (input) {
+            struct xhci_dev *xd = dev->hcd;
+            xd->ctx_busy = false;
+            ctx_next(hc, xd);
         }
         cmd_push(hc);
         return;
@@ -1419,6 +1462,16 @@ static uint32_t xhci_frame_number(struct tendril_hc *hc) {
     return tendril_frame_update(hc, (rt_read(hc, RT_MFINDEX) >> 3) & 0x7ff, 0x7ff);
 }
 
+// Fails the operations waiting their turn on a device's contexts.
+static void ctx_fail(struct tendril_hc *hc, struct xhci_dev *xd, int status) {
+    while (!list_empty(&xd->ctx_wait)) {
+        struct ctx_op *op = CONTAINER_OF(xd->ctx_wait.next, struct ctx_op, node);
+        list_del(&op->node);
+        tendril_async_complete(hc, op->async, status);
+        tendril_free(op, sizeof(struct ctx_op));
+    }
+}
+
 static void fail_cmds(struct tendril_hc *hc, struct tendril_list *list) {
     while (!list_empty(list)) {
         struct xhci_cmd *cmd = CONTAINER_OF(list->next, struct xhci_cmd, node);
@@ -1444,6 +1497,9 @@ static void fail_all(struct tendril_hc *hc) {
     struct tendril_list *it;
     LIST_FOR_EACH(it, &hc->devices) {
         struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
+        if (dev->hcd != NULL) {
+            ctx_fail(hc, dev->hcd, TENDRIL_ERR_CONTROLLER);
+        }
         tendril_transfer_fail_endpoint(hc, &dev->ep0, TENDRIL_ERR_CONTROLLER);
         for (size_t i = 0; i < dev->num_interfaces; i++) {
             struct tendril_interface *intf = &dev->interfaces[i];
@@ -2226,6 +2282,41 @@ static void dev_free_mem(struct tendril_hc *hc, struct xhci_dev *xd) {
     tendril_free(xd, sizeof(struct xhci_dev));
 }
 
+// Queues a command that reads the device's input context, which stays its own
+// until the command completes.
+static int ctx_submit(
+    struct tendril_hc *hc,
+    struct tendril_device *dev,
+    uint32_t type,
+    void (*done)(struct tendril_hc *, struct xhci_cmd *, int, struct xhci_trb *),
+    struct tendril_async *async,
+    struct xhci_ep *xep
+) {
+    struct xhci_dev *xd = xdev(dev);
+    uint32_t control = TRB_TYPE(type) | TRB_SLOT(xd->slot);
+    int st = cmd_submit(hc, xd->in_ctx_dma, 0, control, done, async, dev, xep, 0);
+    xd->ctx_busy = st == TENDRIL_OK;
+    return st;
+}
+
+// Puts an operation on the device's contexts behind those waiting for the
+// command under way.
+static struct ctx_op *ctx_defer(
+    struct tendril_device *dev,
+    int kind,
+    struct tendril_async *async
+) {
+    struct ctx_op *op = tendril_zalloc(sizeof(struct ctx_op));
+    if (op == NULL) {
+        return NULL;
+    }
+    op->kind = kind;
+    op->dev = dev;
+    op->async = async;
+    list_add_tail(&xdev(dev)->ctx_wait, &op->node);
+    return op;
+}
+
 static void enable_slot_done(
     struct tendril_hc *hc,
     struct xhci_cmd *cmd,
@@ -2260,6 +2351,7 @@ static int xhci_device_init(
     if (xd == NULL) {
         return TENDRIL_ERR_NO_MEMORY;
     }
+    list_init(&xd->ctx_wait);
     xd->out_ctx = tendril_dma_alloc(hc, 4096, 4096, &xd->out_ctx_dma);
     xd->in_ctx = tendril_dma_alloc(hc, 4096, 4096, &xd->in_ctx_dma);
     xd->eps[1] = ep_alloc(hc, &dev->ep0, SMALL_RING_TRBS);
@@ -2389,14 +2481,14 @@ static int xhci_device_address(
     struct tendril_async *async
 ) {
     struct xhci_dev *xd = xdev(dev);
+    if (xd->ctx_busy) {
+        return ctx_defer(dev, CTX_ADDRESS, async) != NULL ? TENDRIL_OK : TENDRIL_ERR_NO_MEMORY;
+    }
     clear_input(hc, xd);
     ctx_set(in_ctrl(hc, xd), 1, ((uint32_t)1 << 0) | ((uint32_t)1 << 1));
     fill_slot_ctx(hc, dev, 1);
     fill_ep_ctx(hc, xd, xd->eps[1]);
-    return cmd_submit(
-        hc, xd->in_ctx_dma, 0, TRB_TYPE(TRB_ADDRESS_DEVICE) | TRB_SLOT(xd->slot), address_done,
-        async, dev, NULL, 0
-    );
+    return ctx_submit(hc, dev, TRB_ADDRESS_DEVICE, address_done, async, NULL);
 }
 
 static int xhci_ep0_update(
@@ -2405,6 +2497,9 @@ static int xhci_ep0_update(
     struct tendril_async *async
 ) {
     struct xhci_dev *xd = xdev(dev);
+    if (xd->ctx_busy) {
+        return ctx_defer(dev, CTX_EP0, async) != NULL ? TENDRIL_OK : TENDRIL_ERR_NO_MEMORY;
+    }
     uint32_t *out = out_ep(hc, xd, 1);
     if (((ctx_get(out, 1) >> 16) & 0xffff) == dev->ep0.max_packet) {
         tendril_async_complete(hc, async, TENDRIL_OK);
@@ -2415,10 +2510,7 @@ static int xhci_ep0_update(
     uint32_t *c = in_ep(hc, xd, 1);
     memcpy(c, out, xhci_of(hc)->ctx_size);
     ctx_set(c, 1, (ctx_get(out, 1) & 0xffff) | ((uint32_t)dev->ep0.max_packet << 16));
-    return cmd_submit(
-        hc, xd->in_ctx_dma, 0, TRB_TYPE(TRB_EVALUATE_CONTEXT) | TRB_SLOT(xd->slot), cmd_async_done,
-        async, dev, NULL, 0
-    );
+    return ctx_submit(hc, dev, TRB_EVALUATE_CONTEXT, cmd_async_done, async, NULL);
 }
 
 static size_t context_entries(struct xhci_dev *xd) {
@@ -2443,13 +2535,13 @@ static int xhci_hub_update(
     struct tendril_async *async
 ) {
     struct xhci_dev *xd = xdev(dev);
+    if (xd->ctx_busy) {
+        return ctx_defer(dev, CTX_HUB, async) != NULL ? TENDRIL_OK : TENDRIL_ERR_NO_MEMORY;
+    }
     clear_input(hc, xd);
     ctx_set(in_ctrl(hc, xd), 1, (uint32_t)1 << 0);
     fill_slot_ctx(hc, dev, context_entries(xd));
-    return cmd_submit(
-        hc, xd->in_ctx_dma, 0, TRB_TYPE(TRB_CONFIGURE_ENDPOINT) | TRB_SLOT(xd->slot),
-        cmd_async_done, async, dev, NULL, 0
-    );
+    return ctx_submit(hc, dev, TRB_CONFIGURE_ENDPOINT, cmd_async_done, async, NULL);
 }
 
 // Endpoints being swapped by an outstanding Configure Endpoint command.
@@ -2517,6 +2609,17 @@ static int xhci_configure(
         tendril_async_complete(hc, async, TENDRIL_OK);
         return TENDRIL_OK;
     }
+    if (xd->ctx_busy) {
+        struct ctx_op *op = ctx_defer(dev, CTX_CONFIGURE, async);
+        if (op == NULL) {
+            return TENDRIL_ERR_NO_MEMORY;
+        }
+        memcpy(op->eps, drop, num_drop * sizeof(struct tendril_endpoint *));
+        memcpy(op->eps + num_drop, add, num_add * sizeof(struct tendril_endpoint *));
+        op->num_drop = num_drop;
+        op->num_eps = num_drop + num_add;
+        return TENDRIL_OK;
+    }
     struct config_change *cc = tendril_zalloc(sizeof(struct config_change));
     if (cc == NULL) {
         return TENDRIL_ERR_NO_MEMORY;
@@ -2563,9 +2666,8 @@ static int xhci_configure(
                     | ((uint32_t)context_entries(xd) << 27);
     ctx_set(s, 0, dword0);
 
-    int st = cmd_submit(
-        hc, xd->in_ctx_dma, 0, TRB_TYPE(TRB_CONFIGURE_ENDPOINT) | TRB_SLOT(xd->slot),
-        configure_done, async, dev, (struct xhci_ep *)(uintptr_t)cc, 0
+    int st = ctx_submit(
+        hc, dev, TRB_CONFIGURE_ENDPOINT, configure_done, async, (struct xhci_ep *)(uintptr_t)cc
     );
     if (st != TENDRIL_OK) {
         for (size_t j = 0; j < cc->num_add; j++) {
@@ -2588,13 +2690,22 @@ static int xhci_endpoint_reset(
     struct tendril_endpoint *ep,
     struct tendril_async *async
 ) {
+    struct xhci_dev *xd = xdev(ep->dev);
+    if (xd->ctx_busy) {
+        struct ctx_op *op = ctx_defer(ep->dev, CTX_RESET, async);
+        if (op == NULL) {
+            return TENDRIL_ERR_NO_MEMORY;
+        }
+        op->eps[0] = ep;
+        op->num_eps = 1;
+        return TENDRIL_OK;
+    }
     struct xhci_ep *xep = xep_of(ep);
     if (xep == NULL || ep->type == TENDRIL_ENDPOINT_XFER_CONTROL || xep->num_streams != 0
      || has_pending(xep) || xep->stopping || xep->recovering) {
         tendril_async_complete(hc, async, TENDRIL_OK);
         return TENDRIL_OK;
     }
-    struct xhci_dev *xd = xdev(ep->dev);
     clear_input(hc, xd);
     xep->ring.enq = 0;
     xep->ring.deq = 0;
@@ -2605,10 +2716,7 @@ static int xhci_endpoint_reset(
     ctx_set(in_ctrl(hc, xd), 0, (uint32_t)1 << xep->dci);
     ctx_set(in_ctrl(hc, xd), 1, ((uint32_t)1 << 0) | ((uint32_t)1 << xep->dci));
     copy_out_slot(hc, xd);
-    return cmd_submit(
-        hc, xd->in_ctx_dma, 0, TRB_TYPE(TRB_CONFIGURE_ENDPOINT) | TRB_SLOT(xd->slot),
-        cmd_async_done, async, ep->dev, xep, 0
-    );
+    return ctx_submit(hc, ep->dev, TRB_CONFIGURE_ENDPOINT, cmd_async_done, async, xep);
 }
 
 static int xhci_alloc_streams(
@@ -2641,6 +2749,23 @@ static int xhci_alloc_streams(
 
     struct tendril_device *dev = eps[0]->dev;
     struct xhci_dev *xd = xdev(dev);
+    if (xd->ctx_busy) {
+        if (count > CTX_MAX_EPS) {
+            return TENDRIL_ERR_INVALID;
+        }
+        struct ctx_op *op = ctx_defer(dev, CTX_STREAMS, async);
+        if (op == NULL) {
+            return TENDRIL_ERR_NO_MEMORY;
+        }
+        memcpy(op->eps, eps, count * sizeof(struct tendril_endpoint *));
+        op->num_eps = count;
+        op->streams = streams;
+        // The caller is told now what it will be granted.
+        for (size_t i = 0; i < count; i++) {
+            eps[i]->streams = streams;
+        }
+        return TENDRIL_OK;
+    }
     clear_input(hc, xd);
     uint32_t flags = (uint32_t)1 << 0;
     for (size_t i = 0; i < count; i++) {
@@ -2683,10 +2808,7 @@ static int xhci_alloc_streams(
     ctx_set(in_ctrl(hc, xd), 0, flags & ~(uint32_t)3);
     ctx_set(in_ctrl(hc, xd), 1, flags);
     copy_out_slot(hc, xd);
-    st = cmd_submit(
-        hc, xd->in_ctx_dma, 0, TRB_TYPE(TRB_CONFIGURE_ENDPOINT) | TRB_SLOT(xd->slot),
-        cmd_async_done, async, dev, NULL, 0
-    );
+    st = ctx_submit(hc, dev, TRB_CONFIGURE_ENDPOINT, cmd_async_done, async, NULL);
     if (st == TENDRIL_OK) {
         return TENDRIL_OK;
     }
@@ -2698,6 +2820,55 @@ fail:
         eps[i]->streams = 0;
     }
     return st;
+}
+
+static int ctx_run(struct tendril_hc *hc, struct ctx_op *op) {
+    switch (op->kind) {
+        case CTX_ADDRESS: {
+            return xhci_device_address(hc, op->dev, op->async);
+        }
+        case CTX_EP0: {
+            return xhci_ep0_update(hc, op->dev, op->async);
+        }
+        case CTX_HUB: {
+            return xhci_hub_update(hc, op->dev, op->async);
+        }
+        case CTX_CONFIGURE: {
+            size_t num_add = op->num_eps - op->num_drop;
+            struct tendril_endpoint **add = op->eps + op->num_drop;
+            return xhci_configure(hc, op->dev, op->eps, op->num_drop, add, num_add, op->async);
+        }
+        case CTX_RESET: {
+            return xhci_endpoint_reset(hc, op->eps[0], op->async);
+        }
+        default: {
+            return xhci_alloc_streams(hc, op->eps, op->num_eps, op->streams, op->async);
+        }
+    }
+}
+
+// Runs the operations waiting their turn on the device's contexts, until one
+// has a command under way.
+static void ctx_next(struct tendril_hc *hc, struct xhci_dev *xd) {
+    while (!xd->ctx_busy && !list_empty(&xd->ctx_wait)) {
+        struct ctx_op *op = CONTAINER_OF(xd->ctx_wait.next, struct ctx_op, node);
+        list_del(&op->node);
+        int st = ctx_run(hc, op);
+        if (st != TENDRIL_OK && op->kind == CTX_STREAMS) {
+            // Those it was to give streams have none after all, but for those
+            // that already had.
+            for (size_t i = 0; i < op->num_eps; i++) {
+                struct xhci_ep *xep = xep_of(op->eps[i]);
+                if (xep == NULL || xep->num_streams == 0) {
+                    op->eps[i]->streams = 0;
+                }
+            }
+        }
+        if (st != TENDRIL_OK) {
+            tendril_async_complete(hc, op->async, st);
+        }
+        tendril_free(op, sizeof(struct ctx_op));
+    }
 }
 
 static void disable_slot_done(
@@ -2730,6 +2901,7 @@ static void xhci_device_free(
         tendril_async_complete(hc, async, TENDRIL_OK);
         return;
     }
+    ctx_fail(hc, xd, TENDRIL_ERR_NO_DEVICE);
     if (xd->slot != 0 && !hc->dead) {
         int st = cmd_submit(
             hc, 0, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(xd->slot), disable_slot_done, async,
