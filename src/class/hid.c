@@ -344,6 +344,52 @@ static const uint8_t boot_mouse_desc[] = {
 #define STEP_SET_IDLE 3
 #define STEP_RUNNING 4
 
+// HID Usage Tables 1.7, 16: digitiser usages.
+#define DIG_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_DIGITIZER, id)
+#define DIG_TOUCH_PAD DIG_USAGE(0x05)
+#define DIG_DEVICE_CONFIGURATION DIG_USAGE(0x0e)
+#define DIG_STYLUS DIG_USAGE(0x20)
+#define DIG_PUCK DIG_USAGE(0x21)
+#define DIG_FINGER DIG_USAGE(0x22)
+#define DIG_TIP_PRESSURE DIG_USAGE(0x30)
+#define DIG_IN_RANGE DIG_USAGE(0x32)
+#define DIG_TOUCH DIG_USAGE(0x33)
+#define DIG_INVERT DIG_USAGE(0x3c)
+#define DIG_TIP_SWITCH DIG_USAGE(0x42)
+#define DIG_BARREL_SWITCH DIG_USAGE(0x44)
+#define DIG_ERASER DIG_USAGE(0x45)
+#define DIG_TOUCH_VALID DIG_USAGE(0x47)
+#define DIG_WIDTH DIG_USAGE(0x48)
+#define DIG_HEIGHT DIG_USAGE(0x49)
+#define DIG_CONTACT_IDENTIFIER DIG_USAGE(0x51)
+#define DIG_CONTACT_COUNT DIG_USAGE(0x54)
+#define DIG_SECONDARY_BARREL_SWITCH DIG_USAGE(0x5a)
+// The digitiser applications of an interface whose last event is kept track
+// of.
+#define MAX_DIGITISERS 4
+// A digitiser contact was given In Range, Touch Valid, or Contact Identifier.
+#define SEEN_IN_RANGE 0x1
+#define SEEN_VALID 0x2
+#define SEEN_IDENTIFIER 0x4
+
+struct digitiser {
+    // The contacts of the report being read, the transducer collection each is
+    // in (SIZE_MAX for those outside any), and the SEEN_* of each.
+    struct tendril_hid_contact contacts[TENDRIL_HID_MAX_CONTACTS];
+    size_t keys[TENDRIL_HID_MAX_CONTACTS];
+    uint8_t seen[TENDRIL_HID_MAX_CONTACTS];
+    // A frame that Contact Count spreads over several reports, with the
+    // contacts still to come.
+    struct tendril_hid_contact frame[TENDRIL_HID_MAX_CONTACTS];
+    size_t num_frame;
+    size_t remaining;
+    uint32_t frame_buttons;
+    // The applications whose last event had a contact in range or a button
+    // down.
+    uint32_t held[MAX_DIGITISERS];
+    size_t num_held;
+};
+
 struct tendril_hid {
     struct tendril_interface *intf;
     struct tendril_device *dev;
@@ -375,6 +421,8 @@ struct tendril_hid {
     // The consumer and system controls held down.
     uint32_t controls[MAX_CONTROLS];
     size_t num_controls;
+    // Digitiser interfaces only.
+    struct digitiser *dig;
     // The output report an LED update is sending.
     size_t led_report;
     bool led_busy;
@@ -614,6 +662,10 @@ static void process_pointer(
          || (f->flags & TENDRIL_HID_CONSTANT) != 0 || game_controller(f->application)) {
             continue;
         }
+        // process_digitiser() reads digitisers.
+        if ((f->application >> 16) == TENDRIL_HID_PAGE_DIGITIZER) {
+            continue;
+        }
         if ((f->flags & TENDRIL_HID_VARIABLE) == 0) {
             uint32_t buttons = array_buttons(hid, f);
             if (buttons == 0) {
@@ -846,6 +898,353 @@ static void process_controls(
     }
 }
 
+// Digitisers
+
+// Whether an application is a digitiser's, of the digitiser page but for
+// Device Configuration, which only sets the others up.
+static bool is_digitiser(uint32_t application) {
+    return (application >> 16) == TENDRIL_HID_PAGE_DIGITIZER
+        && application != DIG_DEVICE_CONFIGURATION;
+}
+
+// The transducer collection, Stylus, Puck, or Finger, that encloses a
+// collection, or SIZE_MAX (HID Usage Tables 1.7, 16.2).
+static size_t transducer(const struct tendril_hid_report_desc *rd, size_t collection) {
+    for (size_t c = collection; c < rd->num_collections; c = rd->collections[c].parent) {
+        uint32_t usage = rd->collections[c].usage;
+        if (usage == DIG_STYLUS || usage == DIG_PUCK || usage == DIG_FINGER) {
+            return c;
+        }
+    }
+    return SIZE_MAX;
+}
+
+static bool contact_usage(uint32_t usage) {
+    switch (usage) {
+        case GD_USAGE(0x30):
+        case GD_USAGE(0x31):
+        case DIG_TIP_PRESSURE:
+        case DIG_IN_RANGE:
+        case DIG_TOUCH:
+        case DIG_INVERT:
+        case DIG_TIP_SWITCH:
+        case DIG_BARREL_SWITCH:
+        case DIG_ERASER:
+        case DIG_TOUCH_VALID:
+        case DIG_WIDTH:
+        case DIG_HEIGHT:
+        case DIG_CONTACT_IDENTIFIER:
+        case DIG_SECONDARY_BARREL_SWITCH: {
+            return true;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+// The contact of the report being read that the transducer collection `key`
+// gives, numbered in the order they come, or SIZE_MAX once there are too many.
+static size_t contact_slot(struct digitiser *dig, size_t *count, size_t key) {
+    for (size_t i = 0; i < *count; i++) {
+        if (dig->keys[i] == key) {
+            return i;
+        }
+    }
+    if (*count == TENDRIL_HID_MAX_CONTACTS) {
+        return SIZE_MAX;
+    }
+    size_t i = (*count)++;
+    memset(&dig->contacts[i], 0, sizeof(struct tendril_hid_contact));
+    dig->keys[i] = key;
+    dig->seen[i] = 0;
+    return i;
+}
+
+static void contact_value(
+    struct digitiser *dig,
+    size_t slot,
+    const struct tendril_hid_field *f,
+    uint32_t usage,
+    int32_t v
+) {
+    struct tendril_hid_contact *c = &dig->contacts[slot];
+    uint32_t flag = 0;
+    switch (usage) {
+        case GD_USAGE(0x30): {
+            c->x = v;
+            c->x_min = f->logical_min;
+            c->x_max = f->logical_max;
+            c->flags |= TENDRIL_HID_CONTACT_POSITION;
+            break;
+        }
+        case GD_USAGE(0x31): {
+            c->y = v;
+            c->y_min = f->logical_min;
+            c->y_max = f->logical_max;
+            c->flags |= TENDRIL_HID_CONTACT_POSITION;
+            break;
+        }
+        case DIG_TIP_PRESSURE: {
+            c->pressure = v;
+            c->pressure_min = f->logical_min;
+            c->pressure_max = f->logical_max;
+            c->flags |= TENDRIL_HID_CONTACT_PRESSURE;
+            break;
+        }
+        case DIG_WIDTH: {
+            c->width = v;
+            c->flags |= TENDRIL_HID_CONTACT_SIZE;
+            break;
+        }
+        case DIG_HEIGHT: {
+            c->height = v;
+            c->flags |= TENDRIL_HID_CONTACT_SIZE;
+            break;
+        }
+        case DIG_CONTACT_IDENTIFIER: {
+            c->id = (uint32_t)v;
+            dig->seen[slot] |= SEEN_IDENTIFIER;
+            break;
+        }
+        case DIG_IN_RANGE: {
+            dig->seen[slot] |= SEEN_IN_RANGE;
+            flag = TENDRIL_HID_CONTACT_IN_RANGE;
+            break;
+        }
+        case DIG_TOUCH_VALID: {
+            dig->seen[slot] |= SEEN_VALID;
+            flag = TENDRIL_HID_CONTACT_CONFIDENT;
+            break;
+        }
+        // HID Usage Tables 1.7, 16.3.1: Touch is to a touch pad what Tip
+        // Switch is to a pen.
+        case DIG_TIP_SWITCH:
+        case DIG_TOUCH: {
+            flag = TENDRIL_HID_CONTACT_TIP;
+            break;
+        }
+        case DIG_BARREL_SWITCH: {
+            flag = TENDRIL_HID_CONTACT_BARREL;
+            break;
+        }
+        case DIG_SECONDARY_BARREL_SWITCH: {
+            flag = TENDRIL_HID_CONTACT_SECONDARY_BARREL;
+            break;
+        }
+        case DIG_ERASER: {
+            flag = TENDRIL_HID_CONTACT_ERASER;
+            break;
+        }
+        case DIG_INVERT: {
+            flag = TENDRIL_HID_CONTACT_INVERT;
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+    if (v != 0) {
+        c->flags |= flag;
+    }
+}
+
+// Fills in what the device did not say of a contact: In Range from Tip Switch,
+// Touch Valid as valid, and its place in its frame as its identifier.
+static void contact_defaults(struct tendril_hid_contact *c, uint8_t seen, size_t place) {
+    if ((seen & SEEN_IN_RANGE) == 0 && (c->flags & TENDRIL_HID_CONTACT_TIP) != 0) {
+        c->flags |= TENDRIL_HID_CONTACT_IN_RANGE;
+    }
+    if ((seen & SEEN_VALID) == 0) {
+        c->flags |= TENDRIL_HID_CONTACT_CONFIDENT;
+    }
+    if ((seen & SEEN_IDENTIFIER) == 0) {
+        c->id = (uint32_t)place;
+    }
+}
+
+// Without a digitiser callback, a digitiser but a touch pad points: the first
+// contact in range gives the position, and its tip and barrel switches buttons
+// 1 to 3, besides the digitiser's own buttons.
+static void digitiser_pointer(
+    struct tendril_hid *hid,
+    const struct tendril_hid_contact *contacts,
+    size_t count,
+    uint32_t buttons
+) {
+    struct tendril_hid_pointer_event ev = hid->pointer;
+    ev.dx = 0;
+    ev.dy = 0;
+    ev.wheel = 0;
+    ev.pan = 0;
+    ev.absolute = false;
+    ev.buttons = buttons;
+    for (size_t i = 0; i < count; i++) {
+        const struct tendril_hid_contact *c = &contacts[i];
+        if ((c->flags & TENDRIL_HID_CONTACT_IN_RANGE) == 0
+         || (c->flags & TENDRIL_HID_CONTACT_POSITION) == 0) {
+            continue;
+        }
+        ev.absolute = true;
+        ev.x = c->x;
+        ev.y = c->y;
+        ev.x_min = c->x_min;
+        ev.x_max = c->x_max;
+        ev.y_min = c->y_min;
+        ev.y_max = c->y_max;
+        if ((c->flags & TENDRIL_HID_CONTACT_TIP) != 0) {
+            ev.buttons |= (uint32_t)1 << 0;
+        }
+        if ((c->flags & TENDRIL_HID_CONTACT_BARREL) != 0) {
+            ev.buttons |= (uint32_t)1 << 1;
+        }
+        if ((c->flags & TENDRIL_HID_CONTACT_SECONDARY_BARREL) != 0) {
+            ev.buttons |= (uint32_t)1 << 2;
+        }
+        break;
+    }
+    hid->pointer = ev;
+    if (hid_callbacks->pointer != NULL) {
+        hid_callbacks->pointer(hid, &ev);
+    }
+}
+
+static void digitiser_event(
+    struct tendril_hid *hid,
+    uint32_t application,
+    const struct tendril_hid_contact *contacts,
+    size_t count,
+    uint32_t buttons
+) {
+    struct digitiser *dig = hid->dig;
+    bool held = buttons != 0;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t down = TENDRIL_HID_CONTACT_TIP | TENDRIL_HID_CONTACT_IN_RANGE;
+        held = held || (contacts[i].flags & down) != 0;
+    }
+    size_t h = 0;
+    while (h < dig->num_held && dig->held[h] != application) {
+        h++;
+    }
+    if (held && h == dig->num_held && h < MAX_DIGITISERS) {
+        dig->held[dig->num_held++] = application;
+    } else if (!held && h < dig->num_held) {
+        dig->held[h] = dig->held[--dig->num_held];
+    }
+
+    if (hid_callbacks->digitiser != NULL) {
+        struct tendril_hid_digitiser_event ev;
+        ev.application = application;
+        ev.contacts = contacts;
+        ev.num_contacts = count;
+        ev.buttons = buttons;
+        hid_callbacks->digitiser(hid, &ev);
+    } else if (application != DIG_TOUCH_PAD) {
+        digitiser_pointer(hid, contacts, count, buttons);
+    }
+}
+
+static void process_digitiser(
+    struct tendril_hid *hid,
+    uint8_t id,
+    const uint8_t *data,
+    size_t size
+) {
+    const struct tendril_hid_report_desc *rd = hid->rd;
+    struct digitiser *dig = hid->dig;
+    uint32_t application = 0;
+    for (size_t i = 0; i < rd->num_fields && application == 0; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        if (f->type == TENDRIL_HID_INPUT && f->report_id == id && is_digitiser(f->application)) {
+            application = f->application;
+        }
+    }
+    if (application == 0) {
+        return;
+    }
+
+    size_t count = 0;
+    uint32_t buttons = 0;
+    bool counted = false;
+    size_t contact_count = 0;
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        if (f->type != TENDRIL_HID_INPUT || f->report_id != id
+         || (f->flags & TENDRIL_HID_CONSTANT) != 0 || f->application != application) {
+            continue;
+        }
+        if ((f->flags & TENDRIL_HID_VARIABLE) == 0) {
+            for (size_t e = 0; e < f->count; e++) {
+                uint32_t usage = tendril_hid_array_usage(
+                    f, tendril_hid_field_get(f, data, size, e)
+                );
+                size_t n = button_number(hid, usage);
+                if (n != 0) {
+                    buttons |= (uint32_t)1 << (n - 1);
+                }
+            }
+            continue;
+        }
+        size_t key = transducer(rd, f->collection);
+        for (size_t e = 0; e < f->count; e++) {
+            uint32_t usage = tendril_hid_field_usage(f, e);
+            int32_t v = tendril_hid_field_get(f, data, size, e);
+            if (is_null(f, v)) {
+                continue;
+            }
+            size_t n = button_number(hid, usage);
+            if (n != 0) {
+                if (v != 0) {
+                    buttons |= (uint32_t)1 << (n - 1);
+                }
+                continue;
+            }
+            if (usage == DIG_CONTACT_COUNT) {
+                counted = true;
+                contact_count = v > 0 ? (size_t)v : 0;
+                continue;
+            }
+            if (!contact_usage(usage)) {
+                continue;
+            }
+            size_t slot = contact_slot(dig, &count, key);
+            if (slot != SIZE_MAX) {
+                contact_value(dig, slot, f, usage, v);
+            }
+        }
+    }
+
+    if (!counted) {
+        for (size_t i = 0; i < count; i++) {
+            contact_defaults(&dig->contacts[i], dig->seen[i], i);
+        }
+        digitiser_event(hid, application, dig->contacts, count, buttons);
+        return;
+    }
+    // A Contact Count other than 0 starts a frame of that many contacts, which
+    // the reports after it, with a count of 0, go on with where it holds more
+    // contacts than a report does; a count of 0 with no frame going on is a
+    // frame without contacts.
+    if (contact_count != 0) {
+        dig->num_frame = 0;
+        dig->remaining = contact_count;
+        dig->frame_buttons = 0;
+    }
+    size_t valid = MIN(count, dig->remaining);
+    dig->remaining -= valid;
+    dig->frame_buttons |= buttons;
+    for (size_t i = 0; i < valid && dig->num_frame < TENDRIL_HID_MAX_CONTACTS; i++) {
+        size_t place = dig->num_frame++;
+        dig->frame[place] = dig->contacts[i];
+        contact_defaults(&dig->frame[place], dig->seen[i], place);
+    }
+    if (dig->remaining == 0) {
+        digitiser_event(hid, application, dig->frame, dig->num_frame, dig->frame_buttons);
+        dig->num_frame = 0;
+        dig->frame_buttons = 0;
+    }
+}
+
 // Releases what the device still holds down, as it reports nothing more.
 static void release_all(struct tendril_hid *hid) {
     for (size_t k = 0; k < 256; k++) {
@@ -857,6 +1256,9 @@ static void release_all(struct tendril_hid *hid) {
         }
     }
     hid->modifiers = 0;
+    while (hid->dig != NULL && hid->dig->num_held != 0) {
+        digitiser_event(hid, hid->dig->held[hid->dig->num_held - 1], NULL, 0, 0);
+    }
     while (hid->num_controls != 0) {
         uint32_t usage = hid->controls[--hid->num_controls];
         if (hid_callbacks->control != NULL) {
@@ -934,6 +1336,9 @@ static void in_done(struct tendril_transfer *xfer) {
             }
             if (hid_callbacks->control != NULL) {
                 process_controls(hid, id, data, size);
+            }
+            if (hid->dig != NULL) {
+                process_digitiser(hid, id, data, size);
             }
             break;
         }
@@ -1016,7 +1421,13 @@ static uint32_t classify(const struct tendril_hid_report_desc *rd) {
                 break;
             }
             default: {
-                if ((f->application >> 16) == TENDRIL_HID_PAGE_DIGITIZER) {
+                if (!is_digitiser(f->application)) {
+                    break;
+                }
+                kinds |= TENDRIL_HID_DIGITISER;
+                // Its contacts point, but for those of a touch pad, which
+                // points through its mouse application.
+                if (f->application != DIG_TOUCH_PAD) {
                     kinds |= TENDRIL_HID_ABSOLUTE;
                 }
                 break;
@@ -1049,9 +1460,16 @@ static void hid_ready(struct tendril_hid *hid) {
         hid->stopped = true;
         return;
     }
+    if ((hid->kinds & TENDRIL_HID_DIGITISER) != 0) {
+        hid->dig = tendril_zalloc(sizeof(struct digitiser));
+        if (hid->dig == NULL) {
+            hid->stopped = true;
+            return;
+        }
+    }
     hid->step = STEP_RUNNING;
     LOG_INFO(
-        "HID: interface %u ready:%s%s%s%s%s%s%s",
+        "HID: interface %u ready:%s%s%s%s%s%s%s%s",
         hid->intf->number,
         (hid->kinds & TENDRIL_HID_KEYBOARD) != 0 ? " keyboard" : "",
         (hid->kinds & TENDRIL_HID_MOUSE) != 0 ? " mouse" : "",
@@ -1059,6 +1477,7 @@ static void hid_ready(struct tendril_hid *hid) {
         (hid->kinds & TENDRIL_HID_GAMEPAD) != 0 ? " gamepad" : "",
         (hid->kinds & TENDRIL_HID_CONSUMER) != 0 ? " consumer" : "",
         (hid->kinds & TENDRIL_HID_SYSTEM) != 0 ? " system" : "",
+        (hid->kinds & TENDRIL_HID_DIGITISER) != 0 ? " digitiser" : "",
         hid->boot ? " (boot protocol)" : ""
     );
     if (hid_callbacks->attach != NULL) {
@@ -1347,6 +1766,7 @@ static void hid_disconnect(struct tendril_interface *intf) {
     tendril_hid_free(hid->rd);
     tendril_free(hid->desc_buf, hid->desc_len);
     tendril_free(hid->in_buf, hid->in_size);
+    tendril_free(hid->dig, sizeof(struct digitiser));
     tendril_free(hid, sizeof(struct tendril_hid));
 }
 

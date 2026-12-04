@@ -206,6 +206,66 @@ struct tendril_hid;
 #define TENDRIL_HID_GAMEPAD 0x08
 #define TENDRIL_HID_CONSUMER 0x10
 #define TENDRIL_HID_SYSTEM 0x20
+// Pens, touch screens, touch pads, and other digitisers (HID Usage Tables 1.7,
+// 16.1).
+#define TENDRIL_HID_DIGITISER 0x40
+
+// The most contacts a digitiser event gives.
+#define TENDRIL_HID_MAX_CONTACTS 16
+
+// Digitiser contacts: the transducer touches the surface (Tip Switch, or
+// Touch), is in range (In Range, or touching where the digitiser has no In
+// Range), is meant rather than a palm (Touch Valid, or always where the
+// digitiser has no Touch Valid), and its switches.
+#define TENDRIL_HID_CONTACT_TIP 0x001
+#define TENDRIL_HID_CONTACT_IN_RANGE 0x002
+#define TENDRIL_HID_CONTACT_CONFIDENT 0x004
+#define TENDRIL_HID_CONTACT_BARREL 0x008
+#define TENDRIL_HID_CONTACT_SECONDARY_BARREL 0x010
+#define TENDRIL_HID_CONTACT_ERASER 0x020
+#define TENDRIL_HID_CONTACT_INVERT 0x040
+// The members of a contact the digitiser gives: its position, its pressure,
+// and its width and height.
+#define TENDRIL_HID_CONTACT_POSITION 0x100
+#define TENDRIL_HID_CONTACT_PRESSURE 0x200
+#define TENDRIL_HID_CONTACT_SIZE 0x400
+
+// A transducer on a digitiser: a pen, a puck, or a finger.
+struct tendril_hid_contact {
+    // Contact Identifier, or the contact's place in its event where the
+    // digitiser has none.
+    uint32_t id;
+    // TENDRIL_HID_CONTACT_*
+    uint32_t flags;
+    // X and Y, in [x_min, x_max] and [y_min, y_max].
+    int32_t x;
+    int32_t y;
+    int32_t x_min;
+    int32_t x_max;
+    int32_t y_min;
+    int32_t y_max;
+    // Tip Pressure, in [pressure_min, pressure_max].
+    int32_t pressure;
+    int32_t pressure_min;
+    int32_t pressure_max;
+    // Width and Height, as the digitiser gives them.
+    int32_t width;
+    int32_t height;
+};
+
+struct tendril_hid_digitiser_event {
+    // The application, such as TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_DIGITIZER,
+    // 0x04) for a touch screen.
+    uint32_t application;
+    // The contacts the digitiser detects, all of them, though they may have
+    // come in several reports; one missing from an event is gone. May be NULL
+    // where num_contacts is 0.
+    const struct tendril_hid_contact *contacts;
+    size_t num_contacts;
+    // The application's buttons, such as those of a touch pad: bit n is button
+    // n + 1.
+    uint32_t buttons;
+};
 
 struct tendril_hid_pointer_event {
     int32_t dx;
@@ -243,6 +303,10 @@ struct tendril_hid_callbacks {
     // one of the Consumer page, such as a volume or media key, or one of the
     // Generic Desktop page's system controls, such as System Sleep.
     void (*control)(struct tendril_hid *hid, uint32_t usage, bool pressed);
+    // A digitiser's contacts and buttons. Without this callback, digitisers
+    // but touch pads give pointer events instead, from their first contact in
+    // range.
+    void (*digitiser)(struct tendril_hid *hid, const struct tendril_hid_digitiser_event *ev);
 };
 
 // Use the boot protocol on keyboards and mice that support it.
