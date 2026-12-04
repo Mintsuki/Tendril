@@ -136,6 +136,11 @@ struct tendril_serial {
     uint8_t intr_buf[64];
     bool intr_idle;
     size_t intr_errors;
+    // CDC ACM: the notification gathered so far, and what remains to skip of
+    // one too long to keep.
+    uint8_t notify_buf[16];
+    size_t notify_len;
+    size_t notify_skip;
     struct tendril_timer timer;
     bool poll_queued;
     struct tendril_list ops;

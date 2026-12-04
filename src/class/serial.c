@@ -365,6 +365,8 @@
 #define ACM_SET_CONTROL_LINE_STATE 0x22
 #define ACM_SEND_BREAK 0x23
 #define ACM_SERIAL_STATE 0x20
+#define ACM_NOTIFY_HEADER_LEN 8
+#define ACM_SERIAL_STATE_LEN 10
 #define ACM_ABSTRACT_STATE 0x01
 #define ACM_DATA_MULTIPLEXED 0x0002
 #define ANY 0xffff
@@ -2236,6 +2238,54 @@ static void rx_submit(struct tendril_serial *port, size_t i) {
 
 // Status from the interrupt endpoint
 
+// Handles the CDC ACM notifications gathered whole, each a header, then
+// wLength bytes of data: for SerialState, two bytes laid out as the status
+// bits here (CDC PSTN 1.2, 6.5.4).
+static void acm_notify_drain(struct tendril_serial *port) {
+    size_t pos = 0;
+
+    while (port->notify_len - pos >= ACM_NOTIFY_HEADER_LEN && !port->stopped) {
+        const uint8_t *n = port->notify_buf + pos;
+        size_t total = ACM_NOTIFY_HEADER_LEN + ((size_t)n[6] | (size_t)n[7] << 8);
+        size_t have = port->notify_len - pos;
+        if (total > sizeof(port->notify_buf)) {
+            port->notify_skip = total - have;
+            pos = port->notify_len;
+            break;
+        }
+        if (have < total) {
+            break;
+        }
+        if (n[1] == ACM_SERIAL_STATE && total >= ACM_SERIAL_STATE_LEN) {
+            tendril_serial_status_update(port, n[8] & (uint32_t)0x7f);
+        }
+        pos += total;
+    }
+    memmove(port->notify_buf, port->notify_buf + pos, port->notify_len - pos);
+    port->notify_len -= pos;
+}
+
+// A notification may span transfers, as SerialState's 10 bytes do on an
+// endpoint of 8-byte packets, and a transfer may carry several.
+static void acm_notify_input(struct tendril_serial *port, const uint8_t *data, size_t len) {
+    size_t off = 0;
+
+    while (off < len && !port->stopped) {
+        size_t n;
+        if (port->notify_skip != 0) {
+            n = MIN(port->notify_skip, len - off);
+            port->notify_skip -= n;
+            off += n;
+            continue;
+        }
+        n = MIN(sizeof(port->notify_buf) - port->notify_len, len - off);
+        memcpy(port->notify_buf + port->notify_len, data + off, n);
+        port->notify_len += n;
+        off += n;
+        acm_notify_drain(port);
+    }
+}
+
 static void intr_submit(struct tendril_serial *port);
 
 static void intr_done(struct tendril_transfer *xfer) {
@@ -2244,6 +2294,10 @@ static void intr_done(struct tendril_transfer *xfer) {
     const uint8_t *b = port->intr_buf;
     size_t n = xfer->actual;
 
+    if (st != TENDRIL_OK && st != TENDRIL_ERR_SHORT) {
+        port->notify_len = 0;
+        port->notify_skip = 0;
+    }
     if (port->stopped || st == TENDRIL_ERR_NO_DEVICE
      || st == TENDRIL_ERR_CANCELLED) {
         return;
@@ -2261,10 +2315,11 @@ static void intr_done(struct tendril_transfer *xfer) {
     port->intr_errors = 0;
     switch (port->kind) {
         case TENDRIL_SERIAL_ACM: {
-            // A notification header, then for SerialState two bytes laid out
-            // as the status bits here.
-            if (n >= 10 && b[1] == ACM_SERIAL_STATE) {
-                tendril_serial_status_update(port, b[8] & (uint32_t)0x7f);
+            acm_notify_input(port, b, n);
+            // A short packet ends any notification left partial.
+            if (n < xfer->length) {
+                port->notify_len = 0;
+                port->notify_skip = 0;
             }
             break;
         }
