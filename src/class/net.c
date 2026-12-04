@@ -801,11 +801,20 @@ static int hex_value(char c) {
     return -1;
 }
 
+// Whether a station address can be one: unicast, and not all zeros.
+static bool mac_usable(const uint8_t mac[static MAC_LEN]) {
+    uint8_t any = 0;
+
+    for (size_t i = 0; i < MAC_LEN; i++) {
+        any = (uint8_t)(any | mac[i]);
+    }
+    return any != 0 && (mac[0] & 1) == 0;
+}
+
 // iMACAddress: 12 hexadecimal digits, most significant nibble first (CDC ECM
 // 1.2, 5.4).
 static bool parse_mac(struct tendril_net *net) {
     uint8_t mac[MAC_LEN];
-    uint8_t any = 0;
 
     net->mac_str[MAC_STRING_SIZE - 1] = '\0';
     if (tendril_strlen(net->mac_str) != 2 * MAC_LEN) {
@@ -818,9 +827,8 @@ static bool parse_mac(struct tendril_net *net) {
             return false;
         }
         mac[i] = (uint8_t)(hi << 4 | lo);
-        any = (uint8_t)(any | mac[i]);
     }
-    if (any == 0 || (mac[0] & 1) != 0) {
+    if (!mac_usable(mac)) {
         return false;
     }
     memcpy(net->mac, mac, MAC_LEN);
@@ -2892,13 +2900,13 @@ static void rndis_frame_answer(
     rndis_query_step(net, OID_802_3_MAXIMUM_LIST_SIZE, rndis_list_answer);
 }
 
-// An answer of exactly 6 bytes is the station address.
+// An answer of exactly 6 bytes is the station address, where it can be one.
 static bool rndis_take_mac(struct tendril_net *net, int status, const uint8_t *msg, size_t len) {
     const uint8_t *data;
     size_t data_len;
 
     if (status != TENDRIL_OK || !rndis_query_data(msg, len, &data, &data_len)
-     || data_len != MAC_LEN) {
+     || data_len != MAC_LEN || !mac_usable(data)) {
         return false;
     }
     memcpy(net->mac, data, MAC_LEN);
