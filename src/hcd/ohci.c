@@ -155,8 +155,11 @@
 #define RHA_NDP_MASK ((uint32_t)0xff)
 #define RHA_PSM ((uint32_t)1 << 8)
 #define RHA_NPS ((uint32_t)1 << 9)
+#define RHA_OCPM ((uint32_t)1 << 11)
 #define RHA_NOCP ((uint32_t)1 << 12)
+#define RHS_OCI ((uint32_t)1 << 1)
 #define RHS_LPSC ((uint32_t)1 << 16)
+#define RHS_OCIC ((uint32_t)1 << 17)
 
 // Port status: each read bit doubles as a write-one command, as noted.
 #define PS_CCS ((uint32_t)1 << 0)
@@ -310,6 +313,8 @@ struct ohci {
     size_t num_ports;
     bool per_port_power;
     bool no_power_switching;
+    // The over-current is the whole root hub's, in HcRhStatus.
+    bool global_over_current;
     struct ohci_hcca *hcca;
     uint64_t hcca_dma;
     struct ohci_ed *control_head;
@@ -1583,7 +1588,10 @@ static void ohci_port_status(struct tendril_hc *hc, uint8_t port, struct tendril
     if ((ps & PS_PSS) != 0) {
         st->status |= TENDRIL_PORT_STAT_SUSPEND;
     }
-    if ((ps & PS_POCI) != 0) {
+    // Reported for the whole root hub, the over-current is in HcRhStatus, and
+    // the ports' own bits stay 0 (OHCI 1.0a, 7.4.3 and 7.4.4).
+    uint32_t rhs = o->global_over_current ? reg_read(hc, REG_RH_STATUS) : 0;
+    if ((ps & PS_POCI) != 0 || (rhs & RHS_OCI) != 0) {
         st->status |= TENDRIL_PORT_STAT_OVER_CURRENT;
     }
     if ((ps & PS_PRS) != 0 || o->resetting[i]) {
@@ -1604,7 +1612,7 @@ static void ohci_port_status(struct tendril_hc *hc, uint8_t port, struct tendril
     if ((ps & PS_PSSC) != 0) {
         st->change |= TENDRIL_PORT_STAT_C_SUSPEND;
     }
-    if ((ps & PS_OCIC) != 0) {
+    if ((ps & PS_OCIC) != 0 || (rhs & RHS_OCIC) != 0) {
         st->change |= TENDRIL_PORT_STAT_C_OVER_CURRENT;
     }
     if ((ps & PS_PRSC) != 0 && !o->resetting[i]) {
@@ -1679,6 +1687,9 @@ static int ohci_port_clear_feature(struct tendril_hc *hc, uint8_t port, int feat
             break;
         }
         case TENDRIL_PORT_FEAT_C_OVER_CURRENT: {
+            if (ohci_of(hc)->global_over_current) {
+                reg_write(hc, REG_RH_STATUS, RHS_OCIC);
+            }
             bit = PS_OCIC;
             break;
         }
@@ -1938,6 +1949,7 @@ static int ohci_start(struct tendril_hc *hc) {
     tendril_delay_us(5000);
     reg_write(hc, REG_RH_DESC_A, desca);
     o->no_power_switching = (desca & RHA_NPS) != 0;
+    o->global_over_current = (desca & (RHA_NOCP | RHA_OCPM)) == 0;
     o->per_port_power = !o->no_power_switching && (desca & RHA_PSM) != 0;
 
     // The AMD-756 may report no ports at first; FreeBSD's ohci_controller_init
