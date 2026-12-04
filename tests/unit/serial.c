@@ -2854,6 +2854,44 @@ out:
 
 // Embedders
 
+// A driver that never lets the interface beside the function be suspended.
+static bool refusing;
+
+static bool refuser_probe(struct tendril_interface *intf) {
+    return refusing
+        && tendril_interface_descriptor(intf)->interface_class == TENDRIL_CLASS_VENDOR;
+}
+
+static bool refuser_suspend(struct tendril_interface *intf) {
+    (void)intf;
+    return false;
+}
+
+static struct tendril_driver refuser = {
+    .name = "refuser",
+    .probe = refuser_probe,
+    .suspend = refuser_suspend
+};
+
+// The port, asked first, is resumed with its reads still in flight.
+static void suspend_refused(void) {
+    model_serial_init(&sm, MODEL_SERIAL_ACM, MODEL_SERIAL_EXTRA_AFTER, FS);
+    refusing = true;
+    tendril_driver_register(&refuser);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    struct op s = { 0 };
+    if (CHECK(ps->port != NULL)) {
+        struct tendril_device *dev = tendril_serial_device(ps->port);
+        CHECK(tendril_device_suspend(dev, false, op_done, &s) == TENDRIL_ERR_BUSY);
+        model_serial_receive(&sm, 0, "hello", 5);
+        fake_hc_run(hc, 100);
+        CHECK(ps->rx_len == 5);
+    }
+    stop(hc);
+    refusing = false;
+}
+
 static void bare_callbacks(void) {
     // An embedder taking neither data nor status.
     static const struct tendril_serial_callbacks bare = {
@@ -2972,6 +3010,7 @@ static const struct check_case cases[] = {
     { "suspend_resume", suspend_resume },
     { "suspend_cp210x", suspend_cp210x },
     { "suspend_system", suspend_system },
+    { "suspend_refused", suspend_refused },
     { "bare_callbacks", bare_callbacks },
     // Late, as it registers the other class drivers too.
     { "exercise_tape", exercise_tape },

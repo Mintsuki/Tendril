@@ -2295,6 +2295,10 @@ static void rx_done(struct tendril_transfer *xfer) {
 static void rx_start(struct tendril_serial *port) {
     port->rx_idle = 0;
     for (size_t i = 0; i < RX_BUFS && !port->stopped; i++) {
+        // One left in flight by a suspend that failed goes on by itself.
+        if (!tendril_transfer_done(&port->rx[i])) {
+            continue;
+        }
         if (port->rx_paused) {
             port->rx_idle |= (uint32_t)1 << i;
         } else {
@@ -3029,7 +3033,7 @@ static void serial_resume(struct tendril_interface *intf) {
     }
     port->intr_idle = false;
     rx_start(port);
-    if (port->intr_ep != NULL && !port->stopped) {
+    if (port->intr_ep != NULL && !port->stopped && tendril_transfer_done(&port->intr)) {
         intr_submit(port);
     }
     if (port->kind == TENDRIL_SERIAL_CP210X && !port->stopped) {
