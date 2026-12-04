@@ -2118,7 +2118,10 @@ static void ehci_port_status(struct tendril_hc *hc, uint8_t port, struct tendril
     st->change = 0;
     st->speed = TENDRIL_SPEED_HIGH;
     if ((sc & PORT_PO) != 0) {
-        // Owned by a companion: absent here.
+        // Owned by a companion: absent here, with its power the companion's to
+        // see to, as either controller's port power powers it (EHCI 1.0 Table
+        // 4-3).
+        st->status |= TENDRIL_PORT_STAT_POWER;
         if (e->reset_changed[i]) {
             st->change |= TENDRIL_PORT_STAT_C_RESET;
         }
