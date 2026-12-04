@@ -397,7 +397,7 @@ are macros used with `int` too.
 | `TENDRIL_ERR_SHORT` | A short packet on a transfer with `TENDRIL_XFER_SHORT_NOT_OK` |
 | `TENDRIL_ERR_BANDWIDTH` | Not enough periodic bandwidth for the endpoints (xHCI) |
 | `TENDRIL_ERR_MISSED` | An isochronous frame that cannot be, or was not, served |
-| `TENDRIL_ERR_CONTROLLER` | The controller reported an internal error or stopped answering commands (xHCI) |
+| `TENDRIL_ERR_CONTROLLER` | The controller rejected a command or transfer, stopped answering commands, or failed with the transfer under way (xHCI) |
 | `TENDRIL_ERR_PROTOCOL` | The device answered with something malformed |
 | `TENDRIL_ERR_NO_MEDIUM` | Mass storage: no medium |
 | `TENDRIL_ERR_MEDIUM_CHANGED` | Mass storage: the medium changed under the request |
@@ -624,7 +624,7 @@ is held.
 | `struct tendril_interface *tendril_device_find_interface(dev, uint8_t number)` | The interface with `bInterfaceNumber` `number`, or NULL |
 | `bool tendril_device_suspended(dev)` | Whether it is suspended |
 | `bool tendril_device_can_wake(dev)` | Whether its active configuration supports remote wakeup |
-| `int tendril_device_config_status(dev)` | Why an unconfigured device was left so: `TENDRIL_ERR_NO_POWER` where the port can power none of its configurations, `TENDRIL_ERR_UNSUPPORTED` where it has none usable, or the error SET_CONFIGURATION failed with; `TENDRIL_OK` where it is configured, or was left unconfigured on purpose |
+| `int tendril_device_config_status(dev)` | Why enumeration left a device unconfigured: `TENDRIL_ERR_NO_POWER` where the port cannot power the configuration it would take (see below), `TENDRIL_ERR_UNSUPPORTED` where it has none usable, or the error SET_CONFIGURATION failed with; `TENDRIL_OK` where it is configured, or was left unconfigured on purpose |
 
 The device quirks, from FreeBSD's `sys/dev/usb/quirk/usb_quirk.h`
 (BSD-2-Clause) and meaning the same as there: `TENDRIL_DEV_QUIRK_NO_STRINGS`
@@ -694,6 +694,13 @@ Enumeration follows FreeBSD's `sys/dev/usb/usb_device.c` and `usb_hub.c`
   SET_CONFIGURATION fails again after the device was enumerated anew.
 - A hub chained behind five others, and a bus-powered hub on a bus-powered hub,
   are left unused.
+
+Ports and their devices go through the following too:
+
+- The port of a device that cannot be enumerated in three attempts, or that its
+  hub disables six times, is given up on until the device is unplugged: the
+  drivers' `port_failed` hooks hear of it, and where the port is a hub's with
+  an indicator, it shows amber (USB 2.0 section 11.5.3) until then.
 - A port with an over-current, its own or its hub's, loses its device, and
   nothing is enumerated on it while the over-current lasts. Once it is over,
   the port, which the over-current powered off (USB 2.0 section 11.12.5), is
@@ -1081,8 +1088,9 @@ functions, and their asynchronous calls follow the [conventions](#conventions).
   it gives), and those values. With this callback, a digitiser that has a
   Device Mode (HID Usage Tables 1.7, 16.7) is switched from its mouse
   emulation to report its contacts: to multi-input where they have Contact
-  Identifiers, or 3 on a touch pad whose Device Mode takes it, and to single
-  input otherwise, the other fields of the feature report read with
+  Identifiers, or, on a touch pad whose Device Mode takes it, to 3, which 16.7
+  leaves undefined and Windows' precision touch pads take, and to single input
+  otherwise, the other fields of the feature report read with
   GET_REPORT first. Without it, a digitiser but a touch pad gives pointer
   events instead, its first contact in range as an absolute position and its
   tip, barrel, and secondary barrel switches as buttons 1 to 3, while a touch

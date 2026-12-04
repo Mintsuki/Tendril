@@ -16,8 +16,10 @@ functions.
   - Serial ports: CDC ACM, FTDI, PL2303, CH34x, and CP210x
     (`tendril/serial.h`).
   - Ethernet: CDC ECM, CDC NCM, and RNDIS (`tendril/net.h`).
-- Power management: selective suspend and resume, remote wakeup, and system
-  sleep.
+- Power management: selective suspend and resume, remote wakeup, the suspend
+  of idle devices, and system sleep.
+- Recovery: device resets, restarts of a controller that fails, and power given
+  back to ports after an over-current.
 - An asynchronous core driven by `tendril_hc_poll()`, with synchronous helpers
   for code that would rather wait.
 
