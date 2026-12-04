@@ -89,6 +89,11 @@
 #define F_NO_NOTIFY MODEL_SERIAL_NO_NOTIFY
 #define F_NO_OUT MODEL_SERIAL_NO_OUT
 #define F_SPLIT MODEL_SERIAL_SPLIT
+#define F_RUNT MODEL_SERIAL_RUNT
+#define F_NO_ACM_DESC MODEL_SERIAL_NO_ACM_DESC
+#define F_SHARED MODEL_SERIAL_SHARED_DATA
+#define F_ALT_NO_OUT MODEL_SERIAL_ALT_NO_OUT
+#define F_HIGH MODEL_SERIAL_HIGH_NUMBERS
 
 struct port_seen {
     struct tendril_serial *port;
@@ -118,6 +123,36 @@ static struct model_serial sm;
 static bool in_call;
 static size_t inside;
 static size_t done_count;
+
+// What the receive and status callbacks do besides recording, as an embedder's
+// may: set the lines, receive again, or suspend the device, once.
+#define POKE_NONE 0
+#define POKE_LINES 1
+#define POKE_RECEIVE 2
+#define POKE_SUSPEND 3
+
+static int poke;
+
+static void poke_port(struct tendril_serial *port) {
+    switch (poke) {
+        case POKE_LINES: {
+            (void)tendril_serial_set_lines(port, true, false, NULL, NULL);
+            break;
+        }
+        case POKE_RECEIVE: {
+            tendril_serial_set_receive(port, true);
+            break;
+        }
+        case POKE_SUSPEND: {
+            poke = POKE_NONE;
+            (void)tendril_device_suspend(tendril_serial_device(port), false, NULL, NULL);
+            break;
+        }
+        default: {
+            break;
+        }
+    }
+}
 
 static void on_attach(struct tendril_serial *port) {
     if (seen.attaches < PORTS) {
@@ -151,6 +186,7 @@ static void on_receive(struct tendril_serial *port, const uint8_t *data, size_t 
         ps->pause_at = 0;
         tendril_serial_set_receive(port, false);
     }
+    poke_port(port);
 }
 
 static void on_status(struct tendril_serial *port, uint32_t status) {
@@ -161,6 +197,7 @@ static void on_status(struct tendril_serial *port, uint32_t status) {
     ps->status = status;
     ps->events |= status;
     ps->statuses++;
+    poke_port(port);
 }
 
 static const struct tendril_serial_callbacks callbacks = {
@@ -332,6 +369,7 @@ static struct tendril_hc *start_with(const struct tendril_serial_callbacks *cb) 
     memset(&seen, 0, sizeof(struct seen));
     in_call = false;
     inside = 0;
+    poke = POKE_NONE;
     tendril_serial_register(cb);
     struct tendril_hc *hc = fake_hc_add(1);
     fake_hc_plug(hc, 1, &sm.device);
@@ -355,6 +393,19 @@ static void stop(struct tendril_hc *hc) {
 static void unplug(struct tendril_hc *hc) {
     fake_hc_plug(hc, 1, NULL);
     fake_hc_run(hc, 500);
+}
+
+static bool model_holding(void *ctx) {
+    const struct model_serial *serial = ctx;
+    return serial->held;
+}
+
+// A fault has been hit `hits_wanted` times.
+static size_t hits_wanted;
+
+static bool hits_reached(void *ctx) {
+    const struct model_serial_fault *f = ctx;
+    return f->hits >= hits_wanted;
 }
 
 // The port carrying interface `interface`'s data.
@@ -643,7 +694,11 @@ static void acm_layouts(void) {
         { F_NO_NOTIFY, true, 1, false },
         { F_NOTIFY_8, true, 1, false },
         { F_NO_OUT, false, 0, false },
-        { F_ALT | F_NO_OUT, false, 0, false }
+        { F_ALT | F_NO_OUT, false, 0, false },
+        { F_ALT | F_ALT_NO_OUT, false, 0, false },
+        { F_RUNT, true, 1, false },
+        { F_NO_ACM_DESC, true, 1, false },
+        { F_SHARED, true, 1, false }
     };
     char what[120];
     for (size_t i = 0; i < sizeof(layouts) / sizeof(struct layout); i++) {
@@ -672,7 +727,7 @@ static void acm_layouts(void) {
         if ((l->flags & F_ALT) != 0 && l->attached) {
             CHECK(sm.device.alts[1] == 1);
         }
-        if ((l->flags & F_NO_OUT) != 0) {
+        if ((l->flags & (F_NO_OUT | F_ALT_NO_OUT)) != 0) {
             CHECK(glue_logged("no data endpoints"));
         }
         CHECK_MODEL();
@@ -704,6 +759,7 @@ static void acm_matching(void) {
         { 0x12d1, 0x1001, TENDRIL_CLASS_VENDOR, 0x0f, 0xff, true },
         { 0x12d1, 0x1001, TENDRIL_CLASS_VENDOR, 2, 3, false },
         { 0x0482, 0x0203, TENDRIL_CLASS_VENDOR, 0, 0, true },
+        { 0x0482, 0x0204, TENDRIL_CLASS_VENDOR, 0, 0, false },
         { 0x1199, 0x0218, TENDRIL_CLASS_VENDOR, 0, 0, true }
     };
     char what[120];
@@ -1636,6 +1692,9 @@ static void pl2303_line(void) {
         CHECK(set_lines(hc, ps, false, true) == TENDRIL_OK);
         EXPECT_REQUEST(0x22, 0x0002, 0);
         CHECK(!sm.ports[0].dtr && sm.ports[0].rts);
+        CHECK(set_lines(hc, ps, true, false) == TENDRIL_OK);
+        EXPECT_REQUEST(0x22, 0x0001, 0);
+        CHECK(sm.ports[0].dtr && !sm.ports[0].rts);
         CHECK(set_break(hc, ps, true) == TENDRIL_OK);
         EXPECT_REQUEST(0x23, 0xffff, 0);
         CHECK(sm.ports[0].brk);
@@ -2122,6 +2181,11 @@ static void cp210x_line(void) {
     EXPECT_DATA(0x13, "\x00\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     EXPECT_REQUEST(0x07, 0x0302, 0);
     CHECK(!sm.ports[0].dtr && sm.ports[0].rts && !sm.ports[0].line.rtscts);
+    CHECK(set_lines(hc, ps, true, false) == TENDRIL_OK);
+    EXPECT_REQUEST(0x07, 0x0301, 0);
+    CHECK(configure(hc, ps, 115200, 8, P_NONE, S_1, false) == TENDRIL_OK);
+    EXPECT_DATA(0x13, "\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    CHECK(sm.ports[0].dtr && !sm.ports[0].rts);
 
     CHECK(configure(hc, ps, 1200, 5, P_ODD, S_15, false) == TENDRIL_OK);
     EXPECT_REQUEST(0x03, 0x0511, 0);
@@ -2162,6 +2226,13 @@ static void cp210x_status(void) {
     CHECK(ps->statuses == 2);
     fake_hc_run(hc, 1000);
     CHECK(ps->statuses == 3 && ps->status == DCD);
+    size_t polls = model_serial_count(&sm, 0x08);
+    model_serial_fault_request(&sm, 0x08, MODEL_PENDING)->hold_ms = 600;
+    model_serial_status(&sm, 0, CTS);
+    fake_hc_run(hc, 500);
+    CHECK(model_serial_count(&sm, 0x08) == polls + 1 && ps->statuses == 3);
+    fake_hc_run(hc, 500);
+    CHECK(ps->statuses == 4 && ps->status == CTS);
     CHECK_MODEL();
 out:
     stop(hc);
@@ -2290,6 +2361,17 @@ static void receive_pause(void) {
     tendril_serial_set_receive(ps->port, true);
     fake_hc_run(hc, 200);
     CHECK(ps->rx_len == 3000 && memcmp(ps->rx, data, sizeof(data)) == 0);
+
+    // A read retried while receiving is paused stays idle.
+    model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_IO)->count = 1;
+    model_serial_receive(&sm, 0, "r", 1);
+    fake_hc_run(hc, 5);
+    tendril_serial_set_receive(ps->port, false);
+    fake_hc_run(hc, 100);
+    CHECK(ps->rx_len == 3000);
+    tendril_serial_set_receive(ps->port, true);
+    fake_hc_run(hc, 100);
+    CHECK(ps->rx_len == 3001 && ps->rx[3000] == 'r');
     CHECK_MODEL();
 out:
     stop(hc);
@@ -2313,12 +2395,19 @@ static void receive_faults(void) {
     CHECK(ps->rx_len == 6 && memcmp(ps->rx, "abcdef", 6) == 0);
     CHECK(sm.device.halted == 0);
 
+    // An error that leaves the pipe as it is, and a transfer ending short.
+    model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_PROTOCOL)->count = 1;
+    model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_SHORT)->count = 1;
+    model_serial_receive(&sm, 0, "!", 1);
+    fake_hc_run(hc, 200);
+    CHECK(ps->rx_len == 7 && ps->rx[6] == '!');
+
     // Empty packets, then data, in pieces.
     model_serial_fault_endpoint(&sm, 0x81, TENDRIL_OK)->count = 3;
     sm.ports[0].rx_chunk = 7;
     model_serial_receive(&sm, 0, "0123456789abcdefghij", 20);
     fake_hc_run(hc, 200);
-    CHECK(ps->rx_len == 26 && memcmp(ps->rx + 6, "0123456789abcdefghij", 20) == 0);
+    CHECK(ps->rx_len == 27 && memcmp(ps->rx + 7, "0123456789abcdefghij", 20) == 0);
     sm.ports[0].rx_chunk = 0;
 
     // The halt's clear failing for want of memory is tried again.
@@ -2327,7 +2416,7 @@ static void receive_faults(void) {
     glue_fail_alloc(1);
     fake_hc_run(hc, 300);
     glue_fail_alloc(0);
-    CHECK(ps->rx_len == 29 && memcmp(ps->rx + 26, "ghi", 3) == 0);
+    CHECK(ps->rx_len == 30 && memcmp(ps->rx + 27, "ghi", 3) == 0);
 
     // Errors that never end are given up on.
     model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_IO);
@@ -2349,6 +2438,11 @@ static void interrupt_faults(void) {
     model_serial_status(&sm, 0, DCD);
     fake_hc_run(hc, 300);
     CHECK(ps->status == DCD);
+    model_serial_fault_endpoint(&sm, 0x83, TENDRIL_ERR_PROTOCOL)->count = 1;
+    model_serial_fault_endpoint(&sm, 0x83, TENDRIL_ERR_SHORT)->count = 1;
+    model_serial_status(&sm, 0, RI);
+    fake_hc_run(hc, 300);
+    CHECK(ps->status == RI);
     // The halt's clear failing is tried again.
     model_serial_fault_endpoint(&sm, 0x83, TENDRIL_ERR_IO)->count = 1;
     model_serial_status(&sm, 0, DSR);
@@ -2484,6 +2578,7 @@ out:
 struct sweep {
     int chip;
     int speed;
+    uint32_t flags;
 };
 
 // Each allocation of a plug, a few seconds, and an unplug failing in turn,
@@ -2492,7 +2587,7 @@ static void sweep_allocations(const struct sweep *chips, size_t count) {
     char what[80];
     for (size_t c = 0; c < count; c++) {
         for (size_t n = 1; n <= 120; n++) {
-            model_serial_init(&sm, chips[c].chip, 0, chips[c].speed);
+            model_serial_init(&sm, chips[c].chip, chips[c].flags, chips[c].speed);
             model_serial_receive(&sm, 0, "sweep", 5);
             memset(&seen, 0, sizeof(struct seen));
             tendril_serial_register(&callbacks);
@@ -2520,22 +2615,22 @@ static void sweep_allocations(const struct sweep *chips, size_t count) {
 
 static void alloc_sweep(void) {
     static const struct sweep chips[] = {
-        { MODEL_SERIAL_FT232R, FS },
-        { MODEL_SERIAL_PL2303_TA, FS },
-        { MODEL_SERIAL_CH341, FS },
-        { MODEL_SERIAL_CP2102, FS }
+        { MODEL_SERIAL_FT232R, FS, 0 },
+        { MODEL_SERIAL_PL2303_TA, FS, 0 },
+        { MODEL_SERIAL_CH341, FS, 0 },
+        { MODEL_SERIAL_CP2102, FS, 0 }
     };
     sweep_allocations(chips, sizeof(chips) / sizeof(struct sweep));
 }
 
-// Devices of several interfaces, last, as a free of the wrong size that a
-// failure there may bring aborts the run.
+// Devices of several interfaces, and data endpoints in an alternate setting.
 static void alloc_sweep_multi(void) {
     static const struct sweep chips[] = {
-        { MODEL_SERIAL_ACM, FS },
-        { MODEL_SERIAL_FT2232H, HS },
-        { MODEL_SERIAL_CH343, FS },
-        { MODEL_SERIAL_CP2105, FS }
+        { MODEL_SERIAL_ACM, FS, 0 },
+        { MODEL_SERIAL_ACM, FS, F_ALT },
+        { MODEL_SERIAL_FT2232H, HS, 0 },
+        { MODEL_SERIAL_CH343, FS, 0 },
+        { MODEL_SERIAL_CP2105, FS, 0 }
     };
     sweep_allocations(chips, sizeof(chips) / sizeof(struct sweep));
 }
@@ -2917,6 +3012,520 @@ out:
     stop(hc);
 }
 
+// Layouts and statuses
+
+static void acm_neighbours(void) {
+    // Without Call Management and Union descriptors, a neighbour of the CDC
+    // data class but of another subclass is no data interface, and of two data
+    // interfaces, the one after is taken.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, F_BEFORE | F_NO_CM | F_NO_UNION, FS);
+    model_serial_set_extra(&sm, TENDRIL_CLASS_CDC_DATA, 1);
+    struct tendril_hc *hc = start();
+    CHECK(seen.attaches == 1 && port_on(2) != NULL);
+    CHECK_MODEL();
+    stop(hc);
+    model_serial_init(&sm, MODEL_SERIAL_ACM, F_DATA_FIRST | F_AFTER | F_NO_CM | F_NO_UNION, FS);
+    model_serial_set_extra(&sm, TENDRIL_CLASS_CDC_DATA, 0);
+    hc = start();
+    CHECK(seen.attaches == 0 && glue_logged("no data endpoints"));
+    stop(hc);
+}
+
+static void odd_statuses(void) {
+    // Statuses a controller may give: a control request and transfers ending
+    // short, then a request failing as if the device were gone, which stops
+    // the port while the device is still there.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    struct op s = { 0 };
+    struct op r = { 0 };
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    model_serial_fault_request(&sm, 0x20, TENDRIL_ERR_SHORT)->count = 1;
+    CHECK(configure(hc, ps, 9600, 8, P_NONE, S_1, false) == TENDRIL_OK);
+    model_serial_fault_request(&sm, 0x22, TENDRIL_ERR_NO_DEVICE)->count = 1;
+    CHECK(set_lines(hc, ps, false, false) == TENDRIL_ERR_NO_DEVICE);
+    // What completes from then on is dropped, and calls fail.
+    model_serial_receive(&sm, 0, "late", 4);
+    model_serial_status(&sm, 0, DSR);
+    fake_hc_run(hc, 100);
+    CHECK(ps->rx_len == 0 && ps->statuses == 0);
+    CHECK(tendril_serial_set_break(ps->port, true, NULL, NULL) == TENDRIL_ERR_NO_DEVICE);
+    tendril_serial_set_receive(ps->port, true);
+    struct tendril_device *dev = tendril_serial_device(ps->port);
+    CHECK(tendril_device_suspend(dev, false, op_done, &s) == TENDRIL_OK);
+    CHECK(finish(hc, &s) == TENDRIL_OK);
+    CHECK(tendril_device_resume(dev, op_done, &r) == TENDRIL_OK);
+    CHECK(finish(hc, &r) == TENDRIL_OK);
+    CHECK_MODEL();
+out:
+    stop(hc);
+}
+
+static void pl2303_layouts(void) {
+    // Without data endpoints, and with a second interface of its own.
+    model_serial_init(&sm, MODEL_SERIAL_PL2303_HX, F_NO_OUT, FS);
+    struct tendril_hc *hc = start();
+    CHECK(seen.attaches == 0 && glue_logged("no data endpoints"));
+    stop(hc);
+    model_serial_init(&sm, MODEL_SERIAL_PL2303_HX, F_AFTER, FS);
+    hc = start();
+    CHECK(seen.attaches == 1 && port_on(0) != NULL);
+    CHECK(glue_logged("no data endpoints"));
+    CHECK_MODEL();
+    stop(hc);
+    // The probe left unanswered until the controller fails.
+    model_serial_init(&sm, MODEL_SERIAL_PL2303_TB, 0, FS);
+    model_serial_fault_request(&sm, 0x01, MODEL_PENDING)->value = 0x8080;
+    memset(&seen, 0, sizeof(struct seen));
+    tendril_serial_register(&callbacks);
+    hc = fake_hc_add(1);
+    fake_hc_plug(hc, 1, &sm.device);
+    CHECK(fake_hc_run_until(hc, model_holding, &sm, 5000));
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 100);
+    CHECK(seen.attaches == 0);
+    stop(hc);
+}
+
+static void ftdi_high_numbers(void) {
+    // Interfaces numbered from 8, past the JTAG table's reach.
+    model_serial_init(&sm, MODEL_SERIAL_FT232R, F_HIGH, FS);
+    struct tendril_hc *hc = start();
+    CHECK(seen.attaches == 1 && port_on(8) != NULL);
+    if (port_on(8) != NULL) {
+        CHECK(write_data(hc, port_on(8), "8", 1) == TENDRIL_OK);
+    }
+    CHECK_MODEL();
+    stop(hc);
+}
+
+static void dma_failures(void) {
+    // Buffers the controller cannot take as they lie, where no bounce buffer
+    // can be had: reads, the interrupt, and the modem status poll's timer go
+    // again, and a write fails.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    struct op *w;
+    if (CHECK(ps->port != NULL)) {
+        glue_map_split(8);
+        glue_fail_alloc(1);
+        model_serial_receive(&sm, 0, "first", 5);
+        fake_hc_run(hc, 10);
+        glue_fail_alloc(1);
+        model_serial_status(&sm, 0, DCD);
+        fake_hc_run(hc, 10);
+        // The write's own allocation, then its bounce buffer's.
+        glue_fail_alloc(2);
+        CHECK(async_write(ps, &w, "a write that crosses", 20) == TENDRIL_OK);
+        CHECK(!w->done);
+        CHECK(finish(hc, w) == TENDRIL_ERR_NO_MEMORY);
+        glue_fail_alloc(0);
+        model_serial_receive(&sm, 0, "second", 6);
+        model_serial_status(&sm, 0, DSR);
+        fake_hc_run(hc, 100);
+        CHECK(ps->rx_len == 11 && memcmp(ps->rx, "firstsecond", 11) == 0);
+        CHECK(ps->status == DSR);
+        CHECK(write_data(hc, ps, "a write that crosses", 20) == TENDRIL_OK);
+        glue_map_split(0);
+    }
+    CHECK_MODEL();
+    stop(hc);
+
+    model_serial_init(&sm, MODEL_SERIAL_CP2102, 0, FS);
+    hc = start();
+    ps = &seen.ports[0];
+    if (CHECK(ps->port != NULL)) {
+        glue_map_split(8);
+        model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_IO)->count = 1;
+        fake_hc_run(hc, 5);
+        glue_fail_alloc(1);
+        fake_hc_run(hc, 30);
+        glue_fail_alloc(0);
+        model_serial_receive(&sm, 0, "late", 4);
+        fake_hc_run(hc, 100);
+        CHECK(ps->rx_len == 4);
+        glue_map_split(0);
+    }
+    CHECK_MODEL();
+    stop(hc);
+}
+
+static void suspend_busy(void) {
+    // Refused while being set up, with operations queued, and with a write
+    // waiting for a halt's clear.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    model_serial_fault_request(&sm, 0x20, MODEL_PENDING);
+    memset(&seen, 0, sizeof(struct seen));
+    tendril_serial_register(&callbacks);
+    struct tendril_hc *hc = fake_hc_add(1);
+    struct port_seen *ps = &seen.ports[0];
+    struct tendril_device *dev;
+    struct op *a;
+    struct op *b;
+    struct op s = { 0 };
+    struct op r = { 0 };
+    fake_hc_plug(hc, 1, &sm.device);
+    CHECK(fake_hc_run_until(hc, model_holding, &sm, 5000));
+    dev = tendril_hc_port_device(hc, 1);
+    if (CHECK(dev != NULL)) {
+        CHECK(tendril_device_suspend(dev, false, NULL, NULL) == TENDRIL_ERR_BUSY);
+    }
+    model_serial_clear_faults(&sm);
+    CHECK(fake_hc_settle(hc, 20000));
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    model_serial_fault_request(&sm, 0x20, MODEL_PENDING);
+    CHECK(async_configure(ps, &a, 9600, 8, P_NONE, S_1, false) == TENDRIL_OK);
+    CHECK(async_configure(ps, &b, 19200, 8, P_NONE, S_1, false) == TENDRIL_OK);
+    fake_hc_run(hc, 20);
+    CHECK(tendril_device_suspend(dev, false, NULL, NULL) == TENDRIL_ERR_BUSY);
+    model_serial_clear_faults(&sm);
+    CHECK(finish(hc, b) == TENDRIL_OK && a->status == TENDRIL_OK);
+    model_serial_fault_endpoint(&sm, 0x02, TENDRIL_ERR_STALL)->count = 1;
+    CHECK(async_write(ps, &a, "a", 1) == TENDRIL_OK);
+    CHECK(finish(hc, a) == TENDRIL_ERR_STALL);
+    CHECK(async_write(ps, &b, "b", 1) == TENDRIL_OK);
+    CHECK(tendril_device_suspend(dev, false, NULL, NULL) == TENDRIL_ERR_BUSY);
+    CHECK(finish(hc, b) == TENDRIL_OK);
+    CHECK_MODEL();
+    stop(hc);
+
+    // A CP210x's modem status poll may be under way, and fails as if the
+    // device were gone: the port is resumed stopped.
+    model_serial_init(&sm, MODEL_SERIAL_CP2102, 0, FS);
+    hc = start();
+    ps = &seen.ports[0];
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    struct model_serial_fault *f = model_serial_fault_request(&sm, 0x08, MODEL_PENDING);
+    f->hold_ms = 100;
+    f->then = TENDRIL_ERR_NO_DEVICE;
+    CHECK(fake_hc_run_until(hc, model_holding, &sm, 5000));
+    dev = tendril_serial_device(ps->port);
+    CHECK(tendril_device_suspend(dev, false, op_done, &s) == TENDRIL_OK);
+    CHECK(finish(hc, &s) == TENDRIL_OK);
+    CHECK(tendril_device_resume(dev, op_done, &r) == TENDRIL_OK);
+    CHECK(finish(hc, &r) == TENDRIL_OK);
+    CHECK(tendril_serial_write(ps->port, "x", 1, NULL, NULL) == TENDRIL_ERR_NO_DEVICE);
+out:
+    stop(hc);
+}
+
+static size_t quiet_bytes;
+
+static void quiet_receive(struct tendril_serial *port, const uint8_t *data, size_t len) {
+    (void)port;
+    (void)data;
+    quiet_bytes += len;
+}
+
+static void silent_callbacks(void) {
+    // An embedder told of neither attach nor detach.
+    static const struct tendril_serial_callbacks quiet = {
+        .receive = quiet_receive
+    };
+    model_serial_init(&sm, MODEL_SERIAL_CH341, 0, FS);
+    model_serial_receive(&sm, 0, "quiet", 5);
+    quiet_bytes = 0;
+    struct tendril_hc *hc = start_with(&quiet);
+    fake_hc_run(hc, 100);
+    CHECK(quiet_bytes == 5 && seen.attaches == 0);
+    unplug(hc);
+    CHECK_MODEL();
+    stop(hc);
+}
+
+// The controller failing at chosen moments
+
+struct held_case {
+    int chip;
+    uint8_t request;
+};
+
+static void dead_setup(void) {
+    // The controller fails in the poll that answers the setup's last request:
+    // the port attaches, and its first transfers find the controller gone.
+    static const struct held_case chips[] = {
+        { MODEL_SERIAL_ACM, 0x22 },
+        { MODEL_SERIAL_CP2102, 0x07 }
+    };
+    for (size_t c = 0; c < sizeof(chips) / sizeof(struct held_case); c++) {
+        model_serial_init(&sm, chips[c].chip, 0, FS);
+        model_serial_fault_request(&sm, chips[c].request, MODEL_PENDING)->hold_ms = 50;
+        memset(&seen, 0, sizeof(struct seen));
+        tendril_serial_register(&callbacks);
+        struct tendril_hc *hc = fake_hc_add(1);
+        fake_hc_plug(hc, 1, &sm.device);
+        CHECK(fake_hc_run_until(hc, model_holding, &sm, 5000));
+        glue_set_now(sm.held_since + (uint64_t)50 * 1000000);
+        fake_hc_fail(hc);
+        fake_hc_run(hc, 100);
+        CHECK(seen.attaches >= 1 && seen.detaches >= 1);
+        CHECK(fake_hc_settle(hc, 20000));
+        stop(hc);
+    }
+}
+
+static void dead_callbacks(void) {
+    // The controller fails in the poll that completes transfers whose
+    // callbacks then call into the driver, which finds it gone.
+    uint8_t a[10];
+    uint8_t b[10];
+    uint8_t c[10];
+    uint8_t p[16];
+
+    // Data, with the lines set from its callback.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    struct tendril_hc *hc = start();
+    poke = POKE_LINES;
+    model_serial_receive(&sm, 0, "x", 1);
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 100);
+    CHECK(seen.detaches == 1 && seen.ports[0].rx_len == 1);
+    poke = POKE_NONE;
+    CHECK(fake_hc_settle(hc, 20000));
+    stop(hc);
+
+    // Notifications: a transfer holding the end of one and the start of the
+    // next, the lines set from the first's callback.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    hc = start();
+    serial_state(a, 0x01);
+    serial_state(b, 0x02);
+    serial_state(c, 0x08);
+    memcpy(p, a, 10);
+    memcpy(p + 10, b, 6);
+    model_serial_packet(&sm, 0, p, 16);
+    fake_hc_run(hc, 50);
+    CHECK(seen.ports[0].status == DCD);
+    poke = POKE_LINES;
+    memcpy(p, b + 6, 4);
+    memcpy(p + 4, c, 10);
+    memcpy(p + 14, a, 2);
+    model_serial_packet(&sm, 0, p, 16);
+    // The interrupt endpoint's next service falls in the failing poll.
+    glue_set_now(glue_time() + 2000000);
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 100);
+    CHECK(seen.ports[0].status == DSR && seen.detaches == 1);
+    poke = POKE_NONE;
+    CHECK(fake_hc_settle(hc, 20000));
+    stop(hc);
+
+    // FTDI packets, the first changing the lines.
+    model_serial_init(&sm, MODEL_SERIAL_FT232R, 0, FS);
+    hc = start();
+    static uint8_t data[100];
+    fill_pattern(data, sizeof(data), 2);
+    model_serial_status(&sm, 0, DCD);
+    model_serial_receive(&sm, 0, data, sizeof(data));
+    poke = POKE_LINES;
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 100);
+    CHECK(seen.ports[0].status == DCD && seen.ports[0].rx_len == 0);
+    poke = POKE_NONE;
+    CHECK(fake_hc_settle(hc, 20000));
+    stop(hc);
+
+    // Receiving resumed from a read's callback, the other read idle.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    hc = start();
+    fake_hc_run(hc, 20);
+    tendril_serial_set_receive(seen.ports[0].port, false);
+    model_serial_receive(&sm, 0, "a", 1);
+    fake_hc_run(hc, 20);
+    poke = POKE_RECEIVE;
+    model_serial_receive(&sm, 0, "b", 1);
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 100);
+    CHECK(seen.ports[0].rx_len == 2);
+    poke = POKE_NONE;
+    CHECK(fake_hc_settle(hc, 20000));
+    stop(hc);
+
+    // A CP210x's retry finding the controller gone.
+    model_serial_init(&sm, MODEL_SERIAL_CP2102, 0, FS);
+    hc = start();
+    model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_IO)->count = 1;
+    fake_hc_run(hc, 5);
+    fake_hc_fail(hc);
+    glue_set_now(glue_time() + (uint64_t)50 * 1000000);
+    fake_hc_run(hc, 100);
+    CHECK(seen.detaches == 1);
+    CHECK(fake_hc_settle(hc, 20000));
+    stop(hc);
+}
+
+static void dead_resume(void) {
+    // The controller failing in the poll of each deadline of a resume, the
+    // timer that ends it among them.
+    static const int chips[] = { MODEL_SERIAL_ACM, MODEL_SERIAL_CP2102 };
+    char what[80];
+    for (size_t c = 0; c < sizeof(chips) / sizeof(int); c++) {
+        for (size_t k = 0; k < 8; k++) {
+            model_serial_init(&sm, chips[c], 0, FS);
+            struct tendril_hc *hc = start();
+            struct op s = { 0 };
+            struct op r = { 0 };
+            if (seen.ports[0].port == NULL) {
+                stop(hc);
+                continue;
+            }
+            struct tendril_device *dev = tendril_serial_device(seen.ports[0].port);
+            CHECK(tendril_device_suspend(dev, false, op_done, &s) == TENDRIL_OK);
+            CHECK(finish(hc, &s) == TENDRIL_OK);
+            CHECK(tendril_device_resume(dev, op_done, &r) == TENDRIL_OK);
+            uint64_t next = tendril_hc_poll(hc);
+            for (size_t i = 0; i < k && !r.done; i++) {
+                glue_set_now(next);
+                next = tendril_hc_poll(hc);
+            }
+            if (next > glue_time() && next != UINT64_MAX) {
+                glue_set_now(next);
+            }
+            fake_hc_fail(hc);
+            fake_hc_run(hc, 200);
+            snprintf(what, sizeof(what), "chip %d, failing at deadline %zu", chips[c], k);
+            check_true(r.done && fake_hc_settle(hc, 20000), what, __FILE__, __LINE__);
+            stop(hc);
+        }
+    }
+}
+
+static void suspend_from_callbacks(void) {
+    // The device suspended from a read's callback, with the other read's error
+    // still to come, whose retry falls while suspended.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    struct op r = { 0 };
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    struct tendril_device *dev = tendril_serial_device(ps->port);
+    struct model_serial_fault *f = model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_IO);
+    f->skip = 1;
+    f->count = 1;
+    poke = POKE_SUSPEND;
+    model_serial_receive(&sm, 0, "abc", 3);
+    fake_hc_run(hc, 100);
+    CHECK(ps->rx_len == 3 && tendril_device_suspended(dev));
+    CHECK(tendril_device_resume(dev, op_done, &r) == TENDRIL_OK);
+    CHECK(finish(hc, &r) == TENDRIL_OK);
+    model_serial_receive(&sm, 0, "def", 3);
+    fake_hc_run(hc, 100);
+    CHECK(ps->rx_len == 6);
+
+    // The same from a status callback.
+    poke = POKE_SUSPEND;
+    model_serial_status(&sm, 0, DCD);
+    fake_hc_run(hc, 100);
+    CHECK(ps->status == DCD && tendril_device_suspended(dev));
+    memset(&r, 0, sizeof(struct op));
+    CHECK(tendril_device_resume(dev, op_done, &r) == TENDRIL_OK);
+    CHECK(finish(hc, &r) == TENDRIL_OK);
+    model_serial_status(&sm, 0, DSR);
+    fake_hc_run(hc, 100);
+    CHECK(ps->status == DSR);
+    CHECK_MODEL();
+out:
+    stop(hc);
+}
+
+// The write a write's callback queues after suspending the device.
+static struct op *later_write;
+
+static void suspend_and_write(void *ctx, int status) {
+    struct op *op = ctx;
+    op_done(ctx, status);
+    struct tendril_serial *port = op->ps->port;
+    (void)tendril_device_suspend(tendril_serial_device(port), false, NULL, NULL);
+    later_write = op_begin(op->ps);
+    (void)issued(op->ps, tendril_serial_write(port, "w2", 2, op_done, later_write));
+}
+
+static void suspend_with_clear(void) {
+    // A write's halt is being cleared as the device suspends, from the write's
+    // callback, which queues another; a CP210x modem status poll under way
+    // then fails as if the device were gone, and once the clear is done, the
+    // queued write fails too.
+    model_serial_init(&sm, MODEL_SERIAL_CP2102, 0, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    struct model_serial_fault *f = model_serial_fault_request(&sm, 0x08, MODEL_PENDING);
+    f->hold_ms = 1000;
+    f->then = TENDRIL_ERR_NO_DEVICE;
+    CHECK(fake_hc_run_until(hc, model_holding, &sm, 5000));
+    model_serial_fault_endpoint(&sm, 0x01, TENDRIL_ERR_STALL)->count = 1;
+    later_write = NULL;
+    struct op *w = op_begin(ps);
+    CHECK(issued(ps, tendril_serial_write(ps->port, "w1", 2, suspend_and_write, w)) == TENDRIL_OK);
+    CHECK(finish(hc, w) == TENDRIL_ERR_STALL);
+    glue_set_now(sm.held_since + (uint64_t)1000 * 1000000);
+    fake_hc_run(hc, 100);
+    CHECK(later_write != NULL && later_write->done);
+    CHECK(later_write != NULL && later_write->status == TENDRIL_ERR_NO_DEVICE);
+out:
+    stop(hc);
+}
+
+static void halt_give_up(void) {
+    // Errors past 50 given up on where the last halt's clear fails and the
+    // retry finds the pipe still halted.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, 0, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    struct model_serial_fault *f = model_serial_fault_endpoint(&sm, 0x81, TENDRIL_ERR_IO);
+    f->count = 50;
+    hits_wanted = 49;
+    CHECK(fake_hc_run_until(hc, hits_reached, f, 20000));
+    glue_fail_alloc(1);
+    hits_wanted = 50;
+    CHECK(fake_hc_run_until(hc, hits_reached, f, 20000));
+    glue_fail_alloc(0);
+    fake_hc_run(hc, 200);
+    CHECK(glue_logged("receiving keeps failing"));
+
+    // The interrupt endpoint: a retry whose clear fails too, then the same.
+    f = model_serial_fault_endpoint(&sm, 0x83, TENDRIL_ERR_IO);
+    f->count = 1;
+    glue_fail_alloc(1);
+    model_serial_status(&sm, 0, DCD);
+    fake_hc_run(hc, 5);
+    glue_fail_alloc(1);
+    fake_hc_run(hc, 30);
+    glue_fail_alloc(0);
+    fake_hc_run(hc, 100);
+    CHECK(ps->status == DCD);
+    f = model_serial_fault_endpoint(&sm, 0x83, TENDRIL_ERR_IO);
+    f->count = 50;
+    hits_wanted = 49;
+    CHECK(fake_hc_run_until(hc, hits_reached, f, 20000));
+    glue_fail_alloc(1);
+    hits_wanted = 50;
+    CHECK(fake_hc_run_until(hc, hits_reached, f, 20000));
+    glue_fail_alloc(0);
+    fake_hc_run(hc, 200);
+    size_t statuses = ps->statuses;
+    model_serial_status(&sm, 0, DSR);
+    fake_hc_run(hc, 200);
+    CHECK(ps->statuses == statuses);
+out:
+    stop(hc);
+}
+
 // The model recorded on a tape and replayed from it, as the seeds program
 // records the fuzzers' seeds.
 static uint8_t tape_buf[(size_t)1 << 20];
@@ -2925,14 +3534,14 @@ static struct model_stream stream;
 
 static void exercise_tape(void) {
     static const struct sweep chips[] = {
-        { MODEL_SERIAL_ACM, FS },
-        { MODEL_SERIAL_FT232R, FS },
-        { MODEL_SERIAL_FT4232H, HS },
-        { MODEL_SERIAL_PL2303_HX, FS },
-        { MODEL_SERIAL_PL2303_HXN, FS },
-        { MODEL_SERIAL_CH340, FS },
-        { MODEL_SERIAL_CH343, FS },
-        { MODEL_SERIAL_CP2105, FS }
+        { MODEL_SERIAL_ACM, FS, 0 },
+        { MODEL_SERIAL_FT232R, FS, 0 },
+        { MODEL_SERIAL_FT4232H, HS, 0 },
+        { MODEL_SERIAL_PL2303_HX, FS, 0 },
+        { MODEL_SERIAL_PL2303_HXN, FS, 0 },
+        { MODEL_SERIAL_CH340, FS, 0 },
+        { MODEL_SERIAL_CH343, FS, 0 },
+        { MODEL_SERIAL_CP2105, FS, 0 }
     };
     char what[80];
     exercise_register();
@@ -2942,7 +3551,7 @@ static void exercise_tape(void) {
         model_serial_status(&sm, 0, DCD | DSR | CTS | BRK);
         struct model_tape tape = { tape_buf, sizeof(tape_buf), 0, false, false, 0 };
         sm.device.tape = &tape;
-        exercise_device(&sm.device);
+        CHECK(exercise_device(&sm.device));
         snprintf(what, sizeof(what), "chip %d recorded", chips[c].chip);
         check_true(!tape.full && tape.size != 0, what, __FILE__, __LINE__);
         CHECK_MODEL();
@@ -2954,7 +3563,7 @@ static void exercise_tape(void) {
         }
         memcpy(stream_input + head, tape_buf, tape.size);
         model_stream_init(&stream, stream_input, head + tape.size);
-        exercise_device(&stream.device);
+        CHECK(exercise_device(&stream.device));
         snprintf(what, sizeof(what), "chip %d replayed its whole tape", chips[c].chip);
         check_true(stream.pos == stream.size && stream.pending == 0, what, __FILE__, __LINE__);
     }
@@ -3012,6 +3621,19 @@ static const struct check_case cases[] = {
     { "suspend_system", suspend_system },
     { "suspend_refused", suspend_refused },
     { "bare_callbacks", bare_callbacks },
+    { "acm_neighbours", acm_neighbours },
+    { "odd_statuses", odd_statuses },
+    { "pl2303_layouts", pl2303_layouts },
+    { "ftdi_high_numbers", ftdi_high_numbers },
+    { "dma_failures", dma_failures },
+    { "suspend_busy", suspend_busy },
+    { "silent_callbacks", silent_callbacks },
+    { "dead_setup", dead_setup },
+    { "dead_callbacks", dead_callbacks },
+    { "dead_resume", dead_resume },
+    { "suspend_from_callbacks", suspend_from_callbacks },
+    { "halt_give_up", halt_give_up },
+    { "suspend_with_clear", suspend_with_clear },
     // Late, as it registers the other class drivers too.
     { "exercise_tape", exercise_tape },
     { "alloc_sweep_multi", alloc_sweep_multi }

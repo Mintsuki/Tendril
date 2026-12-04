@@ -241,19 +241,42 @@ static size_t count_endpoints(uint8_t a, uint8_t b, uint8_t c) {
     return (size_t)(a != 0) + (size_t)(b != 0) + (size_t)(c != 0);
 }
 
+static void put_extra(struct model_serial *serial, struct builder *b, uint8_t number) {
+    if (serial->num_extra < 2) {
+        serial->extra_desc[serial->num_extra++] = b->size;
+    }
+    put_interface(b, number, 0, 0, TENDRIL_CLASS_VENDOR, 0, 0);
+}
+
+// The control interface, or with `second` another, without endpoints, that
+// names the same data interface.
 static void put_control(
     struct model_serial *serial,
     struct builder *b,
     uint8_t number,
-    uint8_t data
+    uint8_t data,
+    bool second
 ) {
     struct model_serial_port *p = &serial->ports[0];
     uint32_t f = serial->flags;
     bool one = (f & MODEL_SERIAL_ONE_INTERFACE) != 0;
-    size_t eps = count_endpoints(p->intr_ep, one ? p->in_ep : 0, one ? p->out_ep : 0);
+    bool alt = one && (f & MODEL_SERIAL_DATA_ALT) != 0;
+    size_t all = count_endpoints(p->intr_ep, one ? p->in_ep : 0, one ? p->out_ep : 0);
+    size_t eps = all;
 
-    serial->control_desc = b->size;
+    if (second) {
+        eps = 0;
+    } else if (alt) {
+        eps = count_endpoints(p->intr_ep, 0, 0);
+    }
+    if (!second) {
+        serial->control_desc = b->size;
+    }
     put_interface(b, number, 0, eps, TENDRIL_CLASS_CDC, CDC_SUBCLASS_ACM, CDC_PROTOCOL_AT);
+    if ((f & MODEL_SERIAL_RUNT) != 0) {
+        static const uint8_t runt[] = { 2, TENDRIL_DT_CS_INTERFACE };
+        put_bytes(b, runt, sizeof(runt));
+    }
     static const uint8_t header[] = { 5, TENDRIL_DT_CS_INTERFACE, CDC_HEADER, 0x20, 0x01 };
     put_bytes(b, header, sizeof(header));
     if ((f & MODEL_SERIAL_NO_CM) == 0) {
@@ -281,12 +304,22 @@ static void put_control(
     if ((f & MODEL_SERIAL_NO_BREAK) != 0) {
         acm[3] &= (uint8_t)~0x04;
     }
-    put_bytes(b, acm, sizeof(acm));
+    if ((f & MODEL_SERIAL_NO_ACM_DESC) == 0) {
+        put_bytes(b, acm, sizeof(acm));
+    }
     if ((f & MODEL_SERIAL_NO_UNION) == 0) {
         uint8_t un[] = { 5, TENDRIL_DT_CS_INTERFACE, CDC_UNION, number, data };
         put_bytes(b, un, sizeof(un));
     }
-    put_endpoint(b, p->intr_ep, TENDRIL_ENDPOINT_XFER_INT, serial->intr_packet);
+    if (second) {
+        return;
+    }
+    size_t intr = serial->intr_packet;
+    put_endpoint(b, p->intr_ep, TENDRIL_ENDPOINT_XFER_INT, intr);
+    if (alt) {
+        put_interface(b, number, 1, all, TENDRIL_CLASS_CDC, CDC_SUBCLASS_ACM, CDC_PROTOCOL_AT);
+        put_endpoint(b, p->intr_ep, TENDRIL_ENDPOINT_XFER_INT, intr);
+    }
     if (one) {
         put_endpoint(b, p->in_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
         put_endpoint(b, p->out_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
@@ -295,7 +328,8 @@ static void put_control(
 
 static void put_data(struct model_serial *serial, struct builder *b, uint8_t number) {
     struct model_serial_port *p = &serial->ports[0];
-    size_t eps = count_endpoints(p->in_ep, p->out_ep, 0);
+    bool intr = (serial->flags & MODEL_SERIAL_ALT_NO_OUT) != 0;
+    size_t eps = count_endpoints(p->in_ep, p->out_ep, intr ? 0x84 : 0);
 
     if ((serial->flags & MODEL_SERIAL_DATA_ALT) != 0) {
         put_interface(b, number, 0, 0, TENDRIL_CLASS_CDC_DATA, 0, 0);
@@ -305,6 +339,9 @@ static void put_data(struct model_serial *serial, struct builder *b, uint8_t num
     }
     put_endpoint(b, p->in_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
     put_endpoint(b, p->out_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
+    if (intr) {
+        put_endpoint(b, 0x84, TENDRIL_ENDPOINT_XFER_INT, serial->intr_packet);
+    }
 }
 
 static void build_acm(struct model_serial *serial, struct builder *b) {
@@ -343,16 +380,19 @@ static void build_acm(struct model_serial *serial, struct builder *b) {
     serial->control_interface = control;
     p->interface = data;
     p->in_ep = 0x81;
-    p->out_ep = (f & MODEL_SERIAL_NO_OUT) != 0 ? 0 : 0x02;
+    p->out_ep = 0x02;
+    if ((f & (MODEL_SERIAL_NO_OUT | MODEL_SERIAL_ALT_NO_OUT)) != 0) {
+        p->out_ep = 0;
+    }
     p->intr_ep = (f & MODEL_SERIAL_NO_NOTIFY) != 0 ? 0 : 0x83;
     for (size_t i = 0; i < count; i++) {
         switch (order[i]) {
             case SLOT_EXTRA: {
-                put_interface(b, (uint8_t)i, 0, 0, TENDRIL_CLASS_VENDOR, 0, 0);
+                put_extra(serial, b, (uint8_t)i);
                 break;
             }
             case SLOT_CONTROL: {
-                put_control(serial, b, (uint8_t)i, data);
+                put_control(serial, b, (uint8_t)i, data, false);
                 break;
             }
             default: {
@@ -361,68 +401,58 @@ static void build_acm(struct model_serial *serial, struct builder *b) {
             }
         }
     }
+    if ((f & MODEL_SERIAL_SHARED_DATA) != 0) {
+        put_control(serial, b, (uint8_t)count, data, true);
+    }
 }
 
-// One interface for each port, or for a PL2303 or CH343, the status on the
-// first and the data on the second.
-static void build_vendor(struct model_serial *serial, struct builder *b) {
+// FTDI and CP210x: one interface for each port.
+static void build_ports(struct model_serial *serial, struct builder *b) {
+    uint32_t f = serial->flags;
+    bool ftdi = serial->kind == TENDRIL_SERIAL_FTDI;
+    size_t first = 0;
+
+    if (ftdi && (f & MODEL_SERIAL_HIGH_NUMBERS) != 0) {
+        first = 8;
+    }
+    for (size_t i = 0; i < serial->num_ports; i++) {
+        struct model_serial_port *q = &serial->ports[i];
+        q->interface = (uint8_t)(first + i);
+        q->in_ep = (uint8_t)(ftdi ? 0x81 + 2 * i : 0x81 + i);
+        q->out_ep = (uint8_t)(ftdi ? 0x02 + 2 * i : 0x01 + i);
+        if ((f & MODEL_SERIAL_NO_OUT) != 0) {
+            q->out_ep = 0;
+        }
+        uint8_t code = ftdi ? 0xff : 0;
+        put_interface(
+            b, q->interface, 0, count_endpoints(q->in_ep, q->out_ep, 0), TENDRIL_CLASS_VENDOR,
+            code, code
+        );
+        put_endpoint(b, q->in_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
+        put_endpoint(b, q->out_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
+    }
+}
+
+// PL2303 and CH34x: the status and data on one interface, or on the first and
+// the second, as a CH343 always has them.
+static void build_chip(struct model_serial *serial, struct builder *b) {
     uint32_t f = serial->flags;
     bool no_out = (f & MODEL_SERIAL_NO_OUT) != 0;
     bool no_notify = (f & MODEL_SERIAL_NO_NOTIFY) != 0;
     struct model_serial_port *p = &serial->ports[0];
+    size_t intr = serial->intr_packet;
 
-    switch (serial->kind) {
-        case TENDRIL_SERIAL_FTDI: {
-            for (size_t i = 0; i < serial->num_ports; i++) {
-                struct model_serial_port *q = &serial->ports[i];
-                q->interface = (uint8_t)i;
-                q->in_ep = (uint8_t)(0x81 + 2 * i);
-                q->out_ep = no_out ? 0 : (uint8_t)(0x02 + 2 * i);
-                put_interface(
-                    b, q->interface, 0, count_endpoints(q->in_ep, q->out_ep, 0),
-                    TENDRIL_CLASS_VENDOR, 0xff, 0xff
-                );
-                put_endpoint(b, q->in_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
-                put_endpoint(b, q->out_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
-            }
-            return;
-        }
-        case TENDRIL_SERIAL_CP210X: {
-            for (size_t i = 0; i < serial->num_ports; i++) {
-                struct model_serial_port *q = &serial->ports[i];
-                q->interface = (uint8_t)i;
-                q->in_ep = (uint8_t)(0x81 + i);
-                q->out_ep = no_out ? 0 : (uint8_t)(0x01 + i);
-                put_interface(
-                    b, q->interface, 0, count_endpoints(q->in_ep, q->out_ep, 0),
-                    TENDRIL_CLASS_VENDOR, 0, 0
-                );
-                put_endpoint(b, q->in_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
-                put_endpoint(b, q->out_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
-            }
-            return;
-        }
-        case TENDRIL_SERIAL_PL2303: {
-            p->intr_ep = no_notify ? 0 : 0x81;
-            p->out_ep = no_out ? 0 : 0x02;
-            p->in_ep = 0x83;
-            break;
-        }
-        default: {
-            p->intr_ep = no_notify ? 0 : 0x81;
-            p->out_ep = no_out ? 0 : 0x02;
-            p->in_ep = 0x82;
-            if (serial->chip == MODEL_SERIAL_CH343) {
-                p->intr_ep = no_notify ? 0 : 0x83;
-                f |= MODEL_SERIAL_SPLIT;
-            }
-            break;
-        }
+    p->intr_ep = no_notify ? 0 : 0x81;
+    p->out_ep = no_out ? 0 : 0x02;
+    p->in_ep = serial->kind == TENDRIL_SERIAL_PL2303 ? 0x83 : 0x82;
+    if (serial->chip == MODEL_SERIAL_CH343) {
+        p->intr_ep = no_notify ? 0 : 0x83;
+        f |= MODEL_SERIAL_SPLIT;
     }
     if ((f & MODEL_SERIAL_SPLIT) != 0) {
         p->interface = 1;
         put_interface(b, 0, 0, count_endpoints(p->intr_ep, 0, 0), TENDRIL_CLASS_VENDOR, 0, 0);
-        put_endpoint(b, p->intr_ep, TENDRIL_ENDPOINT_XFER_INT, serial->intr_packet);
+        put_endpoint(b, p->intr_ep, TENDRIL_ENDPOINT_XFER_INT, intr);
         put_interface(
             b, 1, 0, count_endpoints(p->in_ep, p->out_ep, 0), TENDRIL_CLASS_VENDOR, 0, 0
         );
@@ -431,10 +461,25 @@ static void build_vendor(struct model_serial *serial, struct builder *b) {
         put_interface(
             b, 0, 0, count_endpoints(p->in_ep, p->out_ep, p->intr_ep), TENDRIL_CLASS_VENDOR, 0, 0
         );
-        put_endpoint(b, p->intr_ep, TENDRIL_ENDPOINT_XFER_INT, serial->intr_packet);
+        put_endpoint(b, p->intr_ep, TENDRIL_ENDPOINT_XFER_INT, intr);
     }
     put_endpoint(b, p->out_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
     put_endpoint(b, p->in_ep, TENDRIL_ENDPOINT_XFER_BULK, serial->bulk_packet);
+}
+
+static void build_vendor(struct model_serial *serial, struct builder *b) {
+    if (serial->kind == TENDRIL_SERIAL_FTDI || serial->kind == TENDRIL_SERIAL_CP210X) {
+        build_ports(serial, b);
+    } else {
+        build_chip(serial, b);
+    }
+    if ((serial->flags & MODEL_SERIAL_EXTRA_AFTER) != 0) {
+        uint8_t number = b->interfaces;
+        if ((serial->flags & MODEL_SERIAL_HIGH_NUMBERS) != 0) {
+            number = (uint8_t)(number + 8);
+        }
+        put_extra(serial, b, number);
+    }
 }
 
 static void build_config(struct model_serial *serial, int speed) {
@@ -1367,6 +1412,12 @@ static int serial_control(
         }
         serial->held = false;
         entry = serial->held_entry;
+        if (serial->held_then != TENDRIL_OK) {
+            if (entry != NONE) {
+                serial->log[entry].status = serial->held_then;
+            }
+            return serial->held_then;
+        }
     } else {
         serial->held = false;
         entry = log_request(serial, setup, in ? NULL : data, length);
@@ -1376,6 +1427,7 @@ static int serial_control(
             serial->held_setup = *setup;
             serial->held_since = glue_time();
             serial->held_ms = f->hold_ms;
+            serial->held_then = f->then;
             serial->held_entry = entry;
         }
         if (f != NULL && f->status != TENDRIL_OK) {
@@ -1657,6 +1709,14 @@ void model_serial_set_ids(
     serial->device_desc[11] = (uint8_t)(product >> 8);
     serial->device_desc[12] = (uint8_t)bcd_device;
     serial->device_desc[13] = (uint8_t)(bcd_device >> 8);
+}
+
+void model_serial_set_extra(struct model_serial *serial, uint8_t class_code, uint8_t subclass) {
+    for (size_t i = 0; i < serial->num_extra; i++) {
+        uint8_t *d = serial->config + serial->extra_desc[i];
+        d[5] = class_code;
+        d[6] = subclass;
+    }
 }
 
 void model_serial_set_class(

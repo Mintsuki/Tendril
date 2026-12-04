@@ -67,9 +67,10 @@
 // lacks; no Union descriptor; Abstract Control Management capabilities without
 // the line requests, which the function then stalls, or without SendBreak, or
 // with the Comm Feature requests; call management over the data interface; the
-// data endpoints in alternate setting 1; the data interface before the control
-// one; an interface of no class before or after the function's; and
-// notifications in 8-byte packets.
+// data endpoints in alternate setting 1, with the interrupt endpoint where the
+// interfaces are one; the data interface before the control one; an interface
+// of no class before or after the function's, or for any chip after its own;
+// and notifications in 8-byte packets.
 #define MODEL_SERIAL_ONE_INTERFACE ((uint32_t)1 << 0)
 #define MODEL_SERIAL_NO_CM ((uint32_t)1 << 1)
 #define MODEL_SERIAL_SHORT_CM ((uint32_t)1 << 2)
@@ -89,6 +90,16 @@
 #define MODEL_SERIAL_NO_NOTIFY ((uint32_t)1 << 14)
 #define MODEL_SERIAL_NO_OUT ((uint32_t)1 << 15)
 #define MODEL_SERIAL_SPLIT ((uint32_t)1 << 16)
+// CDC ACM: a class-specific descriptor too short for a subtype before the
+// functional descriptors; no Abstract Control Management descriptor; a second
+// control interface naming the same data interface; and alternate setting 1 of
+// the data interface holding bulk IN and interrupt IN endpoints.
+#define MODEL_SERIAL_RUNT ((uint32_t)1 << 17)
+#define MODEL_SERIAL_NO_ACM_DESC ((uint32_t)1 << 18)
+#define MODEL_SERIAL_SHARED_DATA ((uint32_t)1 << 19)
+#define MODEL_SERIAL_ALT_NO_OUT ((uint32_t)1 << 20)
+// FTDI: the interfaces numbered from 8.
+#define MODEL_SERIAL_HIGH_NUMBERS ((uint32_t)1 << 21)
 
 #define MODEL_SERIAL_PORTS 4
 #define MODEL_SERIAL_RX 4096
@@ -181,7 +192,8 @@ struct model_serial_request {
 // letting `skip` of them through, `count` times, or every time for 0. The
 // answer is TENDRIL_ERR_STALL, TENDRIL_ERR_IO, or another error; at most
 // `length` bytes for TENDRIL_OK; or none for MODEL_PENDING, for `hold_ms` from
-// the first, or for ever with 0.
+// the first, or for ever with 0, a control request then getting `then`, or its
+// usual answer for TENDRIL_OK.
 struct model_serial_fault {
     uint8_t endpoint;
     uint32_t type;
@@ -193,6 +205,7 @@ struct model_serial_fault {
     size_t skip;
     size_t count;
     uint64_t hold_ms;
+    int then;
     // Kept by the model.
     size_t hits;
     bool holding;
@@ -219,6 +232,9 @@ struct model_serial {
     // configuration, and the Abstract State set.
     uint8_t control_interface;
     size_t control_desc;
+    // Where the descriptors of the interfaces of no class are.
+    size_t extra_desc[2];
+    size_t num_extra;
     uint16_t comm_feature;
     // PL2303: the last line coding.
     uint8_t coding[7];
@@ -237,6 +253,7 @@ struct model_serial {
     struct model_setup held_setup;
     uint64_t held_since;
     uint64_t held_ms;
+    int held_then;
     size_t held_entry;
     // Requests and transfers the chip would not take as they came, and the
     // first of them.
@@ -259,6 +276,9 @@ void model_serial_set_class(
     uint8_t subclass,
     uint8_t protocol
 );
+
+// The class and subclass of the interfaces of no class.
+void model_serial_set_extra(struct model_serial *serial, uint8_t class_code, uint8_t subclass);
 
 // Queues data for port `port`, from 0, to receive.
 void model_serial_receive(struct model_serial *serial, size_t port, const void *data, size_t len);
