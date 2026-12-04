@@ -50,6 +50,8 @@ LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/lib/%.o,$(LIB_SRC))
 HOST_OBJ := $(patsubst %.c,$(OUT)/%.o,$(HOST_SRC))
 
 .PHONY: all check fuzz replay coverage seeds units fuzzers replayers clean
+# Objects that pattern rules chain through are kept, not rebuilt every time.
+.SECONDARY:
 
 all: check
 
