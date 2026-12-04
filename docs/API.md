@@ -299,7 +299,7 @@ Monotonic time in nanoseconds.
 - It drives timers and transfer timeouts, the deadline `tendril_hc_poll()`
   returns, and busy-waits: from 100 microseconds to 100 milliseconds for port
   and controller resets, up to a second a step for slow controllers, and up to
-  5 seconds while firmware hands an EHCI or xHCI controller over.
+  5 seconds while firmware hands an OHCI, EHCI, or xHCI controller over.
 - It must keep advancing when interrupts are off, if polling can happen with
   them off, and resolve well under 100 microseconds, or short waits end early.
   A free-running counter (TSC, CNTVCT, `rdtime`) is ideal.
@@ -464,7 +464,7 @@ Takes a controller over from firmware, resets it, and starts it.
   halt or reset; or `TENDRIL_ERR_NO_DEVICE` if it does not respond.
 - It runs synchronously and busy-waits: normally tens of milliseconds, over
   100 for UHCI and OHCI, but up to a second a step for a slow controller, and
-  up to 5 seconds while firmware hands an EHCI or xHCI controller over.
+  up to 5 seconds while firmware hands an OHCI, EHCI, or xHCI controller over.
   Devices are enumerated afterwards, by `tendril_hc_poll()`.
 - Add an EHCI controller before its companion UHCI or OHCI controllers, or at
   least before they are first polled, though PCI order puts them first (EHCI

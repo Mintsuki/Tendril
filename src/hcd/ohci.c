@@ -231,12 +231,13 @@
 // BEGIN FreeBSD sys/dev/usb/usb.h, sys/dev/usb/controller/ohci.c
 // FreeBSD's USB_BUS_RESET_DELAY and USB_PORT_ROOT_RESET_DELAY, from its
 // sys/dev/usb/usb.h (BSD-2-Clause), as its sys/dev/usb/controller/ohci.c
-// (BSD-2-Clause, ohci_controller_init and ohci_roothub_exec) uses them, and
-// its wait for SMM to let go.
+// (BSD-2-Clause, ohci_controller_init and ohci_roothub_exec) uses them.
 #define BUS_RESET_MS 100
 #define ROOT_RESET_MS 200
-#define SMM_WAIT_MS 100
 // END FreeBSD sys/dev/usb/usb.h, sys/dev/usb/controller/ohci.c
+// OHCI 1.0a, 5.1.1.3.3 gives no time: SMM gets as long as the EHCI and xHCI
+// handoffs give firmware.
+#define SMM_WAIT_MS 5000
 
 struct ohci_hcca {
     uint32_t intr_table[32];
