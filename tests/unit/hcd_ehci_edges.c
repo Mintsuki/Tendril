@@ -97,9 +97,25 @@ static void restart_with_device(void) {
     }
 }
 
+// A device unplugged as an allocation fails: its queue heads are freed before
+// the device.
+static void device_free_no_memory(void) {
+    simple_device(&devs[0], TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start_device(&devs[0]);
+    if (hc != NULL) {
+        glue_fail_alloc(1);
+        emu_ehci_plug(&emu, 1, NULL);
+        emu_ehci_run(&emu, hc, 500);
+        glue_fail_alloc(0);
+        CHECK(tendril_hc_port_device(hc, 1) == NULL);
+        emu_ehci_remove(&emu, hc);
+    }
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
-    { "restart_with_device", restart_with_device }
+    { "restart_with_device", restart_with_device },
+    { "device_free_no_memory", device_free_no_memory }
 };
 
 int main(int argc, char **argv) {
