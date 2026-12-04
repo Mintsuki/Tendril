@@ -325,6 +325,47 @@ static void resume_position(void) {
     emu_ehci_remove(&emu, hc);
 }
 
+// Isochronous transfers end for an embedder that polls only on interrupts and
+// on the deadlines tendril_hc_poll() gives.
+static struct tendril_transfer iso;
+static struct tendril_iso_packet iso_packets[8];
+
+static void iso_interrupts(void) {
+    emu_ehci_dev_init(&devs[0], TENDRIL_SPEED_HIGH);
+    emu_ehci_dev_add(&devs[0], 0, 1, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 1024, 1);
+    emu_ehci_init(&emu, 2);
+    emu_ehci_plug(&emu, 1, &devs[0].device);
+    struct tendril_hc *hc = emu_ehci_add(&emu, false, true, 0, NULL);
+    CHECK(hc != NULL);
+    if (hc == NULL) {
+        return;
+    }
+    CHECK(emu_ehci_settle(&emu, hc, 5000));
+    struct tendril_device *d = tendril_hc_port_device(hc, 1);
+    struct tendril_interface *intf = d != NULL ? tendril_device_find_interface(d, 0) : NULL;
+    CHECK(intf != NULL);
+    if (intf == NULL) {
+        return;
+    }
+    struct op op = { false, -1 };
+    CHECK(tendril_interface_set_alt(intf, 1, op_done, &op) == TENDRIL_OK);
+    CHECK(emu_ehci_run_until(&emu, hc, op_finished, &op, 1000) && op.status == TENDRIL_OK);
+    struct tendril_endpoint *ep = tendril_interface_endpoint(intf, 0);
+    tendril_transfer_init(&iso, ep);
+    iso.buffer = buf;
+    iso.length = 4096;
+    iso.num_iso_packets = 4;
+    iso.iso_packets = iso_packets;
+    iso.flags = TENDRIL_XFER_ISO_ASAP;
+    for (size_t i = 0; i < 4; i++) {
+        iso_packets[i].length = 1024;
+    }
+    CHECK(tendril_transfer_submit(&iso) == TENDRIL_OK);
+    emu_ehci_run(&emu, hc, 1000);
+    CHECK(tendril_transfer_done(&iso) && iso.status == TENDRIL_OK);
+    emu_ehci_remove(&emu, hc);
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
@@ -334,7 +375,8 @@ static const struct check_case cases[] = {
     { "endpoints_past_32", endpoints_past_32 },
     { "cancel_on_dead", cancel_on_dead },
     { "resume_suspend_bit", resume_suspend_bit },
-    { "resume_position", resume_position }
+    { "resume_position", resume_position },
+    { "iso_interrupts", iso_interrupts }
 };
 
 int main(int argc, char **argv) {

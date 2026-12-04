@@ -1646,6 +1646,16 @@ static void iso_layout(
     }
 }
 
+// Isochronous transfers end 2 frames after their last descriptor's interrupt,
+// so the timer looks at them while they are under way, whether the embedder
+// polls or waits for interrupts.
+static void iso_watch(struct tendril_hc *hc) {
+    struct ehci *e = ehci_of(hc);
+    if (!list_empty(&e->iso_active) && !tendril_timer_armed(&e->timer)) {
+        tendril_timer_arm(hc, &e->timer, 2 * NS_PER_MS);
+    }
+}
+
 static int submit_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     struct ehci *e = ehci_of(hc);
     struct tendril_endpoint *ep = xfer->endpoint;
@@ -1696,6 +1706,7 @@ static int submit_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     }
     iep->streaming = true;
     list_add_tail(&e->iso_active, &ix->node);
+    iso_watch(hc);
     return TENDRIL_OK;
 }
 
@@ -1804,6 +1815,7 @@ static void scan_iso(struct tendril_hc *hc) {
             ((struct ehci_iso_ep *)ep->hcd)->streaming = false;
         }
     }
+    iso_watch(hc);
 }
 
 static void cancel_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
@@ -2353,9 +2365,6 @@ static void ehci_timer(struct tendril_work *work) {
     if (!hc->dead) {
         process_unlinks(hc, false);
         scan_iso(hc);
-        if (!list_empty(&e->iso_active)) {
-            tendril_timer_arm(hc, &e->timer, 2 * NS_PER_MS);
-        }
     }
     hc_unlock(hc);
 }
