@@ -830,6 +830,12 @@ static bool scan_general(
                 if ((xfer->internal.hcd_data[XD_FLAGS] & XF_SHORT) == 0) {
                     xfer->internal.hcd_data[XD_FLAGS] |= XF_SHORT;
                     ed_restart(hc, ed, resume->dma, le(ed->head) & ED_CARRY);
+                    if (control) {
+                        // The status stage runs only now, which the head
+                        // pointer read above cannot show: a later pass
+                        // completes the transfer once it retires.
+                        return false;
+                    }
                 }
                 if (!control) {
                     break;
