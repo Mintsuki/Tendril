@@ -708,6 +708,7 @@ static bool restart_due(struct tendril_hc *hc) {
 uint64_t tendril_hc_poll(struct tendril_hc *hc) {
     hc_lock(hc);
     hc->polling++;
+    tendril_idle_policy(hc);
     if (!hc->dead) {
         hc->ops->poll(hc);
     }

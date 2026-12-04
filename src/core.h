@@ -478,6 +478,12 @@ struct tendril_device {
     // `parked`.
     bool resetting;
     struct tendril_list parked;
+    // The idle policy: when the device last had a transfer, the timer that
+    // looks at that, and whether the policy suspends it, or suspended it, the
+    // transfers submitted meanwhile waiting in `parked` for it to be awake.
+    uint64_t last_active;
+    struct tendril_timer idle_timer;
+    bool idle_suspend;
     // Power management: the link is suspended, or an operation is changing
     // that.
     bool suspended;
@@ -624,6 +630,8 @@ struct tendril_hc {
     size_t restarts;
     // tendril_hc_poll() calls under way, nested from within callbacks.
     size_t polling;
+    // The idle policy's time as the controller follows it, in ms, or 0.
+    uint32_t idle_ms;
     struct tendril_hub root;
     struct tendril_list devices;
     uint32_t addresses[4];
@@ -740,6 +748,11 @@ void tendril_device_hub_ready(struct tendril_device *dev, int status);
 void tendril_device_transfers_idle(struct tendril_device *dev);
 // The port of a suspended device finished a resume the device signalled.
 void tendril_device_woke(struct tendril_device *dev);
+// Takes up a change of the idle policy, lock held.
+void tendril_idle_policy(struct tendril_hc *hc);
+// A transfer was parked for a device the idle policy suspended: it is resumed,
+// unless that is under way.
+void tendril_device_idle_wake(struct tendril_device *dev);
 
 // Asynchronous control transfer on endpoint 0 completing into `async`.
 int tendril_control_async(

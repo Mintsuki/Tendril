@@ -493,6 +493,14 @@ bool tendril_device_suspended(struct tendril_device *dev);
 // Whether the active configuration supports remote wakeup.
 bool tendril_device_can_wake(struct tendril_device *dev);
 
+// Sets the idle policy, 0 (off) at first: a device no driver claimed an
+// interface of, and that is no hub, is suspended once it has had no transfer
+// for `ms` milliseconds, without remote wakeup, and resumed for the next
+// transfer submitted to it, which waits for the resume rather than failing
+// with TENDRIL_ERR_SUSPENDED. Each controller takes it up at its next
+// tendril_hc_poll(); not to be called while any runs.
+void tendril_set_idle_suspend(uint32_t ms);
+
 // Interfaces
 
 struct tendril_device *tendril_interface_device(struct tendril_interface *intf);

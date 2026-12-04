@@ -776,7 +776,8 @@ Selectively suspends a device. Its drivers' `suspend` hooks run during the
 call, and whatever they left outstanding is cancelled; once its transfers are
 done (within 5 seconds), remote wakeup is armed if `remote_wake` and the device
 supports it, and its port is suspended. Transfers to a suspended device fail
-with `TENDRIL_ERR_SUSPENDED`.
+with `TENDRIL_ERR_SUSPENDED`, but for one the idle policy suspended (see
+`tendril_set_idle_suspend()`).
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_INVALID` if
   it is suspended already; `TENDRIL_ERR_BUSY` if it is still being enumerated,
@@ -792,6 +793,21 @@ drivers' `resume` hooks run before `done`.
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_BUSY` if a
   power operation is under way; `TENDRIL_ERR_INVALID` if it is not suspended;
   or `TENDRIL_ERR_NO_MEMORY`.
+
+#### `void tendril_set_idle_suspend(uint32_t ms)`
+
+Sets the idle policy, off (0) as the library starts. Under it, a device that
+no driver claimed an interface of, and that is not a hub, is suspended as
+`tendril_device_suspend()` does, without remote wakeup, once it has had no
+transfer for `ms` milliseconds. The next transfer submitted to it, on any of
+its endpoints, resumes it, its suspended hubs first, and waits for the resume
+rather than failing with `TENDRIL_ERR_SUSPENDED`, then goes, or fails with the
+resume's error. One submitted while the device is being suspended calls the
+suspend off, or waits for it to finish and then for the resume. Other calls
+treat such a device as any suspended one, and `tendril_device_resume()`
+resumes it. Each controller takes a new value up at its next
+`tendril_hc_poll()`, its devices idle from then on, and it is not to be called
+while any controller's `tendril_hc_poll()` runs.
 
 ## Interfaces
 
@@ -896,7 +912,8 @@ The results are `status` and `actual`, the number of bytes transferred.
   `TENDRIL_ERR_BUSY` if this transfer is in flight already, or the device's
   configuration is changing (a transfer submitted while the device is reset
   waits for the reset instead); `TENDRIL_ERR_NO_DEVICE`;
-  `TENDRIL_ERR_SUSPENDED`;
+  `TENDRIL_ERR_SUSPENDED`, but for a device the idle policy suspended, which
+  the transfer resumes and waits for;
   `TENDRIL_ERR_NO_MEMORY` if a bounce buffer could not be had; or an error from
   the controller driver, such as `TENDRIL_ERR_MISSED` for an isochronous start
   frame it cannot schedule, or `TENDRIL_ERR_BUSY` for a full xHCI ring.
@@ -1004,6 +1021,9 @@ or the same driver along with another interface, has it.
   one device, arming its remote wakeup on request. A hub can be suspended once
   all its children are, and resuming a device resumes its hubs first. Transfers
   to a suspended device fail with `TENDRIL_ERR_SUSPENDED`.
+- An idle policy, off by default, suspends the devices no driver uses once they
+  have been idle for a time the embedder sets, and resumes them for the next
+  transfer submitted to them: see `tendril_set_idle_suspend()`.
 - Drivers take part through the `suspend` and `resume` hooks of
   `struct tendril_driver`: a device whose driver lacks a `suspend` hook is not
   suspended. The built-in class drivers all have both; they refuse while work

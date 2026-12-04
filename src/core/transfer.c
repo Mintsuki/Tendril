@@ -378,6 +378,9 @@ static int start(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     if (xfer->timeout_ms != 0) {
         tendril_timer_arm(hc, &in->timeout, (uint64_t)xfer->timeout_ms * NS_PER_MS);
     }
+    if (hc->idle_ms != 0) {
+        dev->last_active = tendril_now();
+    }
     return TENDRIL_OK;
 }
 
@@ -405,12 +408,17 @@ int tendril_transfer_submit(struct tendril_transfer *xfer) {
         hc_unlock(hc);
         return TENDRIL_ERR_NO_DEVICE;
     }
-    if (dev->resetting && xfer != dev->config_xfer) {
-        // It goes once the device is back.
+    // It goes once the device is back from its reset, or awake again where the
+    // idle policy suspended it.
+    if ((dev->resetting && xfer != dev->config_xfer) || dev->idle_suspend) {
+        bool wake = dev->idle_suspend;
         begin(hc, xfer);
         in->state = XFER_PARKED;
         list_add_tail(&dev->parked, &in->node);
         hc_unlock(hc);
+        if (wake) {
+            tendril_device_idle_wake(dev);
+        }
         return TENDRIL_OK;
     }
     st = start(hc, xfer);
@@ -525,6 +533,9 @@ static void xfer_done_work(struct tendril_work *work) {
     in->state = XFER_DONE;
     dev->refs++;
     dev->pending--;
+    if (hc->idle_ms != 0) {
+        dev->last_active = tendril_now();
+    }
     bool idle = dev->gone && dev->pending == 0;
     hc_unlock(hc);
 
