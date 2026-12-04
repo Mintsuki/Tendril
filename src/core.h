@@ -324,8 +324,10 @@ struct tendril_hub {
     int init_step;
     size_t init_port;
     struct tendril_timer init_timer;
+    // The TT request under way, and the port it is for.
     struct tendril_transfer tt_xfer;
     bool tt_busy;
+    struct tendril_port *tt_sent;
     bool ctrl_busy;
     bool hub_change_pending;
     bool stopping;
@@ -357,8 +359,8 @@ void tendril_hub_check_status(struct tendril_hub *hub);
 bool tendril_hub_suspend(struct tendril_hub *hub);
 void tendril_hub_resume(struct tendril_hub *hub);
 // After a failed transfer to a LS/FS device, frees the TT buffer it may have
-// left busy.
-void tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_transfer *xfer);
+// left busy; false if the request cannot be queued.
+bool tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_transfer *xfer);
 // Before a LS/FS device behind a TT is enumerated again.
 void tendril_hub_reset_tt(struct tendril_device *dev);
 
@@ -485,9 +487,11 @@ struct tendril_device {
     // While a configuration change runs, the only transfer the device takes is
     // its own.
     struct tendril_transfer *config_xfer;
-    // A reset is under way, which the others submitted meanwhile wait for in
+    // A reset is under way, or one of the device's TT buffers is being cleared
+    // (USB 2.0 11.17.5), which the others submitted meanwhile wait for in
     // `parked`.
     bool resetting;
+    bool tt_wait;
     struct tendril_list parked;
     // The idle policy: when the device last had a transfer, the timer that
     // looks at that, and whether the policy suspends it, or suspended it, the
@@ -739,7 +743,7 @@ void tendril_transfer_cancel_locked(
 // Whether the transfer is under way and not being cancelled.
 bool tendril_transfer_pending(const struct tendril_transfer *xfer);
 // Hands the device's parked transfers to the controller, or fails those it
-// cannot take now; lock held.
+// cannot take now, once nothing holds them any more; lock held.
 void tendril_transfers_unpark(struct tendril_device *dev);
 
 // Address allocation for controllers without address assignment.

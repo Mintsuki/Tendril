@@ -773,8 +773,8 @@ static void translator(void) {
                                   | 1 << 15);
         CHECK(hub.tt_requests == before + 1 && hub.tt_value == value && hub.tt_index == 1);
         g.answer = TENDRIL_OK;
-        // Three control requests time out while the hub holds the first clear:
-        // the third finds the second still queued.
+        // Three control requests time out while the hub holds each clear: each
+        // waits for the one before, then has its own, for its data stage.
         hub.device.intercept = hold_tt;
         size_t actual;
         for (size_t i = 0; i < 3; i++) {
@@ -783,7 +783,9 @@ static void translator(void) {
         }
         hub.device.intercept = NULL;
         fake_hc_run(hc, 6000);
-        CHECK(hub.tt_request == TENDRIL_HUB_REQ_RESET_TT && hub.tt_value == 0);
+        value = (uint16_t)(dev->address << 4 | 1 << 15);
+        CHECK(hub.tt_requests == before + 2 && hub.tt_request == TENDRIL_HUB_REQ_CLEAR_TT_BUFFER);
+        CHECK(hub.tt_value == value);
     }
     fake_hc_remove(hc);
 }

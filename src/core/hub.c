@@ -751,6 +751,26 @@ void tendril_hub_stop(struct tendril_hub *hub) {
 
 // Transaction translators: USB 2.0 11.17.5, 11.24.2.3, and 11.24.2.9.
 
+// The devices behind the port's TT, whose transfers wait for its buffers to be
+// cleared, take them again once no further request for it waits.
+static void tt_release(struct tendril_hub *hub, struct tendril_port *port) {
+    struct tendril_hc *hc = hub->hc;
+    struct tendril_list *it;
+
+    if (port->tt_request != 0) {
+        return;
+    }
+    hc_lock(hc);
+    LIST_FOR_EACH(it, &hc->devices) {
+        struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
+        if (dev->tt_wait && dev->tt_hub == hub->dev && dev->tt_port == port->number) {
+            dev->tt_wait = false;
+            tendril_transfers_unpark(dev);
+        }
+    }
+    hc_unlock(hc);
+}
+
 // BEGIN FreeBSD sys/dev/usb/usb_hub.c
 static void hub_tt_next(struct tendril_hub *hub);
 
@@ -762,6 +782,7 @@ static void hub_tt_done(struct tendril_transfer *xfer) {
         hub_name(hub, name, sizeof(name));
         LOG_DEBUG("%s: TT request failed: %s", name, tendril_status_str(xfer->status));
     }
+    tt_release(hub, hub->tt_sent);
     hub_tt_next(hub);
 }
 
@@ -788,19 +809,21 @@ static void hub_tt_next(struct tendril_hub *hub) {
         port->tt_request = 0;
         if (tendril_transfer_submit(xfer) == TENDRIL_OK) {
             hub->tt_busy = true;
+            hub->tt_sent = port;
             return;
         }
+        tt_release(hub, port);
     }
 }
 
 // Queues a request for the TT serving `dev`. As in FreeBSD's
 // sys/dev/usb/usb_hub.c (BSD-2-Clause, uhub_tt_buffer_reset_async_locked), a
 // second request before the first went out resets the whole TT instead.
-static void queue_tt(struct tendril_device *dev, uint8_t request, uint16_t value) {
+static bool queue_tt(struct tendril_device *dev, uint8_t request, uint16_t value) {
     struct tendril_hub *hub = dev->tt_hub != NULL ? dev->tt_hub->hub : NULL;
     if (hub == NULL || hub->stopping || hub->ports == NULL || dev->tt_port == 0
      || dev->tt_port > hub->num_ports) {
-        return;
+        return false;
     }
     struct tendril_port *port = &hub->ports[dev->tt_port - 1];
     if (port->tt_request != 0) {
@@ -810,10 +833,11 @@ static void queue_tt(struct tendril_device *dev, uint8_t request, uint16_t value
     port->tt_request = request;
     port->tt_value = value;
     hub_tt_next(hub);
+    return true;
 }
 // END FreeBSD sys/dev/usb/usb_hub.c
 
-void tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_transfer *xfer) {
+bool tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_transfer *xfer) {
     const struct tendril_endpoint *ep = xfer->endpoint;
     // USB 2.0 11.24.2.3 and Table 11-18: the direction is the failed split
     // transaction's, taken for a control transfer from its data stage, or as
@@ -826,7 +850,7 @@ void tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_trans
                    | (uint32_t)(dev->address & 0x7f) << 4
                    | (uint32_t)(ep->type & 3) << 11
                    | (in ? (uint32_t)1 << 15 : 0);
-    queue_tt(dev, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, (uint16_t)value);
+    return queue_tt(dev, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, (uint16_t)value);
 }
 
 // BEGIN FreeBSD sys/dev/usb/usb_request.c

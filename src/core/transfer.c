@@ -408,9 +408,9 @@ int tendril_transfer_submit(struct tendril_transfer *xfer) {
         hc_unlock(hc);
         return TENDRIL_ERR_NO_DEVICE;
     }
-    // It goes once the device is back from its reset, or awake again where the
-    // idle policy suspended it.
-    if ((dev->resetting && xfer != dev->config_xfer) || dev->idle_suspend) {
+    // It goes once the device is back from its reset, awake again where the
+    // idle policy suspended it, and its TT buffer cleared.
+    if ((dev->resetting && xfer != dev->config_xfer) || dev->idle_suspend || dev->tt_wait) {
         bool wake = dev->idle_suspend;
         begin(hc, xfer);
         in->state = XFER_PARKED;
@@ -438,6 +438,9 @@ static void fail_later(struct tendril_hc *hc, struct tendril_transfer *xfer, int
 void tendril_transfers_unpark(struct tendril_device *dev) {
     struct tendril_hc *hc = dev->hc;
 
+    if (dev->resetting || dev->idle_suspend || dev->tt_wait) {
+        return;
+    }
     while (!list_empty(&dev->parked)) {
         struct tendril_transfer *xfer = CONTAINER_OF(
             dev->parked.next, struct tendril_transfer, internal.node
@@ -528,7 +531,15 @@ static void xfer_done_work(struct tendril_work *work) {
     bool async = type == TENDRIL_ENDPOINT_XFER_CONTROL
               || type == TENDRIL_ENDPOINT_XFER_BULK;
     if (async && tt_error(xfer->status) && dev->tt_hub != NULL && !dev->gone) {
-        tendril_hub_clear_tt(dev, xfer);
+        hc_lock(hc);
+        dev->tt_wait = true;
+        hc_unlock(hc);
+        if (!tendril_hub_clear_tt(dev, xfer)) {
+            hc_lock(hc);
+            dev->tt_wait = false;
+            tendril_transfers_unpark(dev);
+            hc_unlock(hc);
+        }
     }
 
     // The callback may resubmit or free the transfer; keep the device alive.

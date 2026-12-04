@@ -1022,6 +1022,46 @@ static void tt_direction(void) {
     fake_hc_remove(hc);
 }
 
+// The device's transfers after one that failed wait for the translator's
+// buffer to be cleared.
+static bool xfer_finished(void *ctx) {
+    return tendril_transfer_done(ctx);
+}
+
+static void tt_hold(void) {
+    struct tendril_hc *hc = behind_tt();
+    if (hc == NULL) {
+        return;
+    }
+    struct tendril_device *dev = child(hc);
+    if (CHECK(dev != NULL)) {
+        uint8_t buf[4];
+        size_t actual;
+        rule(&hub.device, PORT_OUT, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, -1, SIZE_MAX, MODEL_PENDING);
+        int st = tendril_control(dev, VENDOR_IN, MODEL_LOOP_NEVER, 0, 0, buf, 4, &actual, 20);
+        CHECK(st == TENDRIL_ERR_TIMEOUT);
+        struct model_rule *seen = rule(
+            &loop.device, VENDOR_IN, MODEL_LOOP_STORE, -1, 1, MODEL_PASS
+        );
+        struct tendril_transfer xfer;
+        tendril_transfer_init(&xfer, tendril_device_ep0(dev));
+        xfer.setup.request_type = VENDOR_IN;
+        xfer.setup.request = MODEL_LOOP_STORE;
+        xfer.setup.length = tendril_le16(4);
+        xfer.buffer = buf;
+        xfer.length = 4;
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        fake_hc_run(hc, 100);
+        CHECK(seen->seen == 0 && !tendril_transfer_done(&xfer));
+        model_rules_clear();
+        hub.device.intercept = NULL;
+        loop.device.intercept = NULL;
+        CHECK(fake_hc_run_until(hc, xfer_finished, &xfer, 6000));
+        CHECK(xfer.status == TENDRIL_OK);
+    }
+    fake_hc_remove(hc);
+}
+
 // The hub goes while its descriptor is read.
 static void gone_in_setup(void) {
     model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
@@ -1062,6 +1102,7 @@ static const struct check_case cases[] = {
     { "indicators", indicators },
     { "translators", translators },
     { "tt_direction", tt_direction },
+    { "tt_hold", tt_hold },
     { "gone_in_setup", gone_in_setup }
 };
 
