@@ -385,6 +385,10 @@ static void bit_set(uint8_t *map, size_t k) {
     map[k / 8] |= (uint8_t)((uint32_t)1 << (k % 8));
 }
 
+static void bit_clear(uint8_t *map, size_t k) {
+    map[k / 8] &= (uint8_t)~((uint32_t)1 << (k % 8));
+}
+
 // Input processing
 
 // BEGIN FreeBSD sys/dev/usb/input/ukbd.c
@@ -428,7 +432,9 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
     const struct tendril_hid_report_desc *rd = hid->rd;
     uint8_t now[32] = { 0 };
     uint8_t covered[32] = { 0 };
+    uint8_t variable[32] = { 0 };
     bool any = false;
+    bool phantom = false;
 
     for (size_t i = 0; i < rd->num_fields; i++) {
         const struct tendril_hid_field *f = &rd->fields[i];
@@ -446,6 +452,7 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
                 any = true;
                 size_t key = apple_swap(hid, usage & 0xff);
                 bit_set(covered, key);
+                bit_set(variable, key);
                 if (tendril_hid_field_get(f, data, size, e) != 0) {
                     bit_set(now, key);
                 }
@@ -466,9 +473,10 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
                 continue;
             }
             // HID Usage Tables 1.7, 10: ErrorRollOver to ErrorUndefined mean
-            // the report is unusable.
+            // the arrays are unusable.
             if (key >= KEY_ERROR_ROLLOVER && key <= KEY_ERROR_UNDEFINED) {
-                return;
+                phantom = true;
+                continue;
             }
             if (key != 0) {
                 bit_set(now, apple_swap(hid, key));
@@ -477,6 +485,17 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
     }
     if (!any) {
         return;
+    }
+    // HID 1.11 Appendix C: the keys of the arrays keep their state through a
+    // phantom state, while the modifiers, of variable fields, are still
+    // reported.
+    for (size_t k = 0; phantom && k < 256; k++) {
+        if (bit_get(covered, k) && !bit_get(variable, k)) {
+            bit_clear(now, k);
+            if (bit_get(hid->keys, k)) {
+                bit_set(now, k);
+            }
+        }
     }
 
     uint8_t mods = 0;
@@ -492,7 +511,7 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
     // Releases first, so a quick re-press of a key is never lost.
     for (size_t k = 0; k < 256; k++) {
         if (bit_get(covered, k) && bit_get(hid->keys, k) && !bit_get(now, k)) {
-            hid->keys[k / 8] &= (uint8_t)~((uint32_t)1 << (k % 8));
+            bit_clear(hid->keys, k);
             if (hid_callbacks->key != NULL) {
                 hid_callbacks->key(hid, (uint16_t)k, false, mods);
             }
