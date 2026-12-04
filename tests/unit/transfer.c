@@ -526,6 +526,36 @@ static void invalid(void) {
     fake_hc_remove(hc);
 }
 
+// A controller that reports more than a transfer's buffer holds: the
+// transfer, and each of its isochronous packets, is given no more than its
+// length.
+static void overreported(void) {
+    struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
+    struct tendril_endpoint *bulk = endpoint(hc, 0, 0x81);
+    struct tendril_endpoint *iso = endpoint(hc, 0, 0x84);
+    if (bulk != NULL && iso != NULL) {
+        fake_hc_overreport(100);
+        struct tendril_transfer xfer;
+        tendril_transfer_init(&xfer, bulk);
+        xfer.buffer = big;
+        xfer.length = 64;
+        CHECK(tendril_transfer_run(&xfer) == TENDRIL_OK && xfer.actual <= 64);
+        struct tendril_iso_packet packets[2];
+        tendril_transfer_init(&xfer, iso);
+        for (size_t i = 0; i < 2; i++) {
+            packets[i].length = 64;
+        }
+        g.in_size = 64;
+        xfer.buffer = big;
+        xfer.length = 128;
+        xfer.num_iso_packets = 2;
+        xfer.iso_packets = packets;
+        CHECK(tendril_transfer_run(&xfer) == TENDRIL_OK && xfer.actual == 128);
+        CHECK(packets[0].actual == 64 && packets[1].actual == 64);
+    }
+    fake_hc_remove(hc);
+}
+
 // An OUT transfer the device takes only part of.
 static void short_out(void) {
     struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
@@ -799,6 +829,7 @@ static const struct check_case cases[] = {
     { "refused", refused },
     { "invalid", invalid },
     { "short_out", short_out },
+    { "overreported", overreported },
     { "resubmissions", resubmissions },
     { "parked", parked },
     { "parked_dead", parked_dead },

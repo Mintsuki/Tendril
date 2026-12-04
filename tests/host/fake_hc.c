@@ -80,6 +80,7 @@ struct fake {
     bool fail_on_suspend;
     bool retire_later;
     bool cancel_hangs;
+    size_t overreport;
     struct fake_hc_options options;
     struct fake_op ops[FAKE_HC_OPS];
     void (*status_hook)(uint8_t port, struct tendril_port_status *st, void *ctx);
@@ -365,7 +366,7 @@ static void run_isoc(
             size_t got = 0;
             int st = model->ops->transfer(model, ep->address, 0, data + off, pkt->length, &got);
             if (st == TENDRIL_OK) {
-                pkt->actual = got;
+                pkt->actual = got + fake.overreport;
             } else if (st != MODEL_PENDING) {
                 pkt->status = st;
                 pkt->actual = 0;
@@ -435,6 +436,9 @@ static bool run_xfer(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     if (st == TENDRIL_OK && in && actual < xfer->length
      && (xfer->flags & TENDRIL_XFER_SHORT_NOT_OK) != 0) {
         st = TENDRIL_ERR_SHORT;
+    }
+    if (st == TENDRIL_OK) {
+        actual += fake.overreport;
     }
     tendril_transfer_complete(hc, xfer, st, actual);
     // As the controller drivers do, those queued behind a transfer that halted
@@ -874,6 +878,10 @@ void fake_hc_retire_later(bool deferred) {
 
 void fake_hc_cancel_hangs(bool hangs) {
     fake.cancel_hangs = hangs;
+}
+
+void fake_hc_overreport(size_t extra) {
+    fake.overreport = extra;
 }
 
 bool fake_hc_wake(struct tendril_hc *hc, uint8_t port) {

@@ -477,8 +477,16 @@ void tendril_transfer_complete(
         tendril_queue_work(hc, xfer->endpoint->halt_wait);
         xfer->endpoint->halt_wait = NULL;
     }
+    // What the controller's driver reports moving is never more than the
+    // buffer holds.
+    if (xfer->endpoint->type == TENDRIL_ENDPOINT_XFER_ISOC) {
+        for (size_t i = 0; i < xfer->num_iso_packets; i++) {
+            struct tendril_iso_packet *p = &xfer->iso_packets[i];
+            p->actual = MIN(p->actual, p->length);
+        }
+    }
     xfer->status = status;
-    xfer->actual = actual;
+    xfer->actual = MIN(actual, data_length(xfer));
     in->state = XFER_COMPLETING;
     tendril_queue_work(hc, &in->done);
 }
