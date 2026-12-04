@@ -2810,8 +2810,8 @@ static void rx_free(struct tendril_serial *port) {
     }
 }
 
-// Buffers of four packets of the bulk IN endpoint, or of 64 bytes where it is
-// not known yet.
+// Buffers of four packets of the bulk IN endpoint, or of 256 bytes where its
+// packets are smaller or not known yet.
 static bool rx_alloc(struct tendril_serial *port) {
     size_t mps = port->in_ep != NULL ? port->in_ep->max_packet : 64;
     rx_free(port);

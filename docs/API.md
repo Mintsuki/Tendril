@@ -1304,9 +1304,9 @@ interface, and call management over it, are found the way it finds them.
   synchronous forms.
 - `void tendril_serial_set_receive(port, on)` stops reading from the adapter,
   or goes on, as it does at first, for an embedder that cannot take more data
-  yet: the two reads under way, of up to four packets each, still deliver
-  theirs, while what comes after waits in the adapter, which holds the sender
-  back where RTS/CTS flow control is on.
+  yet: the two reads under way, of up to four packets or 256 bytes each,
+  whichever is more, still deliver theirs, while what comes after waits in the
+  adapter, which holds the sender back where RTS/CTS flow control is on.
 
 | Function | Returns |
 | -------- | ------- |
