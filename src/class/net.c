@@ -384,6 +384,9 @@ struct tendril_net {
 
     uint8_t mac[MAC_LEN];
     size_t max_frame;
+    // The longest frame an ECM or NCM function sends: max_frame, unless an NCM
+    // function's OUT NTBs are too small for frames as long as its own.
+    size_t rx_max_frame;
 
     // NCM parameters, from GET_NTB_PARAMETERS.
     uint16_t ntb_formats;
@@ -748,6 +751,7 @@ static void read_functional(struct tendril_net *net) {
             net->max_frame = MIN((size_t)segment, (size_t)MAX_FRAME_LIMIT);
         }
     }
+    net->rx_max_frame = net->max_frame;
 
     // NCM Functional Descriptor (CDC NCM 1.0 Errata 1, 5.2.1, Table 5-2)
     if (ncm != NULL) {
@@ -1042,6 +1046,7 @@ static void setup_result(struct tendril_net *net, int status, size_t actual) {
                 uint16_t size = get_le16(net->ctrl_buf);
                 if (size >= ETH_HEADER_LEN && size <= MAX_FRAME_LIMIT) {
                     net->max_frame = MIN((size_t)size, net->ntb_frame_cap);
+                    net->rx_max_frame = size;
                 }
             }
             setup_goto(net, STEP_DATA_ALT);
@@ -1602,6 +1607,7 @@ static void ncm_receive(struct tendril_net *net, const uint8_t *ntb, size_t len)
         return;
     }
 
+    size_t total = 0;
     for (size_t off = NDP16_HEADER_LEN; off + NDP16_ENTRY_LEN <= ndp_len && !net->stopped;
          off += NDP16_ENTRY_LEN) {
         size_t index = get_le16(p + off);
@@ -1610,8 +1616,17 @@ static void ncm_receive(struct tendril_net *net, const uint8_t *ntb, size_t len)
         if (index == 0 || dlen == 0) {
             break;
         }
-        if (index > block || dlen > block - index
-         || dlen < ETH_HEADER_LEN + crc) {
+        // The datagrams lie apart in the block, so together they are no longer
+        // than it: once they add up to more, the rest is ignored, which bounds
+        // what one NTB delivers however its entries overlap.
+        if (dlen > block - total) {
+            break;
+        }
+        total += dlen;
+        // A datagram starts past the NTH16 (Table 3-3), and its frame is no
+        // longer than the function's largest (3.6).
+        if (index < NTH16_LEN || index > block || dlen > block - index
+         || dlen < ETH_HEADER_LEN + crc || dlen - crc > net->rx_max_frame) {
             continue;
         }
         deliver(net, ntb + index, dlen - crc);
