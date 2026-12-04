@@ -409,7 +409,7 @@ are macros used with `int` too.
 | `TENDRIL_ERR_WRITE_PROTECTED` | Mass storage: the medium is write-protected |
 | `TENDRIL_ERR_SUSPENDED` | The device is suspended |
 | `TENDRIL_ERR_NO_POWER` | The port cannot supply the current the configuration draws |
-| `TENDRIL_ERR_HALTED` | The endpoint halted: the transfer was queued behind one that halted it, or submitted before the halt was cleared (see [halts](#halts)) |
+| `TENDRIL_ERR_HALTED` | The endpoint halted, or is being cleared: the transfer was queued behind one that halted it, or submitted before the clear finished (see [halts](#halts)) |
 | `TENDRIL_ERR_RESET` | The device was reset under the transfer (`tendril_device_reset()`), or a mass storage command's logical unit under the command |
 
 ## Controllers

@@ -2785,14 +2785,17 @@ int tendril_endpoint_clear_halt(
     op->step = HALT_WAIT;
     // The data toggle cannot go back to DATA0 under queued transfers, but for
     // those of other streams. Behind a halt they are being retired, without
-    // having run, and the clear waits for them.
+    // having run, and the clear waits for them. A control endpoint's transfers
+    // each start anew with their SETUP, and wait for nothing, the clear's own
+    // request among them.
+    bool control = ep->type == TENDRIL_ENDPOINT_XFER_CONTROL;
     hc_lock(dev->hc);
-    bool queued = ep->streams == 0 && !list_empty(&ep->transfers);
+    bool queued = !control && ep->streams == 0 && !list_empty(&ep->transfers);
     int st = TENDRIL_OK;
     if (ep->clearing || (queued && !ep->halted)) {
         st = TENDRIL_ERR_BUSY;
     } else {
-        ep->clearing = true;
+        ep->clearing = !control;
         if (queued) {
             ep->halt_wait = &op->async.work;
         }

@@ -328,6 +328,14 @@ static void halts(void) {
     xfer.length = 64;
     CHECK(tendril_transfer_submit(&xfer) == TENDRIL_ERR_HALTED);
     CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_OK);
+    // Endpoint 0, whose own request goes, as do the transfers meanwhile.
+    struct tendril_endpoint *ep0 = tendril_device_ep0(dev);
+    op.done = false;
+    CHECK(tendril_endpoint_clear_halt(ep0, op_done, &op) == TENDRIL_OK);
+    size_t actual;
+    int st = tendril_control(dev, STD_IN, TENDRIL_REQ_GET_STATUS, 0, 0, buf, 2, &actual, 1000);
+    CHECK(st == TENDRIL_OK && actual == 2);
+    CHECK(fake_hc_run_until(hc, op_finished, &op, 1000) && op.status == TENDRIL_OK);
     // Refused by the device, the controller's reset of the endpoint failing at
     // once or later, the request refused, no memory, while the configuration
     // changes, and on a dead controller.
