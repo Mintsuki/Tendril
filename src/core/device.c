@@ -985,6 +985,24 @@ static bool power_ok(struct tendril_device *dev, size_t index) {
 }
 // END FreeBSD sys/dev/usb/usb_device.c
 
+// Where the configuration chosen draws more than the port gives, which only a
+// bus-powered hub's ports fall short of, the first one the port can power, but
+// for those of fewer than two interfaces and no endpoints, as choose_config()
+// passes over; or `index` where there is none.
+static size_t powered_config(struct tendril_device *dev, size_t index) {
+    for (size_t i = 0; i < dev->num_configs; i++) {
+        if (dev->configs[i] == NULL || !power_ok(dev, i)) {
+            continue;
+        }
+        const struct tendril_config_descriptor *cd = (const void *)dev->configs[i];
+        if (cd->num_interfaces < 2 && !has_endpoints(dev, i)) {
+            continue;
+        }
+        return i;
+    }
+    return index;
+}
+
 static struct tendril_interface *find_interface(struct tendril_device *dev, uint8_t number) {
     for (size_t i = 0; i < dev->num_interfaces; i++) {
         if (dev->interfaces[i].number == number) {
@@ -1276,6 +1294,9 @@ static void choose_and_configure(struct tendril_device *dev) {
 
     bool by_quirk;
     size_t index = choose_config(dev, &by_quirk);
+    if (index != SIZE_MAX && !by_quirk && !power_ok(dev, index)) {
+        index = powered_config(dev, index);
+    }
     // BEGIN FreeBSD sys/dev/usb/usb_device.c
     if (index == SIZE_MAX) {
         // FreeBSD's usb_alloc_device keeps a device without configurations
