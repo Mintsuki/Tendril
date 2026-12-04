@@ -31,6 +31,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <tendril/hid.h>
+#include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/check.h>
 #include <host/fake_hc.h>
@@ -285,6 +286,57 @@ static void suspend_out_of_memory(void) {
     CHECK(seen.detaches == 1);
 }
 
+// A driver that never lets its interface be suspended.
+static bool refuser_probe(struct tendril_interface *intf) {
+    struct tendril_device *dev = tendril_interface_device(intf);
+    const struct tendril_device_descriptor *d = tendril_device_descriptor(dev);
+    return tendril_le16(d->product_id) == 0x0203
+        && tendril_interface_descriptor(intf)->interface_class == TENDRIL_CLASS_VENDOR;
+}
+
+static bool refuser_suspend(struct tendril_interface *intf) {
+    (void)intf;
+    return false;
+}
+
+static struct tendril_driver refuser = {
+    .name = "refuser",
+    .probe = refuser_probe,
+    .suspend = refuser_suspend
+};
+
+// A keyboard beside an interface whose driver refuses to be suspended: the
+// keyboard, asked first, is resumed with its input still in flight.
+static void suspend_refused(void) {
+    static const uint8_t composite[] = {
+        9, TENDRIL_DT_CONFIGURATION, 43, 0, 2, 1, 0, 0xa0, 50,
+        9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HID, 1, 1, 0,
+        9, 0x21, 0x11, 0x01, 0, 1, 0x22, 63, 0,
+        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 8, 0, 4,
+        9, TENDRIL_DT_INTERFACE, 1, 0, 0, TENDRIL_CLASS_VENDOR, 0, 0, 0
+    };
+    struct model_hid kbd;
+    model_hid_init(
+        &kbd, model_hid_keyboard_desc, model_hid_keyboard_desc_size, 1, TENDRIL_SPEED_FULL
+    );
+    kbd.device_desc[10] = 0x03;
+    kbd.device_desc[11] = 0x02;
+    kbd.configs[0] = composite;
+    tendril_driver_register(&refuser);
+    struct tendril_hc *hc = start(&kbd.device);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(dev != NULL && seen.attaches == 1);
+    if (dev != NULL) {
+        CHECK(tendril_device_suspend(dev, false, ignore, NULL) == TENDRIL_ERR_BUSY);
+        static const uint8_t down[8] = { 0, 0, 0x04 };
+        model_hid_report(&kbd, down, sizeof(down));
+        fake_hc_run(hc, 50);
+        CHECK(seen.keys_down == 1);
+    }
+    fake_hc_remove(hc);
+    CHECK(seen.detaches == 1);
+}
+
 static void no_set_idle(void) {
     // A quirk row for the model's IDs keeps SET_IDLE from being sent.
     static const struct tendril_quirk rows[] = {
@@ -313,6 +365,7 @@ static const struct check_case cases[] = {
     { "touch_small", touch_small },
     { "touch_serial", touch_serial },
     { "suspend_out_of_memory", suspend_out_of_memory },
+    { "suspend_refused", suspend_refused },
     { "no_set_idle", no_set_idle }
 };
 

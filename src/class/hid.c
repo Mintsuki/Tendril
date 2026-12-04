@@ -2174,7 +2174,11 @@ static void hid_resume(struct tendril_interface *intf) {
     if (hid->stopped) {
         return;
     }
-    in_submit(hid);
+    // A suspend that failed after this hook leaves the input transfer in
+    // flight, and its completion submits it again.
+    if (tendril_transfer_done(&hid->in_xfer)) {
+        in_submit(hid);
+    }
     if (hid->led_dirty && !hid->led_busy) {
         hid->led_dirty = false;
         tendril_hid_set_leds(hid, hid->leds);
