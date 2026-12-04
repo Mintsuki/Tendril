@@ -476,8 +476,10 @@ struct tendril_net {
     // unsolicited reads without one), and a transfer of it is in flight.
     bool ctrl_busy;
     bool ctrl_pending;
-    // Unasked messages left to read before unsolicited reading ends.
+    // Unasked messages left to read before unsolicited reading ends, and a
+    // notification of one that came during an exchange, which is read after.
     size_t rndis_reads;
+    bool rndis_notified;
     bool rndis_timed_out;
     struct tendril_timer rndis_read_timer;
     struct tendril_timer rndis_timeout_timer;
@@ -2407,6 +2409,10 @@ static void op_kick(struct tendril_net *net) {
     if (net->stopped && net->op == NULL) {
         ops_fail(net);
     }
+    // The control channel is free once no request goes out.
+    if (net->kind == TENDRIL_NET_RNDIS && net->rndis_notified) {
+        rndis_poll(net);
+    }
 }
 
 static void op_done(struct tendril_transfer *xfer) {
@@ -2578,9 +2584,14 @@ static void rndis_read(struct tendril_net *net) {
 // so that a device that always has one cannot keep the control channel; a
 // request's exchange reads them anyway.
 static void rndis_poll(struct tendril_net *net) {
-    if (net->op != NULL || net->ctrl_busy || net->stopped || net->suspended) {
+    if (net->stopped || net->suspended) {
         return;
     }
+    if (net->op != NULL || net->ctrl_busy) {
+        net->rndis_notified = true;
+        return;
+    }
+    net->rndis_notified = false;
     net->ctrl_busy = true;
     net->rndis_reads = RNDIS_UNASKED_READS;
     rndis_read(net);
