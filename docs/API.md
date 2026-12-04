@@ -1084,24 +1084,26 @@ functions, and their asynchronous calls follow the [conventions](#conventions).
   Desktop page's system controls, such as System Sleep. The keys, buttons, and
   controls still held when the interface goes are released before `detach`.
 - `digitiser(hid, event)` gives the contacts of a digitiser
-  (`TENDRIL_HID_DIGITISER`), such as a pen, a touch screen, or a touch pad,
-  and its buttons. An event holds every contact the digitiser detects, up to
-  `TENDRIL_HID_MAX_CONTACTS`, a frame that Contact Count spreads over several
-  reports put together first; a contact missing from an event is gone, and
-  `contacts` may be NULL where `num_contacts` is 0. Each contact has its
+  (`TENDRIL_HID_DIGITISER`), such as a pen, a touch screen, or a touch pad, and
+  its buttons. An event holds every contact the digitiser detects, as many as
+  its report descriptor has room for (the transducer collections of a report,
+  and the logical maximum of Contact Count for a frame) up to
+  `TENDRIL_HID_MAX_CONTACTS` (256), a frame that Contact Count spreads over
+  several reports put together first; a contact missing from an event is gone,
+  and `contacts` may be NULL where `num_contacts` is 0. Each contact has its
   identifier (Contact Identifier, or its place in the event), its
   `TENDRIL_HID_CONTACT_*` flags (tip, in range, confident, barrel, secondary
-  barrel, eraser, and invert, then which of its position, pressure, and size
-  it gives), and those values. With this callback, a digitiser that has a
-  Device Mode (HID Usage Tables 1.7, 16.7) is switched from its mouse
-  emulation to report its contacts: to multi-input where they have Contact
-  Identifiers, or, on a touch pad whose Device Mode takes it, to 3, which 16.7
-  leaves undefined and Windows' precision touch pads take, and to single input
-  otherwise, the other fields of the feature report read with
-  GET_REPORT first. Without it, a digitiser but a touch pad gives pointer
-  events instead, its first contact in range as an absolute position and its
-  tip, barrel, and secondary barrel switches as buttons 1 to 3, while a touch
-  pad points through its mouse application.
+  barrel, eraser, and invert, then which of its position, pressure, and size it
+  gives), and those values. With this callback, a digitiser that has a Device
+  Mode (HID Usage Tables 1.7, 16.7) is switched from its mouse emulation to
+  report its contacts: to multi-input where they have Contact Identifiers, or,
+  on a touch pad whose Device Mode takes it, to 3, which 16.7 leaves undefined
+  and Windows' precision touch pads take, and to single input otherwise, the
+  other fields of the feature report read with GET_REPORT first. Without it, a
+  digitiser but a touch pad gives pointer events instead, its first contact in
+  range as an absolute position and its tip, barrel, and secondary barrel
+  switches as buttons 1 to 3, while a touch pad points through its mouse
+  application.
 - As FreeBSD's `sys/dev/hid/hkbd.c` and `hms.c` (BSD-2-Clause) do, a boot
   keyboard or mouse whose report descriptor cannot be read or parsed uses the
   boot protocol; so do the keyboards FreeBSD's quirk tables list, and the

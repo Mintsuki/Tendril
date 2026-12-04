@@ -358,13 +358,17 @@ static const uint8_t boot_mouse_desc[] = {
 
 struct digitiser {
     // The contacts of the report being read, the transducer collection each is
-    // in (SIZE_MAX for those outside any), and the SEEN_* of each.
-    struct tendril_hid_contact contacts[TENDRIL_HID_MAX_CONTACTS];
-    size_t keys[TENDRIL_HID_MAX_CONTACTS];
-    uint8_t seen[TENDRIL_HID_MAX_CONTACTS];
-    // A frame that Contact Count spreads over several reports, with the
-    // contacts still to come.
-    struct tendril_hid_contact frame[TENDRIL_HID_MAX_CONTACTS];
+    // in (SIZE_MAX for those outside any), and the SEEN_* of each: room for as
+    // many as a report of the digitiser has.
+    struct tendril_hid_contact *contacts;
+    size_t *keys;
+    uint8_t *seen;
+    size_t room;
+    // A frame that Contact Count spreads over several reports, with room for
+    // as many contacts as Contact Count goes up to, and the contacts still to
+    // come.
+    struct tendril_hid_contact *frame;
+    size_t frame_room;
     size_t num_frame;
     size_t remaining;
     uint32_t frame_buttons;
@@ -941,7 +945,7 @@ static size_t contact_slot(struct digitiser *dig, size_t *count, size_t key) {
             return i;
         }
     }
-    if (*count == TENDRIL_HID_MAX_CONTACTS) {
+    if (*count == dig->room) {
         return SIZE_MAX;
     }
     size_t i = (*count)++;
@@ -1224,7 +1228,7 @@ static void process_digitiser(
     size_t valid = MIN(count, dig->remaining);
     dig->remaining -= valid;
     dig->frame_buttons |= buttons;
-    for (size_t i = 0; i < valid && dig->num_frame < TENDRIL_HID_MAX_CONTACTS; i++) {
+    for (size_t i = 0; i < valid && dig->num_frame < dig->frame_room; i++) {
         size_t place = dig->num_frame++;
         dig->frame[place] = dig->contacts[i];
         contact_defaults(&dig->frame[place], dig->seen[i], place);
@@ -1439,6 +1443,94 @@ static size_t largest_input(const struct tendril_hid_report_desc *rd) {
     return max;
 }
 
+// Whether an input field gives what a digitiser's contacts have.
+static bool contact_field(const struct tendril_hid_field *f) {
+    if (f->type != TENDRIL_HID_INPUT || (f->flags & TENDRIL_HID_CONSTANT) != 0
+     || (f->flags & TENDRIL_HID_VARIABLE) == 0 || !is_digitiser(f->application)) {
+        return false;
+    }
+    for (size_t e = 0; e < f->count; e++) {
+        if (contact_usage(tendril_hid_field_usage(f, e))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void digitiser_free(struct digitiser *dig) {
+    if (dig == NULL) {
+        return;
+    }
+    tendril_free(dig->contacts, dig->room * sizeof(struct tendril_hid_contact));
+    tendril_free(dig->keys, dig->room * sizeof(size_t));
+    tendril_free(dig->seen, dig->room);
+    tendril_free(dig->frame, dig->frame_room * sizeof(struct tendril_hid_contact));
+    tendril_free(dig, sizeof(struct digitiser));
+}
+
+// Room for every contact the report descriptor describes, up to
+// TENDRIL_HID_MAX_CONTACTS: in a report, as many as it has transducer
+// collections, and in a frame, as many as Contact Count goes up to.
+static struct digitiser *digitiser_alloc(const struct tendril_hid_report_desc *rd) {
+    // The transducer of each field that gives contacts, or not_contact, and
+    // the transducers of each report, counted where each is first met.
+    const size_t not_contact = SIZE_MAX - 1;
+    size_t num = MAX(rd->num_fields, (size_t)1);
+    size_t *keys = tendril_zalloc(num * sizeof(size_t));
+    size_t *per_report = tendril_zalloc(256 * sizeof(size_t));
+    size_t room = 1;
+    size_t frame_room = 1;
+    if (keys == NULL || per_report == NULL) {
+        tendril_free(keys, num * sizeof(size_t));
+        tendril_free(per_report, 256 * sizeof(size_t));
+        return NULL;
+    }
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        keys[i] = contact_field(f) ? transducer(rd, f->collection) : not_contact;
+        if (keys[i] != not_contact) {
+            bool met = false;
+            for (size_t j = 0; j < i && !met; j++) {
+                met = keys[j] == keys[i] && rd->fields[j].report_id == f->report_id;
+            }
+            if (!met) {
+                per_report[f->report_id]++;
+                room = MAX(room, per_report[f->report_id]);
+            }
+        }
+        if (f->type != TENDRIL_HID_INPUT || !is_digitiser(f->application)
+         || (f->flags & TENDRIL_HID_VARIABLE) == 0 || f->logical_max <= 0) {
+            continue;
+        }
+        for (size_t e = 0; e < f->count; e++) {
+            if (tendril_hid_field_usage(f, e) == DIG_CONTACT_COUNT) {
+                frame_room = MAX(frame_room, (size_t)f->logical_max);
+            }
+        }
+    }
+    tendril_free(keys, num * sizeof(size_t));
+    tendril_free(per_report, 256 * sizeof(size_t));
+    room = MIN(room, (size_t)TENDRIL_HID_MAX_CONTACTS);
+    frame_room = MIN(MAX(frame_room, room), (size_t)TENDRIL_HID_MAX_CONTACTS);
+
+    struct digitiser *dig = tendril_zalloc(sizeof(struct digitiser));
+    if (dig == NULL) {
+        return NULL;
+    }
+    dig->room = room;
+    dig->frame_room = frame_room;
+    dig->contacts = tendril_zalloc(room * sizeof(struct tendril_hid_contact));
+    dig->keys = tendril_zalloc(room * sizeof(size_t));
+    dig->seen = tendril_zalloc(room);
+    dig->frame = tendril_zalloc(frame_room * sizeof(struct tendril_hid_contact));
+    if (dig->contacts == NULL || dig->keys == NULL || dig->seen == NULL
+     || dig->frame == NULL) {
+        digitiser_free(dig);
+        return NULL;
+    }
+    return dig;
+}
+
 static void hid_ready(struct tendril_hid *hid) {
     hid->kinds = classify(hid->rd);
     size_t report = largest_input(hid->rd);
@@ -1452,7 +1544,7 @@ static void hid_ready(struct tendril_hid *hid) {
         return;
     }
     if ((hid->kinds & TENDRIL_HID_DIGITISER) != 0) {
-        hid->dig = tendril_zalloc(sizeof(struct digitiser));
+        hid->dig = digitiser_alloc(hid->rd);
         if (hid->dig == NULL) {
             hid->stopped = true;
             return;
@@ -1878,7 +1970,7 @@ static void hid_disconnect(struct tendril_interface *intf) {
     tendril_free(hid->desc_buf, hid->desc_len);
     tendril_free(hid->in_buf, hid->in_size);
     tendril_free(hid->mode_buf, hid->mode_len);
-    tendril_free(hid->dig, sizeof(struct digitiser));
+    digitiser_free(hid->dig);
     tendril_free(hid, sizeof(struct tendril_hid));
 }
 

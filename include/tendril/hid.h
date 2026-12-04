@@ -279,8 +279,9 @@ struct tendril_hid;
 // 16.1).
 #define TENDRIL_HID_DIGITISER 0x40
 
-// The most contacts a digitiser event gives.
-#define TENDRIL_HID_MAX_CONTACTS 16
+// The most contacts a digitiser event gives, whatever its report descriptor
+// has room for.
+#define TENDRIL_HID_MAX_CONTACTS 256
 
 // Digitiser contacts: the transducer touches the surface (Tip Switch, or
 // Touch), is in range (In Range, or touching where the digitiser has no In
