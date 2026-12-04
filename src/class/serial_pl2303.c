@@ -244,6 +244,11 @@ static bool rate_listed(uint32_t rate) {
     return false;
 }
 
+// DIVISOR_BASE / divisor, rounded to the nearest.
+static uint32_t nearest_quotient(uint64_t divisor) {
+    return (uint32_t)((DIVISOR_BASE + divisor / 2) / divisor);
+}
+
 static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
     uint32_t max;
 
@@ -275,16 +280,14 @@ static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
     // END FreeBSD sys/dev/usb/serial/uplcom.c
 
     // rate = 383385600 / (m * 4^e), 9-bit m and 3-bit e (clean-room
-    // specification).
-    uint32_t m = DIVISOR_BASE / rate;
+    // specification): m rounded to the nearest, with the smallest e that
+    // leaves it under 512.
     uint32_t e = 0;
-    if (m == 0) {
-        m = 1;
-    }
+    uint32_t m = nearest_quotient(rate);
     while (m >= 512) {
         if (e < 7) {
-            m /= 4;
             e++;
+            m = nearest_quotient((uint64_t)rate << (2 * e));
         } else {
             m = 511;
             break;
