@@ -82,6 +82,7 @@ struct globals {
     uint32_t logical_max_raw;
     int32_t physical_min;
     int32_t physical_max;
+    uint32_t physical_max_raw;
     int32_t unit_exponent;
     uint32_t unit;
     size_t report_size;
@@ -269,7 +270,14 @@ static int add_field(struct parser *p, int type, uint32_t flags) {
     }
     f->physical_min = g->physical_min;
     f->physical_max = g->physical_max;
-    if (f->physical_min == 0 && f->physical_max == 0) {
+    // Likewise a physical maximum.
+    if (g->physical_min >= 0 && g->physical_max < g->physical_min) {
+        f->physical_max = (int32_t)g->physical_max_raw;
+    }
+    // HID 1.11 6.2.2.7: physical extents that are both 0 are the logical ones,
+    // and so are extents still backwards, which scale by nothing.
+    if ((f->physical_min == 0 && f->physical_max == 0)
+     || f->physical_max < f->physical_min) {
         f->physical_min = f->logical_min;
         f->physical_max = f->logical_max;
     }
@@ -430,6 +438,7 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
                 }
                 case GLOBAL_PHYSICAL_MAX: {
                     g->physical_max = sign_extend(v, len);
+                    g->physical_max_raw = v;
                     break;
                 }
                 case GLOBAL_UNIT_EXPONENT: {

@@ -104,6 +104,8 @@ struct tendril_hid_field {
     size_t count;
     int32_t logical_min;
     int32_t logical_max;
+    // The logical extents where the descriptor's physical ones are both 0 or
+    // backwards.
     int32_t physical_min;
     int32_t physical_max;
     int32_t unit_exponent;
