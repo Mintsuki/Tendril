@@ -196,12 +196,84 @@ static void iso_descs_no_memory(void) {
     emu_ehci_remove(&emu, hc);
 }
 
+// A device whose interfaces repeat endpoint addresses: the core opens the
+// first of each, and interface 1's 0x06 to 0x0a past them.
+static void many_endpoints(struct emu_ehci_dev *d) {
+    emu_ehci_dev_init(d, TENDRIL_SPEED_HIGH);
+    for (size_t intf = 0; intf < 2; intf++) {
+        for (size_t e = 1; e < 16; e++) {
+            uint8_t address = (uint8_t)(0x80 | e);
+            emu_ehci_dev_add(d, (uint8_t)intf, 0, address, TENDRIL_ENDPOINT_XFER_BULK, 512, 0);
+        }
+        for (size_t e = 1; e <= 5; e++) {
+            uint8_t address = (uint8_t)(intf * 5 + e);
+            emu_ehci_dev_add(d, (uint8_t)intf, 0, address, TENDRIL_ENDPOINT_XFER_BULK, 512, 0);
+        }
+    }
+    for (size_t i = 0; i < d->num_endpoints; i++) {
+        d->endpoints[i].ready = 0;
+    }
+}
+
+static struct tendril_endpoint *open_endpoint(struct tendril_hc *hc, uint8_t address) {
+    struct tendril_device *d = tendril_hc_port_device(hc, 1);
+    for (size_t i = 0; d != NULL && i < tendril_device_num_interfaces(d); i++) {
+        struct tendril_interface *intf = tendril_device_interface(d, i);
+        for (size_t e = 0; e < tendril_interface_num_endpoints(intf); e++) {
+            struct tendril_endpoint *ep = tendril_interface_endpoint(intf, e);
+            if (tendril_endpoint_address(ep) == address && ep->open) {
+                return ep;
+            }
+        }
+    }
+    return NULL;
+}
+
+static struct tendril_transfer early;
+static struct tendril_transfer late;
+
+// A controller gone with transfers on endpoints of both interfaces of a device
+// of many endpoints.
+static struct tendril_hc *die_with_endpoints(void) {
+    many_endpoints(&devs[0]);
+    struct tendril_hc *hc = start_device(&devs[0]);
+    struct tendril_endpoint *a = hc != NULL ? open_endpoint(hc, 0x01) : NULL;
+    struct tendril_endpoint *b = hc != NULL ? open_endpoint(hc, 0x06) : NULL;
+    CHECK(a != NULL && b != NULL);
+    if (a == NULL || b == NULL) {
+        return NULL;
+    }
+    tendril_transfer_init(&early, a);
+    early.buffer = buf;
+    early.length = 512;
+    tendril_transfer_init(&late, b);
+    late.buffer = buf + 512;
+    late.length = 512;
+    CHECK(tendril_transfer_submit(&early) == TENDRIL_OK);
+    CHECK(tendril_transfer_submit(&late) == TENDRIL_OK);
+    emu_ehci_run(&emu, hc, 10);
+    emu.gone = true;
+    emu_ehci_run(&emu, hc, 100);
+    CHECK(tendril_transfer_done(&early) && early.status == TENDRIL_ERR_NO_DEVICE);
+    return hc;
+}
+
+// Every transfer of a controller gone ends.
+static void endpoints_past_32(void) {
+    struct tendril_hc *hc = die_with_endpoints();
+    if (hc != NULL) {
+        CHECK(tendril_transfer_done(&late) && late.status == TENDRIL_ERR_NO_DEVICE);
+        tendril_hc_remove(hc);
+    }
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
     { "device_free_no_memory", device_free_no_memory },
     { "control_after_stall", control_after_stall },
-    { "iso_descs_no_memory", iso_descs_no_memory }
+    { "iso_descs_no_memory", iso_descs_no_memory },
+    { "endpoints_past_32", endpoints_past_32 }
 };
 
 int main(int argc, char **argv) {

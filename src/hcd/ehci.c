@@ -2298,35 +2298,31 @@ static void bios_handoff(struct tendril_hc *hc, uint32_t eecp) {
     }
 }
 
+static void fail_endpoint(struct tendril_hc *hc, struct tendril_endpoint *ep) {
+    while (!list_empty(&ep->transfers)) {
+        struct tendril_list *node = ep->transfers.next;
+        struct tendril_transfer *xfer = CONTAINER_OF(node, struct tendril_transfer, internal.node);
+        if (ep->type == TENDRIL_ENDPOINT_XFER_ISOC) {
+            struct ehci_iso_xfer *ix = iso_state(xfer);
+            list_del(&ix->node);
+            iso_free_descs(hc, ix);
+        } else if (ep->hcd != NULL) {
+            free_xfer_qtds(hc, xfer);
+        }
+        tendril_transfer_complete(hc, xfer, TENDRIL_ERR_NO_DEVICE, 0);
+    }
+}
+
 static void fail_everything(struct tendril_hc *hc) {
     struct ehci *e = ehci_of(hc);
     struct tendril_list *it;
 
     LIST_FOR_EACH(it, &hc->devices) {
         struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
-        struct tendril_endpoint *eps[32];
-        size_t n = 0;
-        eps[n++] = &dev->ep0;
+        fail_endpoint(hc, &dev->ep0);
         for (size_t i = 0; i < dev->num_interfaces; i++) {
-            for (size_t j = 0; j < dev->interfaces[i].num_endpoints && n < 32; j++) {
-                eps[n++] = &dev->interfaces[i].endpoints[j];
-            }
-        }
-        for (size_t k = 0; k < n; k++) {
-            struct tendril_endpoint *ep = eps[k];
-            while (!list_empty(&ep->transfers)) {
-                struct tendril_list *node = ep->transfers.next;
-                struct tendril_transfer *xfer = CONTAINER_OF(
-                    node, struct tendril_transfer, internal.node
-                );
-                if (ep->type == TENDRIL_ENDPOINT_XFER_ISOC) {
-                    struct ehci_iso_xfer *ix = iso_state(xfer);
-                    list_del(&ix->node);
-                    iso_free_descs(hc, ix);
-                } else if (ep->hcd != NULL) {
-                    free_xfer_qtds(hc, xfer);
-                }
-                tendril_transfer_complete(hc, xfer, TENDRIL_ERR_NO_DEVICE, 0);
+            for (size_t j = 0; j < dev->interfaces[i].num_endpoints; j++) {
+                fail_endpoint(hc, &dev->interfaces[i].endpoints[j]);
             }
         }
     }
