@@ -472,31 +472,32 @@ static void hub_wait(struct tendril_hub *hub, uint64_t ms) {
     hc_unlock(hc);
 }
 
-static bool parse_hub_descriptor(struct tendril_hub *hub, size_t actual) {
+// The number of ports, or 0 for a descriptor refused.
+static size_t parse_hub_descriptor(struct tendril_hub *hub, size_t actual) {
     const uint8_t *d = hub->ctrl_buf;
     if (actual < 7 || d[0] < 7) {
-        return false;
+        return 0;
     }
     if (d[1] != (hub->superspeed ? TENDRIL_DT_SS_HUB : TENDRIL_DT_HUB)) {
-        return false;
+        return 0;
     }
-    hub->num_ports = d[2];
+    size_t num_ports = d[2];
     // BEGIN FreeBSD sys/dev/usb/usb_hub.c
     // FreeBSD's uhub_attach() refuses more ports than a bus has addresses for.
-    if (!hub->superspeed && hub->num_ports > 127) {
-        return false;
+    if (!hub->superspeed && num_ports > 127) {
+        return 0;
     }
     // END FreeBSD sys/dev/usb/usb_hub.c
     hub->characteristics = (uint16_t)(d[3] | d[4] << 8);
     hub->power_on_delay_ms = (uint16_t)(d[5] * 2);
-    if (hub->superspeed && hub->num_ports > 15) {
-        hub->num_ports = 15;
+    if (hub->superspeed && num_ports > 15) {
+        num_ports = 15;
     }
     if (!hub->superspeed && hub->dev->speed == TENDRIL_SPEED_HIGH) {
         uint16_t tttt = hub->characteristics & TENDRIL_HUB_CHAR_TTTT_MASK;
         hub->think_time = (uint8_t)(tttt >> TENDRIL_HUB_CHAR_TTTT_SHIFT);
     }
-    return hub->num_ports != 0;
+    return num_ports;
 }
 
 static void hub_mtt_done(void *ctx, int status) {
@@ -532,18 +533,23 @@ static void hub_init_step(struct tendril_hub *hub) {
 
     switch (hub->init_step) {
         case HUB_GET_DESCRIPTOR: {
-            if ((st != TENDRIL_OK && st != TENDRIL_ERR_SHORT)
-             || !parse_hub_descriptor(hub, hub->ctrl.actual)) {
+            size_t num_ports = 0;
+            if (st == TENDRIL_OK || st == TENDRIL_ERR_SHORT) {
+                num_ports = parse_hub_descriptor(hub, hub->ctrl.actual);
+            }
+            if (num_ports == 0) {
                 hub_init_fail(
                     hub, st != TENDRIL_OK ? st : TENDRIL_ERR_PROTOCOL, "reading the hub descriptor"
                 );
                 return;
             }
-            hub->ports = tendril_zalloc(hub->num_ports * sizeof(struct tendril_port));
+            // Counted only once they exist, as stopping the hub walks them.
+            hub->ports = tendril_zalloc(num_ports * sizeof(struct tendril_port));
             if (hub->ports == NULL) {
                 hub_init_fail(hub, TENDRIL_ERR_NO_MEMORY, "port allocation");
                 return;
             }
+            hub->num_ports = num_ports;
             for (size_t i = 0; i < hub->num_ports; i++) {
                 tendril_port_init(&hub->ports[i], hub, i + 1);
             }

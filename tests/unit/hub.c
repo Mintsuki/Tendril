@@ -114,6 +114,18 @@ static void suspend_hub(void) {
     fake_hc_remove(hc);
 }
 
+// A hub claiming more ports than a bus has addresses is refused.
+static void too_many_ports(void) {
+    model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
+    hub.hub_desc[2] = 200;
+    struct tendril_hc *hc = fake_hc_add(1);
+    fake_hc_plug(hc, 1, &hub.device);
+    fake_hc_run(hc, 5000);
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    CHECK(h == NULL || tendril_device_num_ports(h) == 0);
+    fake_hc_remove(hc);
+}
+
 // The hub goes while it waits for the status of its ports.
 static void unplug_mid_status(void) {
     model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
@@ -132,6 +144,7 @@ static void unplug_mid_status(void) {
 static const struct check_case cases[] = {
     { "wake_through_hub", wake_through_hub },
     { "suspend_hub", suspend_hub },
+    { "too_many_ports", too_many_ports },
     { "unplug_mid_status", unplug_mid_status }
 };
 
