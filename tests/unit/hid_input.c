@@ -1072,6 +1072,23 @@ static void serial_tracking(void) {
     unplug(hc);
 }
 
+// A contact left out of an application's reports while it gives others, its
+// last report lost, is given as gone once it was missed for long enough.
+static void silent_contacts(void) {
+    struct model_hid m;
+    struct tendril_hc *hc = start_desc(&m, serial_desc, sizeof(serial_desc), &all);
+    serial(hc, &m, 1, true, 0);
+    serial(hc, &m, 1, true, 1);
+    CHECK(event_of(DIG(4), 2, 0) && (seen.contacts[0].flags & C_TIP) != 0);
+    bool gone = false;
+    for (size_t i = 0; i < 15; i++) {
+        serial(hc, &m, 1, true, 1);
+        gone = gone || (seen.num_contacts == 2 && (seen.contacts[0].flags & C_TIP) == 0);
+    }
+    CHECK(gone && event_of(DIG(4), 1, 1));
+    unplug(hc);
+}
+
 // More transducers in a report than an event gives contacts for.
 static void many_transducers(void) {
     static uint8_t desc[4096];
@@ -1475,6 +1492,7 @@ static const struct check_case cases[] = {
     { "touch_pad", touch_pad },
     { "touch_frames", touch_frames },
     { "serial_tracking", serial_tracking },
+    { "silent_contacts", silent_contacts },
     { "many_transducers", many_transducers },
     { "many_digitisers", many_digitisers },
     { "pointer_following", pointer_following },

@@ -159,6 +159,9 @@
 #define HID_DESCRIPTOR_MIN_SIZE 9
 #define HID_CTRL_TIMEOUT_MS 5000
 #define HID_RETRY_MS 20
+// A contact that its digitiser leaves out of its reports this long, while it
+// reports others, left with its last report lost.
+#define CONTACT_GONE_MS 250
 #define HID_MAX_ERRORS 50
 // The consumer and system controls held down at once that are kept track of.
 #define MAX_CONTROLS 16
@@ -380,6 +383,7 @@ struct digitiser {
     // Count, gave so far, by Contact Identifier, and their applications.
     struct tendril_hid_contact *tracked;
     uint32_t *tracked_apps;
+    uint64_t *tracked_times;
     size_t tracked_room;
     size_t num_tracked;
     // The applications whose last event had a contact in range or a button
@@ -1212,6 +1216,8 @@ static void digitiser_event(
 static void track_contact(struct tendril_hid *hid, uint32_t application, uint32_t buttons) {
     struct digitiser *dig = hid->dig;
     struct tendril_hid_contact *c = &dig->contacts[0];
+    uint64_t now = tendril_now();
+    const uint32_t here = TENDRIL_HID_CONTACT_IN_RANGE | TENDRIL_HID_CONTACT_TIP;
     contact_defaults(c, dig->seen[0], 0);
     size_t i = 0;
     while (i < dig->num_tracked
@@ -1221,6 +1227,7 @@ static void track_contact(struct tendril_hid *hid, uint32_t application, uint32_
     if (i < dig->tracked_room) {
         dig->tracked[i] = *c;
         dig->tracked_apps[i] = application;
+        dig->tracked_times[i] = now;
         dig->num_tracked = MAX(dig->num_tracked, i + 1);
     }
     size_t n = 0;
@@ -1228,20 +1235,29 @@ static void track_contact(struct tendril_hid *hid, uint32_t application, uint32_
         if (dig->tracked_apps[j] == application) {
             struct tendril_hid_contact t = dig->tracked[n];
             uint32_t a = dig->tracked_apps[n];
+            uint64_t time = dig->tracked_times[n];
             dig->tracked[n] = dig->tracked[j];
             dig->tracked_apps[n] = dig->tracked_apps[j];
+            dig->tracked_times[n] = dig->tracked_times[j];
             dig->tracked[j] = t;
             dig->tracked_apps[j] = a;
+            dig->tracked_times[j] = time;
             n++;
         }
     }
+    // One left out too long is given as gone, this once.
+    for (size_t j = 0; j < n; j++) {
+        if (now - dig->tracked_times[j] >= CONTACT_GONE_MS * NS_PER_MS) {
+            dig->tracked[j].flags &= ~here;
+        }
+    }
     digitiser_event(hid, application, dig->tracked, n, buttons);
-    const uint32_t here = TENDRIL_HID_CONTACT_IN_RANGE | TENDRIL_HID_CONTACT_TIP;
     for (size_t j = 0; j < dig->num_tracked; ) {
         if (dig->tracked_apps[j] == application && (dig->tracked[j].flags & here) == 0) {
             dig->num_tracked--;
             dig->tracked[j] = dig->tracked[dig->num_tracked];
             dig->tracked_apps[j] = dig->tracked_apps[dig->num_tracked];
+            dig->tracked_times[j] = dig->tracked_times[dig->num_tracked];
         } else {
             j++;
         }
@@ -1590,6 +1606,7 @@ static void digitiser_free(struct digitiser *dig) {
     tendril_free(dig->frame, dig->frame_room * sizeof(struct tendril_hid_contact));
     tendril_free(dig->tracked, dig->tracked_room * sizeof(struct tendril_hid_contact));
     tendril_free(dig->tracked_apps, dig->tracked_room * sizeof(uint32_t));
+    tendril_free(dig->tracked_times, dig->tracked_room * sizeof(uint64_t));
     tendril_free(dig, sizeof(struct digitiser));
 }
 
@@ -1672,8 +1689,11 @@ static struct digitiser *digitiser_alloc(const struct tendril_hid_report_desc *r
     if (tracked_room != 0) {
         dig->tracked = tendril_zalloc(tracked_room * sizeof(struct tendril_hid_contact));
         dig->tracked_apps = tendril_zalloc(tracked_room * sizeof(uint32_t));
+        dig->tracked_times = tendril_zalloc(tracked_room * sizeof(uint64_t));
     }
-    bool tracking = tracked_room == 0 || (dig->tracked != NULL && dig->tracked_apps != NULL);
+    bool tracking = tracked_room == 0
+                 || (dig->tracked != NULL && dig->tracked_apps != NULL
+                  && dig->tracked_times != NULL);
     if (dig->contacts == NULL || dig->keys == NULL || dig->seen == NULL || dig->frame == NULL
      || !tracking) {
         digitiser_free(dig);
