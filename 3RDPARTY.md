@@ -390,8 +390,8 @@ POSSIBILITY OF SUCH DAMAGE.
 ## FreeBSD: `sys/dev/usb/serial/uftdi.c`
 
 Commit `dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32`. FTDI ID table, JTAG
-interface skipping, chip identification, and baud rate rounding
-(`src/class/serial.c`, `src/class/serial_ftdi.c`).
+interface skipping, chip identification, and the use of the 12 MHz baud rate
+reference (`src/class/serial.c`, `src/class/serial_ftdi.c`).
 
 ```text
 Copyright (c) 2000 The NetBSD Foundation, Inc.

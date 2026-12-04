@@ -210,59 +210,89 @@ bool tendril_serial_ftdi_init(struct tendril_serial *port) {
     return true;
 }
 
-// BEGIN FreeBSD sys/dev/usb/serial/uftdi.c
-// The SET_BAUD_RATE divisor of a 3 MHz or 12 MHz reference (FTDI AN_120
-// Version 1.2, 3, 4.3, and 4.4), rounded and with the 12 MHz reference picked
-// as FreeBSD's sys/dev/usb/serial/uftdi.c (BSD-2-Clause,
-// uftdi_encode_baudrate) does.
+// The largest divisor, in eighths: a whole part of 16383 and 7/8.
+#define MAX_DIVISOR ((uint32_t)16383 * 8 + 7)
+
+// Whether the chip has a divisor, in eighths: 1 and 1.5, which SET_BAUD_RATE
+// gives as 0 and 1, and a whole part of 2 to 16383 with a fraction, which on
+// the FT232A is only 0, 1/8, 1/4, or 1/2 (FTDI AN_120 Version 1.2, 3).
+static bool has_divisor(int chip, uint32_t d8) {
+    if (d8 == 8 || d8 == 12) {
+        return true;
+    }
+    if (d8 < 16 || d8 > MAX_DIVISOR) {
+        return false;
+    }
+    uint32_t eighths = d8 % 8;
+    return chip != FTDI_FT232A || eighths == 0 || eighths == 1 || eighths == 2 || eighths == 4;
+}
+
+// How far the rate times a divisor of d8 eighths is from `target`, the
+// reference clock in eighths.
+static uint64_t miss(uint64_t target, uint32_t d8, uint32_t rate) {
+    uint64_t product = (uint64_t)d8 * rate;
+    if (product > target) {
+        return product - target;
+    }
+    return target - product;
+}
+
+// The SET_BAUD_RATE value of a 3 MHz or 12 MHz reference (FTDI AN_120 Version
+// 1.2, 3, 4.3, and 4.4): the divisor that comes nearest the rate, unless it
+// misses by more than 3%.
 static bool encode_baud(int chip, uint32_t rate, uint32_t *encoded) {
     // Fraction codes by eighths (FTDI AN_120 Version 1.2, 4.3).
     static const uint8_t frac_code[8] = { 0, 3, 2, 4, 1, 5, 6, 7 };
-    // Moves sixteenths to the nearest fraction the FT232A has: 0, 1/8, 1/4, or
-    // 1/2.
-    static const int roundoff[16] = {
-        0, 1, 0, 1, 0, -1, 2, 1, 0, -1, -2, -3, 4, 3, 2, 1
-    };
+
+    if (rate == 0) {
+        return false;
+    }
+
+    // BEGIN FreeBSD sys/dev/usb/serial/uftdi.c
+    // The 12 MHz reference from 1200 baud on, marked by bit 17, as FreeBSD's
+    // sys/dev/usb/serial/uftdi.c (BSD-2-Clause, uftdi_encode_baudrate) picks
+    // and marks it.
     bool fast = fast_clock(chip) && rate >= 1200;
     uint32_t clock = fast ? (uint32_t)12000000 : (uint32_t)3000000;
+    uint32_t value = fast ? (uint32_t)1 << 17 : 0;
+    // END FreeBSD sys/dev/usb/serial/uftdi.c
 
-    if (rate < clock / 16384 || rate > clock) {
+    // The divisors the chip has on either side of clock / rate, in eighths.
+    uint64_t target = (uint64_t)clock * 8;
+    uint32_t quotient = (uint32_t)(target / rate);
+    uint32_t low = MIN(quotient, MAX_DIVISOR);
+    uint32_t high = quotient;
+    if (target % rate != 0) {
+        high++;
+    }
+    while (low != 0 && !has_divisor(chip, low)) {
+        low--;
+    }
+    while (high <= MAX_DIVISOR && !has_divisor(chip, high)) {
+        high++;
+    }
+
+    // The nearer rate, clock * 8 / d8, misses by the smaller miss / d8.
+    uint32_t d8 = high;
+    if (high > MAX_DIVISOR) {
+        d8 = low;
+    } else if (low != 0 && miss(target, low, rate) * high < miss(target, high, rate) * low) {
+        d8 = low;
+    }
+    if (d8 == 0 || miss(target, d8, rate) * 100 > (uint64_t)d8 * rate * 3) {
         return false;
     }
 
-    uint32_t d16 = clock * 16 / rate;
-    if ((d16 & 0xf) == 1) {
-        d16 &= ~(uint32_t)7;
-    } else if (chip == FTDI_FT232A) {
-        d16 = (uint32_t)((int32_t)d16 + roundoff[d16 & 0xf]);
-    } else {
-        d16++;
-    }
-
-    uint32_t d8 = d16 / 2;
-    uint32_t actual = clock * 8 / d8;
-    if (actual < rate * 100 / 103 || actual > rate * 100 / 97) {
-        return false;
-    }
-
-    uint32_t n = d8 / 8;
-    uint32_t value;
-    if (n == 1) {
-        // Divisors 0 and 1 mean 3 and 2 MBaud, or 12 and 8 on 12 MHz (FTDI
-        // AN_120 Version 1.2, 3 and 4.4).
-        value = (d8 % 8) == 0 ? (uint32_t)0 : (uint32_t)1;
-    } else if (n > 16383) {
-        return false;
-    } else {
-        value = n | (uint32_t)frac_code[d8 % 8] << 14;
-    }
-    if (fast) {
-        value |= (uint32_t)1 << 17;
+    // A divisor of 1 is given as 0, and one of 1.5 as 1 (FTDI AN_120 Version
+    // 1.2, 3 and 4.4).
+    if (d8 == 12) {
+        value |= 1;
+    } else if (d8 != 8) {
+        value |= d8 / 8 | (uint32_t)frac_code[d8 % 8] << 14;
     }
     *encoded = value;
     return true;
 }
-// END FreeBSD sys/dev/usb/serial/uftdi.c
 
 static bool data_value(const struct tendril_serial *port, uint16_t *value) {
     const struct tendril_serial_config *config = &port->config;
