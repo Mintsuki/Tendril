@@ -59,6 +59,11 @@ static uint64_t now;
 static size_t fail_in;
 static size_t attempts;
 static size_t split;
+static size_t map_fail_in;
+static size_t map_shift_in;
+static uintptr_t map_shifted;
+static bool map_overrun;
+static bool dma_high;
 static int lock_depth;
 
 #define LOG_RING 64
@@ -150,6 +155,11 @@ void glue_reset(void) {
     fail_in = 0;
     attempts = 0;
     split = 0;
+    map_fail_in = 0;
+    map_shift_in = 0;
+    map_shifted = 0;
+    map_overrun = false;
+    dma_high = false;
     lock_depth = 0;
     ring_next = 0;
     warnings = 0;
@@ -185,6 +195,22 @@ void glue_fail_alloc(size_t n) {
 
 void glue_map_split(size_t bytes) {
     split = bytes;
+}
+
+void glue_map_fail(size_t n) {
+    map_fail_in = n;
+}
+
+void glue_map_shift(size_t n) {
+    map_shift_in = n;
+}
+
+void glue_map_overrun(bool overrun) {
+    map_overrun = overrun;
+}
+
+void glue_dma_high(bool high) {
+    dma_high = high;
 }
 
 size_t glue_warnings(void) {
@@ -262,7 +288,7 @@ void *tendril_glue_dma_alloc(void *ctx, size_t size, size_t align, bool dma32, u
     }
     struct entry e = { .size = size, .dma = true };
     void *p;
-    if (dma32) {
+    if (dma32 && !dma_high) {
         // Below 4 GiB, where the kernel puts MAP_32BIT mappings, with room to
         // align the allocation within the mapping.
         size_t a = align < 4096 ? 4096 : align;
@@ -306,17 +332,31 @@ size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t
     (void)ctx;
     (void)dir;
     *dma = (uint64_t)(uintptr_t)ptr;
+    if (map_fail_in != 0 && --map_fail_in == 0) {
+        return 0;
+    }
+    if (map_shift_in != 0 && --map_shift_in == 0) {
+        map_shifted = (uintptr_t)ptr;
+        *dma += 0x100;
+    }
+    size_t n = size;
     if (split != 0) {
         size_t room = split - (size_t)((uintptr_t)ptr % split);
-        return room < size ? room : size;
+        n = room < size ? room : size;
     }
-    return size;
+    // Beyond what the interface allows, to see the library hold to the size it
+    // asked for.
+    return map_overrun ? n + 1 : n;
 }
 
 void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t dma) {
     (void)ctx;
     (void)dir;
-    if (dma != (uint64_t)(uintptr_t)ptr) {
+    uint64_t given = (uint64_t)(uintptr_t)ptr;
+    if ((uintptr_t)ptr == map_shifted) {
+        given += 0x100;
+    }
+    if (dma != given) {
         die("unmap of an address the mapping did not give", (uintptr_t)ptr, size);
     }
 }

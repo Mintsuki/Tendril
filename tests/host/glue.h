@@ -73,6 +73,16 @@ size_t glue_allocations(void);
 
 // DMA mappings cut at every `bytes` boundary of the buffer; 0 for whole.
 void glue_map_split(size_t bytes);
+// The `n`th DMA mapping from here maps nothing; 0 for none.
+void glue_map_fail(size_t n);
+// The `n`th DMA mapping from here gives a bus address 0x100 past its memory's,
+// as an IOMMU may; 0 for none.
+void glue_map_shift(size_t n);
+// DMA mappings claim a byte more than asked for.
+void glue_map_overrun(bool overrun);
+// DMA memory asked for below 4 GiB comes from anywhere, as from a glue that
+// does not heed the request.
+void glue_dma_high(bool high);
 
 // Warnings and errors logged since the reset, and whether a message containing
 // `text` was.
