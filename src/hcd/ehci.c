@@ -1609,6 +1609,11 @@ static int build_sitds(
             // A start-split per 188 bytes, in microframes 0 to 5 (EHCI 1.0,
             // 4.12.3).
             size_t splits = MAX((len + FS_BYTES_PER_UFRAME - 1) / FS_BYTES_PER_UFRAME, (size_t)1);
+            if (sa + splits > 6) {
+                // Its start-splits would not fit the S-mask, which must hold
+                // as many as the T-count (EHCI 1.0, 3.4.5): skipped too.
+                sitd->dropped = true;
+            }
             uint32_t end = sa + splits >= 8 ? 0 : (uint32_t)1 << (sa + splits);
             sitd->schedule = le((end - ((uint32_t)1 << sa)) & 0x3f);
             // Transaction position: all for one split, else begin.
