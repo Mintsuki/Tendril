@@ -32,7 +32,8 @@ name, version, and section.
   1.0; USB Attached SCSI Protocol (UASP), Revision 1.0.
 - USB Class Definitions for Communications Devices, Revision 1.2 with errata
   and ECNs through April 3, 2025; CDC PSTN Subclass, Revision 1.2; CDC ECM
-  Subclass, Revision 1.2; CDC NCM Subclass, Revision 1.0 (Errata 1).
+  Subclass, Revision 1.2; CDC NCM Subclass, Revision 1.1 (Errata 1); CDC WMC
+  Subclass, Revision 1.1 (Errata 1).
 - Microsoft [MS-RNDIS]: Remote Network Driver Interface Specification (RNDIS)
   Protocol, v20130118 (revision 1.0).
 

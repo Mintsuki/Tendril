@@ -124,8 +124,8 @@
 #endif
 
 // Ethernet adapters: the CDC Ethernet Control Model (CDC ECM 1.2) and Network
-// Control Model (CDC NCM 1.0 Errata 1), with the notifications of CDC 1.2, and
-// RNDIS ([MS-RNDIS] v20130118).
+// Control Model, as an NCM 1.0 host (CDC NCM 1.1 Errata 1, 2.4), with the
+// notifications of CDC 1.2, and RNDIS ([MS-RNDIS] v20130118).
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -174,7 +174,7 @@
     (TENDRIL_DIR_OUT | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE)
 #define REQ_IN (TENDRIL_DIR_IN | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE)
 
-// CDC ECM 1.2, 6.2, and CDC NCM 1.0 Errata 1, 6.2
+// CDC ECM 1.2, 6.2, and CDC NCM 1.1 Errata 1, 7.2
 #define SET_ETHERNET_MULTICAST_FILTERS 0x40
 #define SET_ETHERNET_PACKET_FILTER 0x43
 #define GET_NTB_PARAMETERS 0x80
@@ -187,12 +187,12 @@
 #define NOTIFY_NETWORK_CONNECTION 0x00
 #define NOTIFY_SPEED_CHANGE 0x2a
 
-// bmNetworkCapabilities (CDC NCM 1.0 Errata 1, 5.2.1, Table 5-2)
+// bmNetworkCapabilities (CDC NCM 1.1 Errata 1, 6.2.1, Table 6-2)
 #define NCM_CAP_PACKET_FILTER ((uint32_t)1 << 0)
 #define NCM_CAP_NET_ADDRESS ((uint32_t)1 << 1)
 #define NCM_CAP_MAX_DATAGRAM ((uint32_t)1 << 3)
 
-// CDC NCM 1.0 Errata 1, 3 and 6.2.1
+// CDC NCM 1.1 Errata 1, 3 and 7.2.1
 #define NTB_PARAMS_LEN 28
 #define NTB_FORMAT_32 ((uint32_t)1 << 1)
 #define NTB_SIZE_LIMIT 16384
@@ -583,7 +583,7 @@ static bool has_bulk_pair(const uint8_t *p, const uint8_t *end) {
 }
 
 // The first alternate setting with a bulk IN and a bulk OUT endpoint (CDC ECM
-// 1.2, 3.3; CDC NCM 1.0 Errata 1, 5.3).
+// 1.2, 3.3; CDC NCM 1.1 Errata 1, 6.3).
 static bool find_data_alt(struct tendril_interface *intf, size_t *alt) {
     for (size_t a = 0; a < intf->num_alts; a++) {
         const uint8_t *p = (const uint8_t *)intf->alts[a];
@@ -640,9 +640,9 @@ static bool match_class(
             case CDC_SUBCLASS_MDLM: {
                 // Some handheld devices running Linux present their Ethernet
                 // function so, with ECM's descriptors and protocol (clean-room
-                // specification). MDLM carries other functions too, which its
-                // own functional descriptors tell apart (CDC 1.2, Table 13),
-                // so one without ECM's is not taken.
+                // specification). MDLM carries other functions too, which the
+                // GUID of its own functional descriptor tells apart (CDC WMC
+                // 1.1 Errata 1, 6.7), so one without ECM's is not taken.
                 *kind = TENDRIL_NET_ECM;
                 return find_ethernet_desc(intf) != NULL;
             }
@@ -682,7 +682,7 @@ static struct tendril_interface *find_data_interface(struct tendril_interface *i
     }
 
     // BEGIN OpenBSD sys/dev/usb/if_uncm.c
-    // An IAD may group the two interfaces instead (CDC NCM 1.0 Errata 1, 7.4);
+    // An IAD may group the two interfaces instead (CDC NCM 1.1 Errata 1, 9.4);
     // OpenBSD's sys/dev/usb/if_uncm.c (ISC license) falls back the same way.
     if (data == NULL && intf->iad != NULL && intf->iad->first_interface == intf->number
      && intf->iad->interface_count >= 2 && intf->number < 0xff) {
@@ -780,7 +780,7 @@ static void read_functional(struct tendril_net *net) {
     }
     net->rx_max_frame = net->max_frame;
 
-    // NCM Functional Descriptor (CDC NCM 1.0 Errata 1, 5.2.1, Table 5-2)
+    // NCM Functional Descriptor (CDC NCM 1.1 Errata 1, 6.2.1, Table 6-2)
     if (ncm != NULL) {
         net->ncm_caps = ncm[5];
     }
@@ -892,7 +892,7 @@ static bool power_of_two(uint32_t v) {
 }
 
 // BEGIN OpenBSD sys/dev/usb/if_uncm.c
-// GET_NTB_PARAMETERS (CDC NCM 1.0 Errata 1, 6.2.1, Table 6-3), used as
+// GET_NTB_PARAMETERS (CDC NCM 1.1 Errata 1, 7.2.1, Table 7-3), used as
 // OpenBSD's sys/dev/usb/if_uncm.c (ISC license, uncm_ntb_setup) does unless
 // noted.
 static bool ntb_params(struct tendril_net *net) {
@@ -1072,7 +1072,7 @@ static void setup_result(struct tendril_net *net, int status, size_t actual) {
         }
         case STEP_NTB_FORMAT: {
             // A failure is harmless: alternate setting 0 selected NTB-16
-            // already (CDC NCM 1.0 Errata 1, 7.2).
+            // already (CDC NCM 1.1 Errata 1, 9.2).
             setup_goto(net, STEP_NTB_INPUT_SIZE);
             break;
         }
@@ -1220,7 +1220,7 @@ static void setup_finish(struct tendril_net *net) {
 
 // Each step starts the next from its completion. The data interface is in
 // alternate setting 0, which reset the function's network state (CDC ECM 1.2,
-// 3.3; CDC NCM 1.0 Errata 1, 7.2).
+// 3.3; CDC NCM 1.1 Errata 1, 9.2).
 static void setup_run(struct tendril_net *net) {
     int status;
 
@@ -1251,7 +1251,7 @@ static void setup_run(struct tendril_net *net) {
         }
         case STEP_NTB_FORMAT: {
             // NTB-16. Forbidden for functions without NTB-32, and only valid
-            // in alternate setting 0 (CDC NCM 1.0 Errata 1, 6.2.5).
+            // in alternate setting 0 (CDC NCM 1.1 Errata 1, 7.2.5).
             if ((net->ntb_formats & NTB_FORMAT_32) != 0) {
                 setup_request(net, REQ_OUT, SET_NTB_FORMAT, 0, 0);
             } else {
@@ -1261,8 +1261,8 @@ static void setup_run(struct tendril_net *net) {
         }
         case STEP_NTB_INPUT_SIZE: {
             // The 4-byte form is valid whatever D5 says, and the host picks
-            // from 2048 to the function's maximum (CDC NCM 1.0 Errata 1,
-            // 6.2.7, Table 6-4).
+            // from 2048 to the function's maximum (CDC NCM 1.1 Errata 1,
+            // 7.2.7, Table 7-4).
             if (net->ntb_in_max > NTB_SIZE_LIMIT) {
                 put_le32(net->ctrl_buf, NTB_SIZE_LIMIT);
                 setup_request(net, REQ_OUT, SET_NTB_INPUT_SIZE, 0, 4);
@@ -1272,8 +1272,8 @@ static void setup_run(struct tendril_net *net) {
             break;
         }
         case STEP_MAX_DATAGRAM: {
-            // The host must read or set it (CDC NCM 1.0 Errata 1, 6.2.8 and
-            // 7.2).
+            // The host must read or set it (CDC NCM 1.1 Errata 1, 7.2.8 and
+            // 9.2).
             if ((net->ncm_caps & NCM_CAP_MAX_DATAGRAM) != 0) {
                 setup_request(net, REQ_IN, GET_MAX_DATAGRAM_SIZE, 0, 2);
             } else {
@@ -1284,7 +1284,7 @@ static void setup_run(struct tendril_net *net) {
         case STEP_NET_ADDRESS: {
             // A function that filters passes on only the frames to its own
             // address, so it is told the made-up one, while the data interface
-            // is in alternate setting 0 (CDC NCM 1.0 Errata 1, 6.2.3).
+            // is in alternate setting 0 (CDC NCM 1.1 Errata 1, 7.2.3).
             if (net->mac_unknown && (net->ncm_caps & NCM_CAP_NET_ADDRESS) != 0) {
                 memcpy(net->ctrl_buf, net->mac, MAC_LEN);
                 setup_request(net, REQ_OUT, SET_NET_ADDRESS, 0, MAC_LEN);
@@ -1649,7 +1649,7 @@ static void ecm_receive(struct tendril_net *net, const uint8_t *frame, size_t le
 }
 
 // Delivers the datagrams of the NDP16 at `ndp` in an NTB-16 of `block` bytes
-// (CDC NCM 1.0 Errata 1, 3.3.1, Table 3-3), `total` counting the bytes of the
+// (CDC NCM 1.1 Errata 1, 3.3.1, Table 3-3), `total` counting the bytes of the
 // NTB's datagrams so far. Returns its wNextNdpIndex, or 0 where it is not an
 // NDP16 or the rest of the NTB is ignored.
 static size_t ncm_ndp(
@@ -1704,7 +1704,7 @@ static size_t ncm_ndp(
     return get_le16(p + 6);
 }
 
-// One NTB-16 (CDC NCM 1.0 Errata 1, 3).
+// One NTB-16 (CDC NCM 1.1 Errata 1, 3).
 static void ncm_receive(struct tendril_net *net, const uint8_t *ntb, size_t len) {
     if (len < NTH16_LEN || get_le32(ntb) != NTH16_SIGNATURE) {
         return;
@@ -1943,8 +1943,8 @@ static bool tx_any_busy(struct tendril_net *net) {
 }
 
 // The lowest offset from `off` where (offset + 14) % divisor == remainder: the
-// remainder applies to the payload after the Ethernet header (CDC NCM 1.0
-// Errata 1, 3.3.4 and Table 6-3). OpenBSD's sys/dev/usb/if_uncm.c (ISC
+// remainder applies to the payload after the Ethernet header (CDC NCM 1.1
+// Errata 1, 3.3.4 and Table 7-3). OpenBSD's sys/dev/usb/if_uncm.c (ISC
 // license) applies it to the start of the datagram instead; this follows the
 // specification's text.
 static size_t datagram_offset(const struct tendril_net *net, size_t off) {
@@ -1954,7 +1954,7 @@ static size_t datagram_offset(const struct tendril_net *net, size_t off) {
     return off + (net->ndp_out_remainder + divisor - at) % divisor;
 }
 
-// Packs queued frames into an NTB-16 in tx->buf (CDC NCM 1.0 Errata 1, 3) and
+// Packs queued frames into an NTB-16 in tx->buf (CDC NCM 1.1 Errata 1, 3) and
 // returns its length, or 0 if the first frame does not fit even alone.
 static size_t ntb_build(struct tendril_net *net, struct net_tx *tx) {
     uint8_t *b = tx->buf;
@@ -2083,7 +2083,7 @@ static int tx_submit(struct tendril_net *net, struct net_tx *tx) {
         }
         buf = tx->buf;
         // Only an NTB of exactly the maximum size may end without a short
-        // packet (CDC NCM 1.0 Errata 1, 3.2.1).
+        // packet (CDC NCM 1.1 Errata 1, 3.2.1).
         if (len == net->ntb_out_max) {
             flags = 0;
         }
