@@ -38,6 +38,9 @@
 #define MODEL_HID_QUEUE 32
 #define MODEL_HID_REPORT 256
 
+// What a hook gives to leave the request or transfer to the model.
+#define MODEL_HID_PASS (-10001)
+
 struct model_hid {
     struct model_device device;
     uint8_t device_desc[18];
@@ -61,6 +64,27 @@ struct model_hid {
     uint8_t feature[MODEL_HID_REPORT];
     size_t feature_size;
     bool stall_get_report;
+    // Asked first about each request the standard handling leaves, and each
+    // transfer on another endpoint, as model_ops are: a status, MODEL_PENDING,
+    // or MODEL_HID_PASS.
+    int (*control_hook)(
+        struct model_hid *hid,
+        const struct model_setup *setup,
+        uint8_t *data,
+        size_t length,
+        size_t *actual
+    );
+    int (*transfer_hook)(
+        struct model_hid *hid,
+        uint8_t address,
+        uint8_t *data,
+        size_t length,
+        size_t *actual
+    );
+    // Output reports an interrupt OUT endpoint took, and the last of them.
+    size_t out_reports;
+    uint8_t out_report[MODEL_HID_REPORT];
+    size_t out_report_size;
 };
 
 // A device of the boot subclass and `protocol` (1 for a keyboard, 2 for a

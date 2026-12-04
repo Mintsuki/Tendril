@@ -110,6 +110,12 @@ static int hid_control(
     size_t *actual
 ) {
     struct model_hid *hid = model->ctx;
+    if (hid->control_hook != NULL) {
+        int st = hid->control_hook(hid, setup, data, length, actual);
+        if (st != MODEL_HID_PASS) {
+            return st;
+        }
+    }
     if (setup->request_type == (TENDRIL_DIR_IN | TENDRIL_RECIP_INTERFACE)
      && setup->request == TENDRIL_REQ_GET_DESCRIPTOR) {
         if ((setup->value >> 8) == DT_REPORT) {
@@ -171,8 +177,18 @@ static int hid_transfer(
 ) {
     struct model_hid *hid = model->ctx;
     (void)stream;
+    if (hid->transfer_hook != NULL) {
+        int st = hid->transfer_hook(hid, address, data, length, actual);
+        if (st != MODEL_HID_PASS) {
+            return st;
+        }
+    }
     if (address != 0x81) {
         // Output reports on an interrupt OUT endpoint, if the device had one.
+        if ((address & 0x80) == 0) {
+            hid->out_report_size = give(hid->out_report, sizeof(hid->out_report), data, length);
+            hid->out_reports++;
+        }
         *actual = length;
         return TENDRIL_OK;
     }
