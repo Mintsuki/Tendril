@@ -1024,11 +1024,11 @@ static struct tendril_interface *find_interface(struct tendril_device *dev, uint
     return NULL;
 }
 
-// Builds interface objects for configuration `index`, with no endpoints yet.
 static const uint8_t *find_after(const uint8_t *p, const uint8_t *end, int type) {
     return tendril_desc_find(tendril_desc_next(p, end), end, type);
 }
 
+// Builds interface objects for configuration `index`, with no endpoints yet.
 static int build_interfaces(struct tendril_device *dev, size_t index) {
     const uint8_t *config = dev->configs[index];
     const uint8_t *end = config + dev->config_sizes[index];
