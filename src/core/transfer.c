@@ -340,7 +340,8 @@ static int start(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     if (dev->suspended) {
         return TENDRIL_ERR_SUSPENDED;
     }
-    if (ep->halted) {
+    // A clear resets the data toggle under any transfer run meanwhile.
+    if (ep->halted || (ep->clearing && ep->streams == 0)) {
         return TENDRIL_ERR_HALTED;
     }
     if (dev->config_busy && xfer != dev->config_xfer) {

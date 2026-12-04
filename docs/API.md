@@ -992,10 +992,11 @@ as USB 2.0 section 5.3.2 has it: the transfers queued behind it complete with
 `TENDRIL_ERR_HALTED`, without having run, and the endpoint takes no transfer
 (`tendril_transfer_submit()` returns `TENDRIL_ERR_HALTED`) until
 `tendril_endpoint_clear_halt()` succeeds, which brings the data toggle back to
-DATA0 on both sides (USB 2.0 section 9.4.5). Isochronous endpoints never halt,
-control endpoints take the next request after a stall, and a stream endpoint's
-transfers go on, each on its stream, as UAS has the device stall one command's
-data alone.
+DATA0 on both sides (USB 2.0 section 9.4.5). An endpoint being cleared refuses
+transfers the same way, as the clear resets the toggle under them. Isochronous
+endpoints never halt, control endpoints take the next request after a stall,
+and a stream endpoint's transfers go on, each on its stream, as UAS has the
+device stall one command's data alone.
 
 ## Isochronous scheduling and frame numbers
 

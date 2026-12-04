@@ -568,10 +568,10 @@ size_t tendril_endpoint_max_streams(struct tendril_endpoint *ep);
 // which the endpoint takes transfers again. A transfer failing with
 // TENDRIL_ERR_STALL, TENDRIL_ERR_IO, or TENDRIL_ERR_BABBLE on a bulk or
 // interrupt endpoint without streams halts it: those queued behind it, and
-// those submitted before the halt is cleared, fail with TENDRIL_ERR_HALTED,
-// and the clear waits for those queued behind it. TENDRIL_ERR_BUSY while a
-// clear is under way, or while transfers are queued on an endpoint that is not
-// halted, but for those of other streams.
+// those submitted before the halt is cleared, or while a clear is under way,
+// fail with TENDRIL_ERR_HALTED, and the clear waits for those queued behind
+// it. TENDRIL_ERR_BUSY while a clear is under way, or while transfers are
+// queued on an endpoint that is not halted, but for those of other streams.
 int tendril_endpoint_clear_halt(
     struct tendril_endpoint *ep,
     void (*done)(void *ctx, int status),
