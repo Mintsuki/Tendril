@@ -697,7 +697,8 @@ struct tendril_driver {
     // its endpoints. False refuses, failing the suspend with TENDRIL_ERR_BUSY.
     // A device bound to a driver without this hook cannot be suspended.
     bool (*suspend)(struct tendril_interface *intf);
-    // The device resumed, or its suspend failed after suspend() was called.
+    // The device resumed, or its suspend failed after suspend() was called, in
+    // which case transfers left outstanding may still be in flight.
     void (*resume)(struct tendril_interface *intf);
     // A device resumed because it signalled remote wakeup, after the resume()
     // hooks ran.
