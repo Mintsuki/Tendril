@@ -805,6 +805,26 @@ static void streams_limits(void) {
     done(0);
 }
 
+// A request for streams that names an endpoint twice, which is refused, the
+// endpoint left as it was.
+static void streams_twice(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 1024, 0, 0, 4, 0, 0, 100, 0, 0 }
+    };
+    struct tendril_device *dev = dev_setup(TENDRIL_SPEED_SUPER, eps, 1);
+    if (dev != NULL) {
+        struct tendril_endpoint *ep = dev_ep(dev, 0x81);
+        struct tendril_endpoint *twice[2] = { ep, ep };
+        struct op op = { false, 0 };
+        size_t n = 2;
+        int st = tendril_endpoint_alloc_streams(twice, 2, &n, op_done, &op);
+        CHECK(finish(&op, st) == TENDRIL_ERR_INVALID);
+        st = tendril_endpoint_alloc_streams(&ep, 1, &n, op_done, &op);
+        CHECK(finish(&op, st) == TENDRIL_OK && n == 2);
+    }
+    done(0);
+}
+
 // Streams on an endpoint with a transfer queued, and while another change to
 // the device's contexts is under way.
 static void streams_busy(void) {
@@ -1446,6 +1466,7 @@ static const struct check_case cases[] = {
     { "iso_ring", iso_ring },
     { "streams", streams },
     { "streams_limits", streams_limits },
+    { "streams_twice", streams_twice },
     { "streams_busy", streams_busy },
     { "hub_high", hub_high },
     { "hub_super", hub_super },

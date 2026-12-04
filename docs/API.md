@@ -922,10 +922,10 @@ Gives `count` bulk endpoints of one device `*streams` streams each, with IDs 1
 to `*streams`. Only xHCI does streams.
 
 - **Returns** `TENDRIL_OK`, having lowered `*streams` to what the endpoints and
-  controller allow; `TENDRIL_ERR_INVALID` if `count` or `*streams` is 0, or an
-  endpoint is not open; `TENDRIL_ERR_UNSUPPORTED` if the controller has no
-  streams, or the endpoints are not all bulk endpoints of one device with
-  streams; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
+  controller allow; `TENDRIL_ERR_INVALID` if `count` or `*streams` is 0, an
+  endpoint is not open, or one is given twice; `TENDRIL_ERR_UNSUPPORTED` if the
+  controller has no streams, or the endpoints are not all bulk endpoints of one
+  device with streams; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
   `TENDRIL_ERR_BUSY` if a configuration change, power operation, or reset is
   under way; `TENDRIL_ERR_NO_MEMORY`; or an error from the controller.
 

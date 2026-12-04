@@ -2845,6 +2845,12 @@ int tendril_endpoint_alloc_streams(
         if (!eps[i]->open) {
             return TENDRIL_ERR_INVALID;
         }
+        // Each endpoint is set up once, as the controller's driver takes it.
+        for (size_t j = 0; j < i; j++) {
+            if (eps[j] == eps[i]) {
+                return TENDRIL_ERR_INVALID;
+            }
+        }
         // The endpoint has 2^MaxStreams streams, of IDs 1 to 65533 at most
         // (USB 3.2 revision 1.1, 8.12.1.4.1).
         size_t most = MIN(eps[i]->max_streams, MAX_STREAM_ID);
