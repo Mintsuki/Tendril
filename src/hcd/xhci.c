@@ -348,6 +348,9 @@ struct xhci_ep {
     size_t pending_set_deq;
     bool stopping;
     bool recovering;
+    // A reset of the sequence state waiting for the cancellation or the halt
+    // recovery under way to end.
+    struct tendril_async *reset_wait;
     // The Stop Endpoint and Reset Endpoint commands of halt recovery and
     // cancellation, which no allocation may fail.
     struct xhci_cmd stop_cmd;
@@ -1128,6 +1131,33 @@ static size_t sweep_ring(
     return queued ? 1 : 0;
 }
 
+static int xhci_endpoint_reset(
+    struct tendril_hc *hc,
+    struct tendril_endpoint *ep,
+    struct tendril_async *async
+);
+
+// The cancellation or the halt recovery is over, and what waited for it goes
+// on.
+static void recovery_over(struct tendril_hc *hc, struct xhci_ep *xep) {
+    xep->recovering = false;
+    if (any_cancelled(xep)) {
+        start_stop(hc, xep);
+        return;
+    }
+    if (has_pending(xep)) {
+        doorbell_ep(hc, xep);
+    }
+    struct tendril_async *async = xep->reset_wait;
+    if (async != NULL) {
+        xep->reset_wait = NULL;
+        int st = xhci_endpoint_reset(hc, xep->ep, async);
+        if (st != TENDRIL_OK) {
+            tendril_async_complete(hc, async, st);
+        }
+    }
+}
+
 static void sweep(struct tendril_hc *hc, struct xhci_ep *xep) {
     size_t issued = 0;
     if (xep->num_streams == 0) {
@@ -1139,12 +1169,7 @@ static void sweep(struct tendril_hc *hc, struct xhci_ep *xep) {
     }
     xep->pending_set_deq = issued;
     if (issued == 0) {
-        xep->recovering = false;
-        if (any_cancelled(xep)) {
-            start_stop(hc, xep);
-        } else if (has_pending(xep)) {
-            doorbell_ep(hc, xep);
-        }
+        recovery_over(hc, xep);
     }
 }
 
@@ -1166,12 +1191,7 @@ static void set_deq_done(
     if (xep->pending_set_deq != 0 && --xep->pending_set_deq != 0) {
         return;
     }
-    xep->recovering = false;
-    if (any_cancelled(xep)) {
-        start_stop(hc, xep);
-    } else if (has_pending(xep)) {
-        doorbell_ep(hc, xep);
-    }
+    recovery_over(hc, xep);
 }
 
 static void stop_done(struct tendril_hc *hc, struct xhci_cmd *cmd, int code, struct xhci_trb *ev) {
@@ -1556,8 +1576,15 @@ static void fail_all(struct tendril_hc *hc) {
     struct tendril_list *it;
     LIST_FOR_EACH(it, &hc->devices) {
         struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
-        if (dev->hcd != NULL) {
-            ctx_fail(hc, dev->hcd, TENDRIL_ERR_CONTROLLER);
+        struct xhci_dev *xd = dev->hcd;
+        if (xd != NULL) {
+            ctx_fail(hc, xd, TENDRIL_ERR_CONTROLLER);
+            for (size_t i = 0; i < 32; i++) {
+                if (xd->eps[i] != NULL && xd->eps[i]->reset_wait != NULL) {
+                    tendril_async_complete(hc, xd->eps[i]->reset_wait, TENDRIL_ERR_CONTROLLER);
+                    xd->eps[i]->reset_wait = NULL;
+                }
+            }
         }
         tendril_transfer_fail_endpoint(hc, &dev->ep0, TENDRIL_ERR_CONTROLLER);
         for (size_t i = 0; i < dev->num_interfaces; i++) {
@@ -2787,9 +2814,9 @@ static int xhci_configure(
     return st;
 }
 
-// Resets the endpoint's sequence state after a halt was cleared. Recovery
-// already reset it with Reset Endpoint after a halt; otherwise, dropping and
-// re-adding the endpoint does.
+// Resets the endpoint's sequence state after a halt was cleared, by dropping
+// and adding the endpoint again, once a cancellation or a halt recovery under
+// way is over.
 static int xhci_endpoint_reset(
     struct tendril_hc *hc,
     struct tendril_endpoint *ep,
@@ -2807,8 +2834,18 @@ static int xhci_endpoint_reset(
     }
     struct xhci_ep *xep = xep_of(ep);
     if (xep == NULL || ep->type == TENDRIL_ENDPOINT_XFER_CONTROL || xep->num_streams != 0
-     || has_pending(xep) || xep->stopping || xep->recovering) {
+     || has_pending(xep)) {
         tendril_async_complete(hc, async, TENDRIL_OK);
+        return TENDRIL_OK;
+    }
+    // A halt's Reset Endpoint resets the sequence state (xHCI 1.2, 4.6.8), but
+    // a cancellation's Stop Endpoint and Set TR Dequeue Pointer do not: the
+    // reset waits for either to end.
+    if (xep->stopping || xep->recovering) {
+        if (xep->reset_wait != NULL) {
+            return TENDRIL_ERR_BUSY;
+        }
+        xep->reset_wait = async;
         return TENDRIL_OK;
     }
     clear_input(hc, xd);
