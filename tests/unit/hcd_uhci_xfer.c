@@ -585,6 +585,23 @@ static void transaction_errors(void) {
     stop();
 }
 
+// A controller writing an ActLen past the TD's length: the transfer is not to
+// be taken as having moved more than it asked for.
+static void actual_length(void) {
+    if (start_loop()) {
+        struct emu_uhci_fault f = {
+            EMU_UHCI_FAULT_ACTLEN, EMU_UHCI_ANY, 1, EMU_UHCI_PID_IN, 0, 1, 0x3ff
+        };
+        emu_uhci_fault(&emu, &f);
+        CHECK(run(bulk_out, sent, 64, 0) == TENDRIL_OK);
+        struct tendril_transfer xfer;
+        CHECK(submit(&xfer, bulk_in, low, 64, 0) == TENDRIL_OK);
+        CHECK(wait_xfer(&xfer) == TENDRIL_OK);
+        CHECK(xfer.actual <= 64);
+    }
+    stop();
+}
+
 // Cancellations
 
 static void cancels(void) {
@@ -1251,6 +1268,7 @@ static const struct check_case cases[] = {
     { "bulk_transfers", bulk_transfers },
     { "short_reads", short_reads },
     { "transaction_errors", transaction_errors },
+    { "actual_length", actual_length },
     { "cancels", cancels },
     { "halt_retires", halt_retires },
     { "intervals", intervals },

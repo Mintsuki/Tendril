@@ -490,6 +490,13 @@ static void free_xfer_tds(struct tendril_hc *hc, struct tendril_transfer *xfer) 
     free_chain(hc, xfer_first(xfer), xfer_last(xfer)->sw_next);
 }
 
+// What a retired TD moved: its ActLen, which a controller may write past the
+// MaxLen it was given.
+static size_t td_moved(uint32_t status, uint32_t token) {
+    size_t max = ((token >> 21) + 1) & 0x7ff;
+    return MIN((size_t)TD_ACTLEN(status), max);
+}
+
 static uint32_t td_token(struct tendril_endpoint *ep, uint32_t pid, size_t len, uint32_t toggle) {
     return TOKEN_MAXLEN(len)
          | (toggle != 0 ? TOKEN_D : 0)
@@ -675,7 +682,7 @@ static bool scan_queue_xfer(
             }
             dma_barrier();
             uint32_t token = le(td->token);
-            size_t moved = TD_ACTLEN(s);
+            size_t moved = td_moved(s, token);
             bool data = !control || (td != first && td != last);
             if (data) {
                 actual += moved;
@@ -783,7 +790,7 @@ static void sweep_qh(struct tendril_hc *hc, struct uhci_qh *qh) {
                              ^ ((s & TD_ERRORS) == 0));
                 if (!control
                  || (td != xfer_first(xfer) && td != xfer_last(xfer))) {
-                    actual += TD_ACTLEN(s);
+                    actual += td_moved(s, token);
                 }
             }
         }
@@ -992,7 +999,7 @@ static void scan_iso(struct tendril_hc *hc) {
                 pkt->actual = 0;
             } else {
                 pkt->status = TENDRIL_OK;
-                pkt->actual = in ? TD_ACTLEN(s) : pkt->length;
+                pkt->actual = in ? MIN((size_t)TD_ACTLEN(s), pkt->length) : pkt->length;
             }
             actual += pkt->actual;
         }
