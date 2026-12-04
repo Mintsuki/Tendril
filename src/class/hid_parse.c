@@ -497,8 +497,20 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
         }
     }
 
-    // Trim the arrays to their counts, which tendril_hid_free() relies on.
+    // A descriptor that describes no report, such as an empty one or one of
+    // zeros, describes nothing a report can be read by.
     struct tendril_hid_report_desc *rd = p->rd;
+    if (st == TENDRIL_OK) {
+        st = TENDRIL_ERR_PROTOCOL;
+        for (size_t r = 0; r < rd->num_reports; r++) {
+            if (rd->reports[r].bits != 0) {
+                st = TENDRIL_OK;
+                break;
+            }
+        }
+    }
+
+    // Trim the arrays to their counts, which tendril_hid_free() relies on.
     if (st == TENDRIL_OK) {
         st = trim(
             (void **)&rd->fields, p->cap_fields, rd->num_fields, sizeof(struct tendril_hid_field)
