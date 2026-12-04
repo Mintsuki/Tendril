@@ -394,8 +394,9 @@ static void bos_reads(void) {
     fake_hc_remove(hc);
 }
 
-// Languages: none listed, a list refused, cut short, or of the wrong type; US
-// English preferred where listed, the first language otherwise.
+// Languages: none listed, a list refused, cut short, or of the wrong type,
+// where no strings are read at enumeration, and later reads take US English;
+// US English preferred where listed, the first language otherwise.
 static void languages(void) {
     struct tendril_hc *hc = add();
     if (hc == NULL) {
@@ -441,8 +442,7 @@ static void languages(void) {
             char buf[8];
             struct op op = { false, 0 };
             int st = tendril_device_read_string(dev, 2, buf, sizeof(buf), op_done, &op);
-            CHECK((st == TENDRIL_ERR_UNSUPPORTED) == (i == 0));
-            CHECK(finish(hc, &op, st) == (i == 0 ? TENDRIL_ERR_UNSUPPORTED : TENDRIL_OK));
+            CHECK(finish(hc, &op, st) == TENDRIL_OK);
         }
         unplug(hc);
     }

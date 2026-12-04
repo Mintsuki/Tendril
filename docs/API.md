@@ -759,14 +759,14 @@ configuration changes, and the new interfaces are offered to drivers.
 
 Reads string descriptor `index` in US English where the device lists it among
 its languages, and in its first language otherwise (US English where its list
-of languages could not be read), into `buf` as UTF-8, NUL-terminated and cut to
-`size - 1` bytes. The strings read at enumeration take the same language.
+of languages could not be read, or names none), into `buf` as UTF-8,
+NUL-terminated and cut to `size - 1` bytes. The strings read at enumeration
+take the same language; none are read there where the list was not.
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_INVALID` for index 0;
   `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_UNSUPPORTED`, without a request, for a
-  device that lists no language, and so has no strings (USB 2.0 section
-  9.6.7), or that has `TENDRIL_DEV_QUIRK_NO_STRINGS`; `TENDRIL_ERR_BUSY` while
-  a configuration change or reset is under way; `TENDRIL_ERR_NO_MEMORY`; or an
+  device that has `TENDRIL_DEV_QUIRK_NO_STRINGS`; `TENDRIL_ERR_BUSY` while a
+  configuration change or reset is under way; `TENDRIL_ERR_NO_MEMORY`; or an
   error from submitting the request.
 - `done` receives `TENDRIL_OK`, `TENDRIL_ERR_PROTOCOL` for a malformed
   descriptor, or the request's error.

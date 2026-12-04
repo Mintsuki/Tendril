@@ -490,13 +490,15 @@ static void mac_case(
 
 static void ecm_mac(void) {
     static const uint8_t lower[] = { 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f };
+    static const uint8_t local[] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 };
     mac_case("0a1b2c3d4e5f", 1, 0, true, lower);
     mac_case("0A1B2C3D4E5F", 1, 0, true, lower);
     mac_case("020000000001", 1, MODEL_NET_FAULT_STALL, true, NULL);
     mac_case("020000000001", 1, MODEL_NET_FAULT_GARBLE, true, NULL);
     mac_case("020000000001", 1, MODEL_NET_FAULT_PENDING, true, NULL);
     mac_case("020000000001", 0, 0, true, NULL);
-    mac_case("020000000001", 1, 0, false, NULL);
+    // No language listed: the string is read in US English.
+    mac_case("020000000001", 1, 0, false, local);
     mac_case("0200000000", 1, 0, true, NULL);
     mac_case("02000000000g", 1, 0, true, NULL);
     mac_case("0200000000:1", 1, 0, true, NULL);

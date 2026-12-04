@@ -1797,9 +1797,10 @@ static void dev_step(struct tendril_device *dev) {
                 choose_and_configure(dev);
                 break;
             }
+            // A list naming no language is taken as one that could not be
+            // read: later reads ask for US English.
             size_t end = MIN(actual, (size_t)dev->buf[0]);
             if (end < 4) {
-                dev->no_languages = true;
                 choose_and_configure(dev);
                 break;
             }
@@ -3004,7 +3005,7 @@ int tendril_device_read_string(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    if ((dev->quirks & TENDRIL_DEV_QUIRK_NO_STRINGS) != 0 || dev->no_languages) {
+    if ((dev->quirks & TENDRIL_DEV_QUIRK_NO_STRINGS) != 0) {
         return TENDRIL_ERR_UNSUPPORTED;
     }
     if (dev->config_busy) {
