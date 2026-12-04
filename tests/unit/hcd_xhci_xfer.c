@@ -803,6 +803,30 @@ static void iso_ring(void) {
     done(0);
 }
 
+// xHCI 0.96's TD Size, in KiB left rather than in packets, over a TD of two
+// TRBs.
+static void bulk_096(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x01, TENDRIL_ENDPOINT_XFER_BULK, 64, 0, 0, 0, 0, 0, 0, 0, 0 }
+    };
+    emu_xhci_init(&emu, 2, 2);
+    emu.version = 0x0096;
+    if (add()) {
+        emu_xhci_dev_init(&dev_model, TENDRIL_SPEED_FULL, eps, 1);
+        struct tendril_device *dev = plug(1, &dev_model.device);
+        struct tendril_endpoint *ep = dev == NULL ? NULL : dev_ep(dev, 0x01);
+        if (ep != NULL) {
+            static uint8_t big[3 * 65536];
+            uintptr_t base = ((uintptr_t)big + 65535) & ~(uintptr_t)65535;
+            uint8_t *across = (uint8_t *)(base + 65536 - 4096);
+            size_t actual = 0;
+            CHECK(bulk(ep, across, 8192, 0, &actual) == TENDRIL_OK && actual == 8192);
+        }
+    }
+    CHECK(emu.td_size_errors == 0);
+    done(0);
+}
+
 // Streams
 
 static void streams(void) {
@@ -1553,6 +1577,7 @@ static const struct check_case cases[] = {
     { "bulk_super", bulk_super },
     { "bulk_segments", bulk_segments },
     { "bulk_link", bulk_link },
+    { "bulk_096", bulk_096 },
     { "interrupt_low", interrupt_low },
     { "interrupt_high", interrupt_high },
     { "control", control },

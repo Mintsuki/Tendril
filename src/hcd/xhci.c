@@ -429,6 +429,8 @@ struct xhci {
     size_t max_ports;
     size_t ctx_size;
     bool ac64;
+    // xHCI 0.96 counts TD Size in KiB left rather than in packets.
+    bool td_size_kib;
     uint64_t *dcbaa;
     uint64_t dcbaa_dma;
     uint64_t *scratch_array;
@@ -2042,6 +2044,7 @@ static int xhci_start(struct tendril_hc *hc) {
     x->ctx_size = (x->hcc1 & HCC1_CSZ) != 0 ? 64 : 32;
     x->ac64 = (x->hcc1 & HCC1_AC64) != 0
            && (hc->quirks & TENDRIL_HC_QUIRK_NO_64BIT) == 0;
+    x->td_size_kib = cap0 >> 16 < 0x100;
     hc->dma32 = !x->ac64;
     hc->data32 = !x->ac64;
     LOG_INFO(
@@ -3304,9 +3307,11 @@ struct td_builder {
     size_t slot;
     bool dry;
     bool misplaced;
+    // TD Size in KiB left, as xHCI 0.96 has it.
+    bool kib;
 };
 
-static void tb_init(struct td_builder *tb, struct xhci_ring *ring, bool dry) {
+static void tb_init(struct td_builder *tb, struct xhci_ring *ring, bool dry, bool kib) {
     tb->ring = ring;
     tb->first = 0;
     tb->first_cycle = 0;
@@ -3314,6 +3319,7 @@ static void tb_init(struct td_builder *tb, struct xhci_ring *ring, bool dry) {
     tb->slot = ring->enq;
     tb->dry = dry;
     tb->misplaced = false;
+    tb->kib = kib;
 }
 
 static void tb_push(struct td_builder *tb, uint64_t param, uint32_t status, uint32_t control) {
@@ -3363,7 +3369,7 @@ static void tb_begin(struct td_builder *tb) {
             ring_push(tb->ring, 0, 0, TRB_TYPE(TRB_NOOP), true);
         }
     }
-    tb_init(tb, tb->ring, false);
+    tb_init(tb, tb->ring, false, tb->kib);
 }
 
 static void push_td(
@@ -3396,10 +3402,10 @@ static void push_td(
         }
         done += n;
         bool last = done >= len;
-        size_t remaining = done / mps;
-        uint32_t td_size = last
-                         ? 0
-                         : (uint32_t)MIN((size_t)31, tdpc - remaining);
+        // What the TRBs after this one hold (xHCI 1.2, 4.11.2.4): packets, or
+        // KiB in xHCI 0.96.
+        size_t left = tb->kib ? (len - done) >> 10 : tdpc - done / mps;
+        uint32_t td_size = last ? 0 : (uint32_t)MIN((size_t)31, left);
         uint32_t ctl = (first ? first_ctl : TRB_TYPE(TRB_NORMAL)) | all_ctl;
         ctl |= last ? last_ctl : TRB_CH;
         tb_push(tb, addr, (uint32_t)n | TRB_TD_SIZE(td_size), ctl);
@@ -3475,7 +3481,7 @@ static int submit_control(
         return TENDRIL_ERR_INVALID;
     }
     struct td_builder tb;
-    tb_init(&tb, ring, true);
+    tb_init(&tb, ring, true, xhci_of(hc)->td_size_kib);
     build_control(&tb, xep, xfer, step);
     if (tb_need(&tb) > ring_space(ring)) {
         return TENDRIL_ERR_BUSY;
@@ -3513,14 +3519,13 @@ static int submit_bulk(
 ) {
     uintptr_t *hd = xfer->internal.hcd_data;
     struct cursor c;
-    (void)hc;
 
     cursor_init(&c, xfer);
     if (count_td(&c, xfer->length) == 0) {
         return TENDRIL_ERR_INVALID;
     }
     struct td_builder tb;
-    tb_init(&tb, ring, true);
+    tb_init(&tb, ring, true, xhci_of(hc)->td_size_kib);
     build_bulk(&tb, xep, xfer);
     size_t need = tb_need(&tb);
     if (need > ring->size - 2) {
@@ -3590,7 +3595,7 @@ static int submit_isoc(struct tendril_hc *hc, struct xhci_ep *xep, struct tendri
         }
     }
     struct td_builder tb;
-    tb_init(&tb, ring, true);
+    tb_init(&tb, ring, true, xhci_of(hc)->td_size_kib);
     build_isoc(&tb, xep, xfer);
     size_t need = tb_need(&tb);
     if (need > ring->size - 2) {
