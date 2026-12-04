@@ -307,6 +307,7 @@
 #define SCSI_WRITE10 0x2a
 #define SCSI_SYNC_CACHE10 0x35
 #define SCSI_MODE_SENSE10 0x5a
+#define SCSI_REPORT_LUNS 0xa0
 #define SCSI_READ16 0x88
 #define SCSI_WRITE16 0x8a
 #define SCSI_SERVICE_ACTION_IN16 0x9e
@@ -1250,7 +1251,8 @@ struct msc_cmd {
     struct tendril_msc *msc;
     uint8_t cdb[16];
     size_t cdb_len;
-    uint8_t lun;
+    // The unit's address: see struct tendril_msc_lun.
+    uint16_t lun;
     bool in;
     void *data;
     size_t len;
@@ -1291,7 +1293,13 @@ struct msc_cmd {
 
 struct tendril_msc_lun {
     struct tendril_msc *msc;
-    uint8_t number;
+    // Its place in msc->luns.
+    size_t slot;
+    // How commands address the unit: its number on Bulk-Only and CBI, and on
+    // UAS the first two bytes of its single level LUN, by the peripheral
+    // device or the flat space addressing method, which leave the others 0.
+    uint16_t address;
+    uint16_t number;
     int type;
     bool removable;
     bool present;
@@ -1425,7 +1433,7 @@ struct tendril_msc {
     // TASK.
     uint64_t tag_busy;
     uint64_t abort_mask;
-    uint8_t abort_lun[MAX_TAGS + 1];
+    uint16_t abort_lun[MAX_TAGS + 1];
     size_t in_flight;
     uint16_t tm_tag;
     uint16_t tm_target;
@@ -1437,7 +1445,8 @@ struct tendril_msc {
     struct tendril_transfer tm_status;
     uint8_t tm_iu[16];
     uint8_t tm_buf[IU_BUF_SIZE];
-    // The usb_msctest.c checks: the one running, and those still to come.
+    // The usb_msctest.c checks: the one running, and those still to come. UAS,
+    // which has none of them, sends REPORT LUNS in their command.
     int pre;
     bool pre_cdrom;
     bool pre_eject;
@@ -1445,6 +1454,7 @@ struct tendril_msc {
     struct msc_cmd pre_cmd;
     uint8_t pre_buf[36];
     struct tendril_timer pre_timer;
+    uint8_t luns_buf[8 + 8 * MAX_LUNS];
     // Requests and commands that finished during a call from the embedder,
     // whose `done` waits for tendril_hc_poll() to run done_work, and how many
     // such calls are under way.
@@ -1627,7 +1637,7 @@ static void bbb_start(struct tendril_msc *msc) {
     put_le32(cbw + 4, ++msc->tag);
     put_le32(cbw + 8, (uint32_t)cmd->len);
     cbw[12] = cmd->in ? 0x80 : 0x00;
-    cbw[13] = cmd->lun;
+    cbw[13] = (uint8_t)cmd->lun;
     cbw[14] = (uint8_t)cmd->cdb_len;
     memcpy(cbw + 15, cmd->cdb, cmd->cdb_len);
     msc->csw_retried = false;
@@ -2152,7 +2162,7 @@ static void uas_submit(struct tendril_msc *msc, struct msc_cmd *cmd, size_t tag)
     put_be16(iu + 2, (uint16_t)tag);
     // Task attribute SIMPLE, and the LUN in single level format, as
     // SerenityOS's Structures.h lays the IU out.
-    iu[9] = cmd->lun;
+    put_be16(iu + 8, cmd->lun);
     memcpy(iu + 16, cmd->cdb, cmd->cdb_len);
     // END SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
 
@@ -2289,7 +2299,7 @@ static void uas_tm_kick(struct tendril_msc *msc) {
     put_be16(iu + 2, msc->tm_tag);
     iu[4] = TM_ABORT_TASK;
     put_be16(iu + 6, (uint16_t)target);
-    iu[9] = msc->abort_lun[target];
+    put_be16(iu + 8, msc->abort_lun[target]);
     // END SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
     LOG_DEBUG("MSC: aborting UAS tag %zu", target);
 
@@ -2441,7 +2451,7 @@ static void lun_issue(
         cmd->cdb[1] = (uint8_t)(cmd->cdb[1] | lun->number << 5);
     }
     cmd->cdb_len = (uint8_t)cdb_len;
-    cmd->lun = lun->number;
+    cmd->lun = lun->address;
     cmd->in = in;
     cmd->data = data;
     cmd->len = len;
@@ -2573,7 +2583,7 @@ static void lun_free(struct tendril_msc_lun *lun) {
     hc_lock(msc->hc);
     tendril_timer_cancel(msc->hc, &lun->timer);
     hc_unlock(msc->hc);
-    msc->luns[lun->number] = NULL;
+    msc->luns[lun->slot] = NULL;
     tendril_free(lun, sizeof(struct tendril_msc_lun));
 }
 
@@ -3215,7 +3225,8 @@ static size_t max_transfer(struct tendril_msc *msc) {
     // END FreeBSD sys/dev/usb/storage/umass.c, OpenBSD sys/dev/usb/umass.c
 }
 
-static void create_luns(struct tendril_msc *msc, size_t count) {
+// Sets up the logical units at the addresses given.
+static void create_luns(struct tendril_msc *msc, const uint16_t *addresses, size_t count) {
     msc->max_bytes = max_transfer(msc);
     msc->num_luns = count;
     const char *transport = "CB";
@@ -3243,7 +3254,12 @@ static void create_luns(struct tendril_msc *msc, size_t count) {
             break;
         }
         lun->msc = msc;
-        lun->number = (uint8_t)i;
+        lun->slot = i;
+        lun->address = addresses[i];
+        // The flat space addressing method takes the number's 14 bits.
+        lun->number = (addresses[i] >> 14) == 1
+                    ? (uint16_t)(addresses[i] & 0x3fff)
+                    : addresses[i];
         lun->mode_sense10 = msc->cmdset != CMDSET_SCSI;
         list_init(&lun->requests);
         list_init(&lun->cmd.node);
@@ -3255,6 +3271,15 @@ static void create_luns(struct tendril_msc *msc, size_t count) {
             probe_start(msc->luns[i], true);
         }
     }
+}
+
+// Sets up logical units 0 to count - 1, as Bulk-Only and CBI number them.
+static void create_numbered_luns(struct tendril_msc *msc, size_t count) {
+    uint16_t addresses[MAX_LUNS];
+    for (size_t i = 0; i < count; i++) {
+        addresses[i] = (uint16_t)i;
+    }
+    create_luns(msc, addresses, count);
 }
 
 static bool legacy_endpoints(struct tendril_msc *msc) {
@@ -3486,7 +3511,7 @@ static void get_max_lun(struct tendril_msc *msc) {
     msc->setup = SETUP_MAX_LUN;
     if (msc->transport != TRANSPORT_BBB
      || (msc->quirks & MQ_NO_GETMAXLUN) != 0) {
-        create_luns(msc, 1);
+        create_numbered_luns(msc, 1);
         return;
     }
     msc->ctrl_buf[0] = 0;
@@ -3520,6 +3545,68 @@ static void fall_back(struct tendril_msc *msc, int st) {
     }
 }
 
+static void report_luns_done(struct msc_cmd *cmd);
+
+// UAS has no GET MAX LUN: LUN 0 lists the units with REPORT LUNS.
+static void report_luns(struct tendril_msc *msc) {
+    struct msc_cmd *cmd = &msc->pre_cmd;
+
+    memset(cmd->cdb, 0, sizeof(cmd->cdb));
+    cmd->cdb[0] = SCSI_REPORT_LUNS;
+    put_be32(cmd->cdb + 6, sizeof(msc->luns_buf));
+    cmd->cdb_len = 12;
+    cmd->lun = 0;
+    cmd->in = true;
+    cmd->data = msc->luns_buf;
+    cmd->len = sizeof(msc->luns_buf);
+    cmd->timeout_ms = CMD_TIMEOUT_MS;
+    cmd->done = report_luns_done;
+    cmd->ctx = msc;
+    cmd_queue(msc, cmd);
+}
+
+// Takes the units of the list that commands can address, its LUNs of a single
+// level by the peripheral device method (on bus 0) or the flat space one: the
+// first two bytes of each, whose other bytes are 0.
+static void report_luns_done(struct msc_cmd *cmd) {
+    struct tendril_msc *msc = cmd->ctx;
+    uint16_t addresses[MAX_LUNS];
+    size_t count = 0;
+    int st;
+    int v = judge(cmd, &st);
+
+    if (msc->stopped || st == TENDRIL_ERR_NO_DEVICE) {
+        msc->stopped = true;
+        return;
+    }
+    if ((v == V_RETRY || v == V_CHANGED) && ++msc->pre_tries < PROBE_TRIES) {
+        report_luns(msc);
+        return;
+    }
+    if (v == V_OK && cmd->actual >= 8) {
+        const uint8_t *b = msc->luns_buf;
+        size_t n = MIN((size_t)get_be32(b), cmd->actual - 8) / 8;
+        for (size_t i = 0; i < n && count < MAX_LUNS; i++) {
+            const uint8_t *e = b + 8 + i * 8;
+            uint16_t address = get_be16(e);
+            bool usable = (e[0] == 0 || (e[0] >> 6) == 1) && get_be32(e + 2) == 0
+                       && get_be16(e + 6) == 0;
+            for (size_t j = 0; j < count && usable; j++) {
+                usable = addresses[j] != address;
+            }
+            if (usable) {
+                addresses[count++] = address;
+            }
+        }
+    }
+    // A device refusing REPORT LUNS, or listing no unit it can be asked by,
+    // has LUN 0 alone.
+    if (count == 0) {
+        addresses[count++] = 0;
+    }
+    create_luns(msc, addresses, count);
+}
+
 static void uas_ready(struct tendril_msc *msc) {
     if (msc->streams) {
         // Stream IDs 1 to n: one per command tag, and the last for task
@@ -3531,7 +3618,7 @@ static void uas_ready(struct tendril_msc *msc) {
         msc->tm_tag = MAX_TAGS + 1;
     }
     msc->next_tag = 1;
-    create_luns(msc, 1);
+    report_luns(msc);
 }
 
 static void setup_step(struct tendril_msc *msc, int st) {
@@ -3605,7 +3692,7 @@ static void setup_step(struct tendril_msc *msc, int st) {
             size_t max = st == TENDRIL_OK && msc->ctrl.actual == 1
                        ? msc->ctrl_buf[0]
                        : 0;
-            create_luns(msc, max < MAX_LUNS ? max + 1 : 1);
+            create_numbered_luns(msc, max < MAX_LUNS ? max + 1 : 1);
             break;
         }
         default: {
@@ -4125,7 +4212,7 @@ int tendril_msc_command(
         p->cmd.cdb[1] = (uint8_t)((p->cmd.cdb[1] & 0x1f) | lun->number << 5);
     }
     p->cmd.cdb_len = (uint8_t)cdb_len;
-    p->cmd.lun = lun->number;
+    p->cmd.lun = lun->address;
     p->cmd.in = in;
     p->cmd.data = data;
     p->cmd.len = len;

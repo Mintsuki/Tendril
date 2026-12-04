@@ -966,7 +966,8 @@ The report descriptor parser also works on its own:
 ### Mass storage (`tendril/msc.h`)
 
 Bulk-Only, CBI, and UAS transports, carrying the SCSI, UFI, ATAPI, and RBC
-command sets.
+command sets. A Bulk-Only device's logical units are those that GET MAX LUN
+counts, and a UAS device's those that REPORT LUNS lists, up to 16.
 
 - `void tendril_msc_register(const struct tendril_msc_callbacks *callbacks)`:
   callbacks `attach` and `detach` for each logical unit, and `medium_changed`.
