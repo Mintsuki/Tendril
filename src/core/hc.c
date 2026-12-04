@@ -718,11 +718,15 @@ bool tendril_hc_irq(struct tendril_hc *hc) {
 // Lock held.
 static bool restart_due(struct tendril_hc *hc) {
     if (!hc->dead || hc->gone || hc->removing || hc->suspended || hc->polling != 0
-     || hc->restarts == MAX_RESTARTS) {
+     || hc->given_up) {
         return false;
     }
     if (tendril_now() - hc->started >= RESTART_CALM_MS * NS_PER_MS) {
         hc->restarts = 0;
+    }
+    if (hc->restarts == MAX_RESTARTS) {
+        hc->given_up = true;
+        return false;
     }
     hc->restarts++;
     return true;

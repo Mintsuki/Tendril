@@ -646,10 +646,12 @@ struct tendril_hc {
     bool removing;
     // Stopped for system sleep by tendril_hc_suspend().
     bool suspended;
-    // When the controller last started, or failed to, and the restarts after a
-    // failure since one that came RESTART_CALM_MS or more after its start.
+    // When the controller last started, or failed to, the restarts after a
+    // failure since one that came RESTART_CALM_MS or more after its start, and
+    // whether a failure past them left it dead for good.
     uint64_t started;
     size_t restarts;
+    bool given_up;
     // tendril_hc_poll() calls under way, nested from within callbacks.
     size_t polling;
     // The idle policy's time as the controller follows it, in ms, or 0.

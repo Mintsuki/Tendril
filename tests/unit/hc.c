@@ -167,6 +167,24 @@ static void restart_limits(void) {
     fake_hc_fail(hc);
     fake_hc_run(hc, 100);
     CHECK(hc->dead && tendril_hc_ready(hc));
+    // However long it is then left.
+    fake_hc_run(hc, 11 * 60000);
+    CHECK(hc->dead);
+    fake_hc_remove(hc);
+
+    // Three in a row, then a failure ten minutes after the last start.
+    hc = start();
+    if (hc == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < 3; i++) {
+        fake_hc_fail(hc);
+        fake_hc_run(hc, 100);
+    }
+    fake_hc_run(hc, 11 * 60000);
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 100);
+    CHECK(!hc->dead && hc->restarts == 1);
     fake_hc_remove(hc);
 }
 
