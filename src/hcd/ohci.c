@@ -115,6 +115,7 @@
 #define REG_FM_NUMBER 0x3c
 #define REG_PERIODIC_START 0x40
 #define REG_RH_DESC_A 0x48
+#define REG_RH_DESC_B 0x4c
 #define REG_RH_STATUS 0x50
 #define REG_RH_PORT(n) ((uint32_t)(0x54 + 4 * ((n) - 1)))
 
@@ -316,6 +317,9 @@ struct ohci {
     size_t num_ports;
     bool per_port_power;
     bool no_power_switching;
+    // Bit n: in per-port power mode, port n answers SetPortPower and
+    // ClearPortPower, and not the global power switch (OHCI 1.0a, 7.4.2).
+    uint32_t port_power_mask;
     // The over-current is the whole root hub's, in HcRhStatus.
     bool global_over_current;
     struct ohci_hcca *hcca;
@@ -1659,7 +1663,7 @@ static int ohci_port_set_feature(struct tendril_hc *hc, uint8_t port, int featur
             return TENDRIL_OK;
         }
         case TENDRIL_PORT_FEAT_POWER: {
-            if (o->per_port_power) {
+            if (o->per_port_power && (o->port_power_mask & (uint32_t)1 << port) != 0) {
                 reg_write(hc, REG_RH_PORT(port), PS_SET_POWER);
             } else {
                 reg_write(hc, REG_RH_STATUS, RHS_LPSC);
@@ -1697,7 +1701,9 @@ static int ohci_port_clear_feature(struct tendril_hc *hc, uint8_t port, int feat
             break;
         }
         case TENDRIL_PORT_FEAT_POWER: {
-            if (!ohci_of(hc)->per_port_power) {
+            // The global power switch, which other ports share, stays on.
+            struct ohci *o = ohci_of(hc);
+            if (!o->per_port_power || (o->port_power_mask & (uint32_t)1 << port) == 0) {
                 return TENDRIL_OK;
             }
             bit = PS_CLEAR_POWER;
@@ -2003,9 +2009,13 @@ static int ohci_start(struct tendril_hc *hc) {
     }
     // END FreeBSD sys/dev/usb/controller/ohci.c, OpenBSD sys/dev/usb/ohci.c
     o->num_ports = MIN(desca & RHA_NDP_MASK, (uint32_t)15);
+    // Ports that SetGlobalPower left off answer only SetPortPower.
+    o->port_power_mask = reg_read(hc, REG_RH_DESC_B) >> 16;
     if (o->per_port_power) {
         for (size_t p = 1; p <= o->num_ports; p++) {
-            reg_write(hc, REG_RH_PORT(p), PS_SET_POWER);
+            if ((o->port_power_mask & (uint32_t)1 << p) != 0) {
+                reg_write(hc, REG_RH_PORT(p), PS_SET_POWER);
+            }
         }
     }
     LOG_INFO("OHCI %u.%u: %zu ports", (rev >> 4) & 0xf, rev & 0xf, o->num_ports);
