@@ -1354,10 +1354,13 @@ struct tendril_msc_lun {
     struct tendril_msc_request *issuing;
     bool flushing;
     // The requests' commands: one, or with UAS streams one per tag, how many
-    // the device takes at once, and how many are under way.
+    // the device takes at once, and how many are under way. Lowered by TASK
+    // SET FULL, the limit goes up again by one each time as many commands as
+    // it allows have completed without it, counted in full_ok.
     struct msc_io *ios;
     size_t depth;
     size_t limit;
+    size_t full_ok;
     size_t in_flight;
     // The commands waiting to go again wait for the unit to become ready, or
     // for START STOP UNIT, which is under way.
@@ -3364,6 +3367,10 @@ static void io_result(struct msc_io *io, int v, int st) {
     switch (v) {
         case V_OK: {
             lun->ready_deadline = 0;
+            if (lun->limit < lun->depth && ++lun->full_ok >= lun->limit) {
+                lun->limit++;
+                lun->full_ok = 0;
+            }
             req->internal.done_blocks += io->count;
             if (req->op == TENDRIL_MSC_FLUSH || req->internal.done_blocks == req->count) {
                 io_end(req, TENDRIL_OK);
@@ -3386,6 +3393,7 @@ static void io_result(struct msc_io *io, int v, int st) {
                 // is given no more than it holds, and this one again once
                 // another is done.
                 lun->limit = lun->in_flight;
+                lun->full_ok = 0;
                 io->state = IO_WAITING;
                 return;
             }
