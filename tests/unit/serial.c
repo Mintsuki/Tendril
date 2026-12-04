@@ -1792,7 +1792,7 @@ static const struct want ch341_setup[] = {
     { 0x40, 0xa4, 0x009f, 0x0000 }
 };
 
-// Version 10h and the version read failing: the lines go in a register.
+// Version 10h: the lines go in a register.
 static const struct want ch341_old_setup[] = {
     { 0xc0, 0x5f, 0x0000, 0x0000 },
     { 0x40, 0xa1, 0x0000, 0x0000 },
@@ -1850,18 +1850,19 @@ static void ch34x_attach(void) {
     CHECK_MODEL();
     stop(hc);
 
-    // The version read failing, or coming back empty, leaves version 0.
+    // A chip whose version read fails, or comes back empty, is taken for one
+    // of the newest.
     model_serial_init(&sm, MODEL_SERIAL_CH341, 0, FS);
     model_serial_fault_request(&sm, 0x5f, TENDRIL_ERR_STALL);
     hc = start();
     CHECK(seen.attaches == 1);
-    EXPECT_LOG(0, ANY, ch341_old_setup);
+    EXPECT_LOG(0, ANY, ch341_setup);
     stop(hc);
     model_serial_init(&sm, MODEL_SERIAL_CH341, 0, FS);
     model_serial_fault_request(&sm, 0x5f, TENDRIL_OK)->length = 0;
     hc = start();
     CHECK(seen.attaches == 1);
-    EXPECT_LOG(0, ANY, ch341_old_setup);
+    EXPECT_LOG(0, ANY, ch341_setup);
     stop(hc);
 }
 
@@ -2676,7 +2677,7 @@ static void setup_faults(void) {
     CHECK(seen.attaches == 0);
     CHECK(fake_hc_settle(hc, 10000));
     CHECK(seen.attaches == 1);
-    EXPECT_LOG(0, ANY, ch341_old_setup);
+    EXPECT_LOG(0, ANY, ch341_setup);
     stop(hc);
 
     // Unplugged while being set up: neither attached nor detached.

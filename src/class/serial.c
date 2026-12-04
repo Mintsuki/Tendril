@@ -426,6 +426,7 @@
 // the line control goes through CH_REG_LCR1 (clean-room specification).
 #define CH_VERSION_28 0x28
 #define CH_VERSION_30 0x30
+#define CH_VERSION_UNKNOWN 0xff
 // Modem control: RTS/CTS flow control, which drives RTS (CH343DS1 version 2.0,
 // 5.3; the bit from the clean-room specification).
 #define CH343_RTSCTS 0x80
@@ -2623,7 +2624,11 @@ static void ch_version_after(
     if (index != 0) {
         return;
     }
-    port->ch_version = st == TENDRIL_OK && op->reqs[0].actual >= 1 ? op->reqs[0].data[0] : 0;
+    // A chip that does not tell is taken for one of the newest, as most are.
+    port->ch_version = CH_VERSION_UNKNOWN;
+    if (st == TENDRIL_OK && op->reqs[0].actual >= 1) {
+        port->ch_version = op->reqs[0].data[0];
+    }
     if (port->chip != CH_343) {
         // What FreeBSD's uchcom.c sets before the line settings: reset, then
         // the prescaler and padding registers.
