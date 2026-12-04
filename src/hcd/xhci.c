@@ -316,6 +316,8 @@ struct xhci_cmd {
     uint32_t arg;
     // Part of the structure it serves, rather than allocated for the command.
     bool embedded;
+    // Timed out, and was aborted.
+    bool aborted;
 };
 
 struct xhci_ring {
@@ -396,6 +398,8 @@ struct xhci {
     struct tendril_list cmds;
     struct tendril_list cmd_wait;
     struct tendril_timer cmd_timer;
+    // An abort is stopping the ring.
+    bool cmd_aborting;
     struct xhci_trb *evt;
     uint64_t evt_dma;
     size_t evt_deq;
@@ -660,6 +664,9 @@ static int cc_status(int code) {
         case CC_NO_SLOTS: {
             return TENDRIL_ERR_NO_MEMORY;
         }
+        case CC_COMMAND_ABORTED: {
+            return TENDRIL_ERR_TIMEOUT;
+        }
         case CC_TRB:
         case CC_PARAMETER:
         case CC_CONTEXT_STATE: {
@@ -691,7 +698,8 @@ static void cmd_push(struct tendril_hc *hc) {
         list_add_tail(&x->cmds, &cmd->node);
         pushed = true;
     }
-    if (pushed) {
+    // A ring stopping for an abort starts again once it has stopped.
+    if (pushed && !x->cmd_aborting) {
         ring_doorbell(hc, 0, 0, 0);
     }
 }
@@ -711,6 +719,7 @@ static bool cmd_queue(
     cmd->param = param;
     cmd->status = status;
     cmd->control = control;
+    cmd->aborted = false;
     list_add_tail(&xhci_of(hc)->cmd_wait, &cmd->node);
     cmd_push(hc);
     return true;
@@ -764,12 +773,30 @@ static bool ep_cmd_queue(
     return cmd_queue(hc, cmd, param, status, control);
 }
 
+// The ring stopped for an abort (xHCI 1.2, 4.6.1.2). The event names the
+// command the ring stopped at, which has yet to run, and ringing the doorbell
+// starts the ring again there.
+static void cmd_ring_stopped(struct tendril_hc *hc) {
+    struct xhci *x = xhci_of(hc);
+    x->cmd_aborting = false;
+    if (list_empty(&x->cmds)) {
+        tendril_timer_cancel(hc, &x->cmd_timer);
+        return;
+    }
+    tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
+    ring_doorbell(hc, 0, 0, 0);
+}
+
 static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev) {
     struct xhci *x = xhci_of(hc);
     size_t index = ring_index(&x->cmd, trb_param(ev));
     int code = (int)(trb_d(ev, 2) >> 24);
     struct tendril_list *it;
 
+    if (code == CC_COMMAND_RING_STOPPED) {
+        cmd_ring_stopped(hc);
+        return;
+    }
     if (index == SIZE_MAX) {
         LOG_WARN("xHCI: completion for an unknown command");
         return;
@@ -782,10 +809,13 @@ static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev
         list_del(&cmd->node);
         x->cmd_free++;
         x->cmd.deq = ring_next(&x->cmd, cmd->index);
-        if (list_empty(&x->cmds)) {
-            tendril_timer_cancel(hc, &x->cmd_timer);
-        } else {
-            tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
+        // While an abort stops the ring, the abort's own time runs on.
+        if (!x->cmd_aborting) {
+            if (list_empty(&x->cmds)) {
+                tendril_timer_cancel(hc, &x->cmd_timer);
+            } else {
+                tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
+            }
         }
         cmd->done(hc, cmd, code, ev);
         // done() may have queued an embedded command anew.
@@ -1436,12 +1466,30 @@ static void controller_died(struct tendril_hc *hc, const char *why) {
     fail_all(hc);
 }
 
+// The oldest command on the ring took too long, and is aborted (xHCI 1.2,
+// 4.6.1.2), which stops the ring. The controller is taken for dead where the
+// abort takes too long too, as 4.6.1.2 has it, where the ring is not running,
+// where the same command took too long before, and where the command is one of
+// halt recovery's or cancellation's, which cannot go on without it.
 static void cmd_timeout(struct tendril_work *work) {
     struct xhci *x = CONTAINER_OF(work, struct xhci, cmd_timer.work);
     struct tendril_hc *hc = x->hc;
     hc_lock(hc);
     if (!list_empty(&x->cmds)) {
-        controller_died(hc, "command timed out");
+        struct xhci_cmd *cmd = CONTAINER_OF(x->cmds.next, struct xhci_cmd, node);
+        if (x->cmd_aborting) {
+            controller_died(hc, "command abort timed out");
+        } else if (cmd->aborted || cmd->embedded
+                || (op_read(hc, OP_CRCR) & CRCR_CRR) == 0) {
+            controller_died(hc, "command timed out");
+        } else {
+            LOG_WARN("xHCI: command timed out, aborting it");
+            cmd->aborted = true;
+            x->cmd_aborting = true;
+            // The pointer and RCS are left alone while the ring runs.
+            op_write(hc, OP_CRCR, CRCR_CA);
+            tendril_timer_arm(hc, &x->cmd_timer, CMD_TIMEOUT_MS * NS_PER_MS);
+        }
     }
     hc_unlock(hc);
 }
@@ -3103,7 +3151,7 @@ static uint64_t event_dequeue(struct xhci *x) {
 // xHCI 1.2, 4.23.2: stop, then have the controller save its internal state.
 static int xhci_suspend(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
-    if (!list_empty(&x->cmds) || !list_empty(&x->cmd_wait)) {
+    if (!list_empty(&x->cmds) || !list_empty(&x->cmd_wait) || x->cmd_aborting) {
         return TENDRIL_ERR_BUSY;
     }
     tendril_timer_cancel(hc, &x->port_timer);
