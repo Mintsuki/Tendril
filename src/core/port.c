@@ -590,6 +590,12 @@ static void evaluate(struct tendril_port *port) {
         // END FreeBSD sys/dev/usb/usb_hub.c
         if (port->state == PORT_DISABLED) {
             tendril_notify_port_failed(port, TENDRIL_ERR_IO);
+            // Amber for a device given up on (USB 2.0 11.5.3), until it is
+            // unplugged.
+            if (has_indicator(port)) {
+                set_indicator(port, INDICATOR_AMBER);
+                return;
+            }
         }
     } else if (port->superspeed && port->device != NULL) {
         int ls = link_state(port);
