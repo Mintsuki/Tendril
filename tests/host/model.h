@@ -204,6 +204,15 @@ struct model_hub_port {
     bool over_current;
     uint64_t reset_end;
     uint16_t change;
+    // A SuperSpeed hub's port: its link state, TENDRIL_SS_LINK_*, and whether
+    // the reset under way is a warm one.
+    uint8_t link;
+    bool warm;
+    // Resets end with the port disabled, or never end.
+    bool reset_disables;
+    bool reset_hangs;
+    // The indicator selector last set, or 0.
+    uint8_t indicator;
 };
 
 struct model_hub {
@@ -218,10 +227,26 @@ struct model_hub {
     // port.
     bool hold_power;
     bool hold_status;
+    // A SuperSpeed hub, its configuration having an endpoint companion.
+    bool superspeed;
+    uint8_t ss_config[31];
+    // wHubStatus and wHubChange.
+    uint16_t hub_status;
+    uint16_t hub_change;
+    // SET_HUB_DEPTH's value, or 0xffff before one.
+    uint16_t depth;
+    // TT requests: how many, and the last one's bRequest, wValue, and wIndex.
+    size_t tt_requests;
+    uint8_t tt_request;
+    uint16_t tt_value;
+    uint16_t tt_index;
 };
 
+// The hub models' own operations, for models that wrap them.
+extern const struct model_ops model_hub_ops;
+
 // A USB 2.0 hub of `num_ports` ports, self-powered, its ports switched one by
-// one.
+// one, or a USB 3 hub's SuperSpeed side at TENDRIL_SPEED_SUPER.
 void model_hub_init(struct model_hub *hub, size_t num_ports, int speed);
 // Plugs `child` into `port`, from 1, or unplugs what is there with NULL.
 void model_hub_plug(struct model_hub *hub, size_t port, struct model_device *child);
@@ -232,5 +257,7 @@ bool model_hub_suspended(struct model_hub *hub, size_t port);
 // The device on `port` signals a remote wakeup; false where it is not
 // suspended or was not allowed to.
 bool model_hub_wake(struct model_hub *hub, size_t port);
+// Sets wHubStatus and raises the wHubChange bits `change` (USB 2.0 11.24.2.6).
+void model_hub_status_change(struct model_hub *hub, uint16_t status, uint16_t change);
 
 #endif

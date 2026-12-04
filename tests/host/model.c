@@ -248,9 +248,11 @@ uint32_t model_halt_bit(uint8_t address) {
     return (uint32_t)1 << ((address & 0x0f) + ((address & 0x80) != 0 ? 16 : 0));
 }
 
+// As its configuration says, or before it has one, its first: a device's power
+// source does not wait for a configuration.
 static bool self_powered(struct model_device *model) {
     for (size_t i = 0; i < model->num_configs; i++) {
-        if (model->configs[i][5] == model->configuration) {
+        if (model->configuration == 0 || model->configs[i][5] == model->configuration) {
             return (model->configs[i][7] & 0x40) != 0;
         }
     }
@@ -401,39 +403,58 @@ void model_reset(struct model_device *model) {
 
 // Hubs
 
+#define HUB_REQ_SET_HUB_DEPTH 12
+
 static bool connected(const struct model_hub_port *p) {
     return p->child != NULL && p->powered;
 }
 
-static void finish_reset(struct model_hub_port *p) {
-    if (!p->resetting || glue_time() < p->reset_end) {
+// A SuperSpeed port's link trains with what is connected once it has power,
+// and the port enables itself (USB 3.2 revision 1.1, 10.16.2.6).
+static void train(struct model_hub *hub, struct model_hub_port *p) {
+    if (!hub->superspeed) {
+        return;
+    }
+    p->enabled = connected(p);
+    p->link = connected(p) ? TENDRIL_SS_LINK_U0 : TENDRIL_SS_LINK_RX_DETECT;
+}
+
+static void finish_reset(struct model_hub *hub, struct model_hub_port *p) {
+    if (!p->resetting || p->reset_hangs || glue_time() < p->reset_end) {
         return;
     }
     p->resetting = false;
     p->change |= TENDRIL_PORT_STAT_C_RESET;
-    if (connected(p)) {
+    if (p->warm) {
+        p->change |= TENDRIL_PORT_STAT_C_BH_RESET;
+    }
+    if (connected(p) && !p->reset_disables) {
         p->enabled = true;
         model_reset(p->child);
     }
+    if (hub->superspeed) {
+        p->link = p->enabled ? TENDRIL_SS_LINK_U0 : TENDRIL_SS_LINK_RX_DETECT;
+    }
 }
 
-static uint16_t port_status(const struct model_hub_port *p) {
+static uint16_t port_status(const struct model_hub *hub, const struct model_hub_port *p) {
     uint16_t st = 0;
     if (p->powered) {
-        st |= TENDRIL_PORT_STAT_POWER;
+        st |= hub->superspeed ? TENDRIL_SS_PORT_STAT_POWER : TENDRIL_PORT_STAT_POWER;
     }
+    // A SuperSpeed hub's ports have no speed bits.
     if (connected(p)) {
         st |= TENDRIL_PORT_STAT_CONNECTION;
-        if (p->child->speed == TENDRIL_SPEED_LOW) {
+        if (!hub->superspeed && p->child->speed == TENDRIL_SPEED_LOW) {
             st |= TENDRIL_PORT_STAT_LOW_SPEED;
-        } else if (p->child->speed == TENDRIL_SPEED_HIGH) {
+        } else if (!hub->superspeed && p->child->speed == TENDRIL_SPEED_HIGH) {
             st |= TENDRIL_PORT_STAT_HIGH_SPEED;
         }
     }
     if (p->enabled) {
         st |= TENDRIL_PORT_STAT_ENABLE;
     }
-    if (p->suspended) {
+    if (p->suspended && !hub->superspeed) {
         st |= TENDRIL_PORT_STAT_SUSPEND;
     }
     if (p->resetting) {
@@ -442,14 +463,79 @@ static uint16_t port_status(const struct model_hub_port *p) {
     if (p->over_current) {
         st |= TENDRIL_PORT_STAT_OVER_CURRENT;
     }
+    if (hub->superspeed) {
+        st |= (uint16_t)(p->link << TENDRIL_SS_PORT_STAT_LINK_STATE_SHIFT);
+    }
     return st;
+}
+
+// SET_FEATURE(PORT_LINK_STATE) on a SuperSpeed hub's port.
+static void set_link(struct model_hub_port *p, uint8_t link) {
+    switch (link) {
+        case TENDRIL_SS_LINK_U3: {
+            if (p->enabled) {
+                p->link = TENDRIL_SS_LINK_U3;
+                p->suspended = true;
+            }
+            break;
+        }
+        case TENDRIL_SS_LINK_U0: {
+            if (p->link == TENDRIL_SS_LINK_U3) {
+                p->link = TENDRIL_SS_LINK_U0;
+                p->suspended = false;
+                p->change |= TENDRIL_PORT_STAT_C_LINK_STATE;
+            }
+            break;
+        }
+        case TENDRIL_SS_LINK_DISABLED: {
+            p->link = TENDRIL_SS_LINK_DISABLED;
+            p->enabled = false;
+            p->suspended = false;
+            break;
+        }
+        default: {
+            p->link = link;
+            if (link == TENDRIL_SS_LINK_RX_DETECT && connected(p)) {
+                p->link = TENDRIL_SS_LINK_U0;
+                p->enabled = true;
+                p->change |= TENDRIL_PORT_STAT_C_CONNECTION;
+            }
+            break;
+        }
+    }
+}
+
+// The wPortChange bit that ClearPortFeature selector `f` clears, or 0.
+static uint16_t change_bit(uint16_t f) {
+    switch (f) {
+        case TENDRIL_PORT_FEAT_C_CONNECTION:
+        case TENDRIL_PORT_FEAT_C_ENABLE:
+        case TENDRIL_PORT_FEAT_C_SUSPEND:
+        case TENDRIL_PORT_FEAT_C_OVER_CURRENT:
+        case TENDRIL_PORT_FEAT_C_RESET: {
+            return (uint16_t)(1 << (f - TENDRIL_PORT_FEAT_C_CONNECTION));
+        }
+        case TENDRIL_PORT_FEAT_C_BH_RESET: {
+            return TENDRIL_PORT_STAT_C_BH_RESET;
+        }
+        case TENDRIL_PORT_FEAT_C_LINK_STATE: {
+            return TENDRIL_PORT_STAT_C_LINK_STATE;
+        }
+        case TENDRIL_PORT_FEAT_C_CONFIG_ERROR: {
+            return TENDRIL_PORT_STAT_C_CONFIG_ERROR;
+        }
+        default: {
+            return 0;
+        }
+    }
 }
 
 static int hub_port_feature(
     struct model_hub *hub,
     struct model_hub_port *p,
     bool set,
-    uint16_t f
+    uint16_t f,
+    uint8_t param
 ) {
     if (set) {
         switch (f) {
@@ -461,16 +547,29 @@ static int hub_port_feature(
                     p->change |= TENDRIL_PORT_STAT_C_CONNECTION;
                 }
                 p->powered = true;
+                train(hub, p);
                 return TENDRIL_OK;
             }
-            case TENDRIL_PORT_FEAT_RESET: {
+            case TENDRIL_PORT_FEAT_RESET:
+            case TENDRIL_PORT_FEAT_BH_RESET: {
+                // A reset ends a suspend too.
                 p->resetting = true;
+                p->warm = f == TENDRIL_PORT_FEAT_BH_RESET;
                 p->enabled = false;
+                p->suspended = false;
                 p->reset_end = glue_time() + (uint64_t)10 * 1000000;
                 return TENDRIL_OK;
             }
             case TENDRIL_PORT_FEAT_SUSPEND: {
                 p->suspended = p->enabled;
+                return TENDRIL_OK;
+            }
+            case TENDRIL_PORT_FEAT_LINK_STATE: {
+                set_link(p, param);
+                return TENDRIL_OK;
+            }
+            case TENDRIL_PORT_FEAT_INDICATOR: {
+                p->indicator = param;
                 return TENDRIL_OK;
             }
             default: {
@@ -495,19 +594,49 @@ static int hub_port_feature(
             p->enabled = false;
             break;
         }
-        case TENDRIL_PORT_FEAT_C_CONNECTION:
-        case TENDRIL_PORT_FEAT_C_ENABLE:
-        case TENDRIL_PORT_FEAT_C_SUSPEND:
-        case TENDRIL_PORT_FEAT_C_OVER_CURRENT:
-        case TENDRIL_PORT_FEAT_C_RESET: {
-            p->change &= (uint16_t)~(1 << (f - TENDRIL_PORT_FEAT_C_CONNECTION));
-            break;
-        }
         default: {
+            p->change &= (uint16_t)~change_bit(f);
             break;
         }
     }
     return TENDRIL_OK;
+}
+
+// A request of the hub as a whole (USB 2.0 11.24.2).
+static int hub_device_request(
+    struct model_hub *hub,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    switch (setup->request) {
+        case TENDRIL_HUB_REQ_GET_DESCRIPTOR: {
+            *actual = give(data, length, hub->hub_desc, hub->hub_desc[0]);
+            return TENDRIL_OK;
+        }
+        case TENDRIL_HUB_REQ_GET_STATUS: {
+            uint8_t status[] = {
+                (uint8_t)hub->hub_status, (uint8_t)(hub->hub_status >> 8),
+                (uint8_t)hub->hub_change, (uint8_t)(hub->hub_change >> 8)
+            };
+            *actual = give(data, length, status, sizeof(status));
+            return TENDRIL_OK;
+        }
+        case TENDRIL_HUB_REQ_CLEAR_FEATURE: {
+            if (setup->value <= TENDRIL_HUB_C_OVER_CURRENT) {
+                hub->hub_change &= (uint16_t)~(1 << setup->value);
+            }
+            return TENDRIL_OK;
+        }
+        case HUB_REQ_SET_HUB_DEPTH: {
+            hub->depth = setup->value;
+            return TENDRIL_OK;
+        }
+        default: {
+            return TENDRIL_OK;
+        }
+    }
 }
 
 static int hub_control(
@@ -523,32 +652,22 @@ static int hub_control(
         return TENDRIL_ERR_STALL;
     }
     if (recipient == TENDRIL_RECIP_DEVICE) {
-        switch (setup->request) {
-            case TENDRIL_HUB_REQ_GET_DESCRIPTOR: {
-                *actual = give(data, length, hub->hub_desc, hub->hub_desc[0]);
-                return TENDRIL_OK;
-            }
-            case TENDRIL_HUB_REQ_GET_STATUS: {
-                static const uint8_t status[4] = { 0 };
-                *actual = give(data, length, status, sizeof(status));
-                return TENDRIL_OK;
-            }
-            default: {
-                return TENDRIL_OK;
-            }
-        }
+        return hub_device_request(hub, setup, data, length, actual);
     }
-    if (recipient != TENDRIL_RECIP_OTHER || setup->index == 0 || setup->index > hub->num_ports) {
+    // Some port features take a parameter in wIndex bits 15:8.
+    size_t port = setup->index & 0xff;
+    uint8_t param = (uint8_t)(setup->index >> 8);
+    if (recipient != TENDRIL_RECIP_OTHER || port == 0 || port > hub->num_ports) {
         return TENDRIL_ERR_STALL;
     }
-    struct model_hub_port *p = &hub->ports[setup->index - 1];
-    finish_reset(p);
+    struct model_hub_port *p = &hub->ports[port - 1];
+    finish_reset(hub, p);
     switch (setup->request) {
         case TENDRIL_HUB_REQ_GET_STATUS: {
             if (hub->hold_status) {
                 return MODEL_PENDING;
             }
-            uint16_t st = port_status(p);
+            uint16_t st = port_status(hub, p);
             uint8_t reply[] = {
                 (uint8_t)st, (uint8_t)(st >> 8), (uint8_t)p->change, (uint8_t)(p->change >> 8)
             };
@@ -556,10 +675,18 @@ static int hub_control(
             return TENDRIL_OK;
         }
         case TENDRIL_HUB_REQ_SET_FEATURE: {
-            return hub_port_feature(hub, p, true, (uint16_t)(setup->value & 0xff));
+            return hub_port_feature(hub, p, true, (uint16_t)(setup->value & 0xff), param);
         }
         case TENDRIL_HUB_REQ_CLEAR_FEATURE: {
-            return hub_port_feature(hub, p, false, (uint16_t)(setup->value & 0xff));
+            return hub_port_feature(hub, p, false, (uint16_t)(setup->value & 0xff), param);
+        }
+        case TENDRIL_HUB_REQ_CLEAR_TT_BUFFER:
+        case TENDRIL_HUB_REQ_RESET_TT: {
+            hub->tt_requests++;
+            hub->tt_request = setup->request;
+            hub->tt_value = setup->value;
+            hub->tt_index = setup->index;
+            return TENDRIL_OK;
         }
         default: {
             return TENDRIL_OK;
@@ -581,9 +708,12 @@ static int hub_transfer(
         return TENDRIL_ERR_STALL;
     }
     uint8_t bitmap[] = { 0, 0 };
-    bool any = false;
+    bool any = hub->hub_change != 0;
+    if (any) {
+        bitmap[0] = 1;
+    }
     for (size_t i = 0; i < hub->num_ports; i++) {
-        finish_reset(&hub->ports[i]);
+        finish_reset(hub, &hub->ports[i]);
         if (hub->ports[i].change != 0) {
             bitmap[(i + 1) / 8] |= (uint8_t)(1 << ((i + 1) % 8));
             any = true;
@@ -605,14 +735,17 @@ static void hub_reset(struct model_device *model) {
         p->suspended = false;
         p->resetting = false;
         p->change = 0;
+        p->link = TENDRIL_SS_LINK_DISABLED;
     }
+    hub->hub_change = 0;
 }
 
-static const struct model_ops hub_ops = { hub_control, hub_transfer, hub_reset };
+const struct model_ops model_hub_ops = { hub_control, hub_transfer, hub_reset };
 
 void model_hub_init(struct model_hub *hub, size_t num_ports, int speed) {
     memset(hub, 0, sizeof(struct model_hub));
     hub->num_ports = num_ports;
+    hub->depth = 0xffff;
     bool high = speed == TENDRIL_SPEED_HIGH;
     size_t mask_bytes = num_ports < 8 ? 1 : 2;
     static const uint8_t device_desc[] = {
@@ -641,7 +774,35 @@ void model_hub_init(struct model_hub *hub, size_t num_ports, int speed) {
     hub->hub_desc[6] = 100;
     memset(hub->hub_desc + 7 + mask_bytes, 0xff, mask_bytes);
     hub->configs[0] = hub->config;
-    hub->device.ops = &hub_ops;
+    if (speed >= TENDRIL_SPEED_SUPER) {
+        // USB 3.2 revision 1.1, 10.15.2: bcdUSB 3.0, bDeviceProtocol 3, and
+        // 512-byte control packets.
+        hub->superspeed = true;
+        hub->device_desc[2] = 0x00;
+        hub->device_desc[3] = 0x03;
+        hub->device_desc[6] = 3;
+        hub->device_desc[7] = 9;
+        static const uint8_t ss_config[] = {
+            9, TENDRIL_DT_CONFIGURATION, 31, 0, 1, 1, 0, 0xe0, 0,
+            9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HUB, 0, 0, 0,
+            7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 2, 0, 12,
+            6, TENDRIL_DT_SS_ENDPOINT_COMPANION, 0, 0, 2, 0
+        };
+        memcpy(hub->ss_config, ss_config, sizeof(ss_config));
+        hub->configs[0] = hub->ss_config;
+        // USB 3.2 revision 1.1, Table 10-3: the SuperSpeed hub descriptor.
+        memset(hub->hub_desc, 0, sizeof(hub->hub_desc));
+        hub->hub_desc[0] = 12;
+        hub->hub_desc[1] = TENDRIL_DT_SS_HUB;
+        hub->hub_desc[2] = (uint8_t)num_ports;
+        hub->hub_desc[3] = 0x09;
+        hub->hub_desc[5] = 50;
+        hub->hub_desc[6] = 100;
+    }
+    for (size_t i = 0; i < MODEL_HUB_PORTS; i++) {
+        hub->ports[i].link = TENDRIL_SS_LINK_DISABLED;
+    }
+    hub->device.ops = &model_hub_ops;
     hub->device.speed = speed;
     hub->device.device = hub->device_desc;
     hub->device.configs = hub->configs;
@@ -656,6 +817,9 @@ void model_hub_plug(struct model_hub *hub, size_t port, struct model_device *chi
     if (child == NULL) {
         p->enabled = false;
         p->suspended = false;
+    }
+    if (p->powered) {
+        train(hub, p);
     }
     if (was != connected(p) || (child != NULL && p->powered)) {
         p->change |= TENDRIL_PORT_STAT_C_CONNECTION;
@@ -680,8 +844,18 @@ bool model_hub_wake(struct model_hub *hub, size_t port) {
         return false;
     }
     p->suspended = false;
-    p->change |= TENDRIL_PORT_STAT_C_SUSPEND;
+    if (hub->superspeed) {
+        p->link = TENDRIL_SS_LINK_U0;
+        p->change |= TENDRIL_PORT_STAT_C_LINK_STATE;
+    } else {
+        p->change |= TENDRIL_PORT_STAT_C_SUSPEND;
+    }
     return true;
+}
+
+void model_hub_status_change(struct model_hub *hub, uint16_t status, uint16_t change) {
+    hub->hub_status = status;
+    hub->hub_change |= change;
 }
 
 void model_hub_over_current(struct model_hub *hub, size_t port, bool on) {
