@@ -246,7 +246,6 @@ static bool rate_listed(uint32_t rate) {
     return false;
 }
 
-// DIVISOR_BASE / divisor, rounded to the nearest.
 static uint32_t nearest_quotient(uint64_t divisor) {
     return (uint32_t)((DIVISOR_BASE + divisor / 2) / divisor);
 }

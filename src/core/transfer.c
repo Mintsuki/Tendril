@@ -315,7 +315,7 @@ static int validate(struct tendril_transfer *xfer) {
     return TENDRIL_OK;
 }
 
-// Readies a transfer's results and bookkeeping for a run; lock held.
+// Lock held.
 static void begin(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     reset_internal(xfer);
     xfer->internal.hc = hc;
@@ -330,8 +330,7 @@ static void begin(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     }
 }
 
-// Hands a transfer to the controller, unless the device or the endpoint cannot
-// take it now; lock held.
+// Lock held.
 static int start(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     struct tendril_endpoint *ep = xfer->endpoint;
     struct tendril_device *dev = ep->dev;
@@ -427,8 +426,7 @@ int tendril_transfer_submit(struct tendril_transfer *xfer) {
     return st;
 }
 
-// Completes a transfer that never reached the controller, from
-// tendril_hc_poll() as any other; lock held.
+// From tendril_hc_poll(), as any other completion; lock held.
 static void fail_later(struct tendril_hc *hc, struct tendril_transfer *xfer, int status) {
     xfer->status = status;
     xfer->actual = 0;

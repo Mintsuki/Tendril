@@ -336,8 +336,6 @@ void tendril_port_stop(struct tendril_port *port);
 // Suspends, resumes, or resets the port's device, completing `async` with the
 // lock held. A reset holds the enumeration slot, which it hands to the device.
 void tendril_port_pm(struct tendril_port *port, int request, struct tendril_async *async);
-// Takes away a device that its reset did not bring back as it was, its port
-// enumerating whatever is there anew.
 void tendril_port_reenumerate(struct tendril_device *dev);
 bool tendril_port_idle(struct tendril_port *port);
 // A device may connect to the port within TSVLD_CON_PWD of its power being

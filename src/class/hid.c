@@ -174,7 +174,6 @@
 #define GD_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_GENERIC_DESKTOP, id)
 #define BUTTON_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_BUTTON, id)
 
-// The TENDRIL_HID_QUIRK_* of tendril/hid.h, by shorter names.
 #define HQ_IGNORE TENDRIL_HID_QUIRK_IGNORE
 #define HQ_BOOT_PROTOCOL TENDRIL_HID_QUIRK_BOOT_PROTOCOL
 #define HQ_VENDOR_BUTTONS TENDRIL_HID_QUIRK_VENDOR_BUTTONS
@@ -508,7 +507,6 @@ static size_t button_number(const struct tendril_hid *hid, uint32_t usage) {
     return 0;
 }
 
-// The buttons an array field can report, as a mask.
 static uint32_t array_buttons(const struct tendril_hid *hid, const struct tendril_hid_field *f) {
     // The usages button_number() may take for buttons: those of the Button
     // page, and, with HQ_VENDOR_BUTTONS, some of the first vendor-defined
@@ -806,7 +804,6 @@ static bool on_off(const struct tendril_hid_field *f) {
     return f->logical_min == 0 && f->logical_max == 1;
 }
 
-// Whether an array field's usages include a usage.
 static bool array_has(const struct tendril_hid_field *f, uint32_t usage) {
     if (f->num_usages == 0) {
         return usage >= f->usage_min && usage <= f->usage_max;
@@ -1068,8 +1065,6 @@ static void contact_value(
     }
 }
 
-// Fills in what the device did not say of a contact: In Range from Tip Switch,
-// Touch Valid as valid, and its place in its frame as its identifier.
 static void contact_defaults(struct tendril_hid_contact *c, uint8_t seen, size_t place) {
     if ((seen & SEEN_IN_RANGE) == 0 && (c->flags & TENDRIL_HID_CONTACT_TIP) != 0) {
         c->flags |= TENDRIL_HID_CONTACT_IN_RANGE;
@@ -1290,7 +1285,6 @@ static void process_digitiser(
     }
 }
 
-// Releases what the device still holds down, as it reports nothing more.
 static void release_all(struct tendril_hid *hid) {
     for (size_t k = 0; k < 256; k++) {
         if (bit_get(hid->keys, k)) {
@@ -1332,7 +1326,6 @@ static bool has_input_report(const struct tendril_hid_report_desc *rd, uint8_t i
 
 static void in_submit(struct tendril_hid *hid);
 
-// Input failed, to be polled again shortly unless it keeps failing.
 static void in_failed(struct tendril_hid *hid, int status) {
     struct tendril_hc *hc = hid->dev->hc;
     if (++hid->errors > HID_MAX_ERRORS) {
@@ -1498,7 +1491,6 @@ static size_t largest_input(const struct tendril_hid_report_desc *rd) {
     return max;
 }
 
-// Whether an input field gives what a digitiser's contacts have.
 static bool contact_field(const struct tendril_hid_field *f) {
     if (f->type != TENDRIL_HID_INPUT || (f->flags & TENDRIL_HID_CONSTANT) != 0
      || (f->flags & TENDRIL_HID_VARIABLE) == 0 || !is_digitiser(f->application)) {
@@ -2322,10 +2314,9 @@ static bool has_leds(const struct tendril_hid_report_desc *rd, uint8_t id) {
 
 static void led_done(void *ctx, int status);
 
-// Sends the next output report with keyboard LEDs from rd->reports[from] on,
-// set to hid->leds, the rest following from led_done(), past those that cannot
-// be sent: TENDRIL_OK once one is under way, TENDRIL_ERR_UNSUPPORTED where
-// there is none, or else the last one's error.
+// TENDRIL_OK once a report from rd->reports[from] on is under way, led_done()
+// sending the rest, TENDRIL_ERR_UNSUPPORTED where there is none, or else the
+// last one's error.
 static int led_send(struct tendril_hid *hid, size_t from) {
     const struct tendril_hid_report_desc *rd = hid->rd;
     int result = TENDRIL_ERR_UNSUPPORTED;

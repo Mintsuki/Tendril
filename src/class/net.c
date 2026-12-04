@@ -283,8 +283,7 @@
 #define NDIS_PACKET_TYPE_PROMISCUOUS ((uint32_t)0x20)
 // END OpenBSD sys/dev/rndis.h
 
-// The TENDRIL_NET_QUIRK_* of tendril/net.h, by shorter names; the devices that
-// take them come from the clean-room specification.
+// The devices that take these come from the clean-room specification.
 #define QUIRK_NO_UNION TENDRIL_NET_QUIRK_NO_UNION
 #define QUIRK_CRC32 TENDRIL_NET_QUIRK_CRC32
 
@@ -593,8 +592,6 @@ static bool has_bulk_pair(const uint8_t *p, const uint8_t *end) {
     return in && out;
 }
 
-// The first alternate setting with a bulk IN and a bulk OUT endpoint (CDC ECM
-// 1.2, 3.3; CDC NCM 1.1 Errata 1, 6.3).
 static bool find_data_alt(struct tendril_interface *intf, size_t *alt) {
     for (size_t a = 0; a < intf->num_alts; a++) {
         const uint8_t *p = (const uint8_t *)intf->alts[a];
@@ -614,7 +611,6 @@ static const uint8_t *own_ethernet_desc(struct tendril_interface *intf) {
     return desc != NULL ? find_cs_desc(desc, desc + size, CDC_DESC_ETHERNET, 13) : NULL;
 }
 
-// That descriptor, or one elsewhere in the configuration.
 static const uint8_t *find_ethernet_desc(struct tendril_interface *intf) {
     struct tendril_device *dev = intf->dev;
     const uint8_t *eth = own_ethernet_desc(intf);
@@ -838,7 +834,6 @@ static int hex_value(char c) {
     return -1;
 }
 
-// Whether a station address can be one: unicast, and not all zeros.
 static bool mac_usable(const uint8_t mac[static MAC_LEN]) {
     uint8_t any = 0;
 
@@ -872,7 +867,7 @@ static bool parse_mac(struct tendril_net *net) {
     return true;
 }
 
-// FNV-1a, 64 bits, carried on from `hash` over `len` bytes.
+// FNV-1a, 64 bits.
 static uint64_t fnv1a(uint64_t hash, const void *data, size_t len) {
     const uint8_t *p = data;
     for (size_t i = 0; i < len; i++) {
@@ -2193,7 +2188,6 @@ static void tx_clear_done(void *ctx, int status) {
     tx_kick(net);
 }
 
-// Clears the halt of the bulk OUT endpoint, which further transfers wait for.
 static void tx_clear(struct tendril_net *net) {
     net->tx_clearing = true;
     if (tendril_endpoint_clear_halt(net->out_ep, tx_clear_done, net) != TENDRIL_OK) {

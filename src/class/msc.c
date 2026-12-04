@@ -336,8 +336,7 @@
 #define TYPE_NONE 0x1f
 
 // BEGIN SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
-// UAS information units, task management functions, and pipe usage IDs, as
-// SerenityOS's Structures.h has them.
+// UAS information units, task management functions, and pipe usage IDs.
 #define IU_COMMAND 0x01
 #define IU_SENSE 0x03
 #define IU_RESPONSE 0x04
@@ -368,16 +367,16 @@
 #define READY_TIMEOUT_MS 15000
 #define READY_POLL_MS 100
 #define MAX_RETRIES 4
-// A device reset that finds the device busy, which leaves it as it was, is
-// tried again for 5 seconds, as long as the reset waits for what it cancels.
+// A device reset that finds the device busy is tried again for 5 seconds, as
+// long as the reset waits for what it cancels.
 #define DEVICE_RESET_RETRY_MS 100
 #define DEVICE_RESET_TRIES 50
 #define PROBE_TRIES 8
 #define MAX_LUNS 16
 #define MAX_TAGS 32
 
-// The TENDRIL_MSC_QUIRK_* of tendril/msc.h, by shorter names, which FreeBSD's
-// umass.c, and for MQ_SCSI_EJECT its usb_msctest.c, handle as this file does.
+// FreeBSD's umass.c, and for MQ_SCSI_EJECT its usb_msctest.c, handle these as
+// this file does.
 #define MQ_NO_GETMAXLUN TENDRIL_MSC_QUIRK_NO_GETMAXLUN
 #define MQ_NO_TEST_UNIT_READY TENDRIL_MSC_QUIRK_NO_TEST_UNIT_READY
 #define MQ_NO_SYNC_CACHE TENDRIL_MSC_QUIRK_NO_SYNC_CACHE
@@ -1358,10 +1357,9 @@ struct tendril_msc_lun {
     // active.
     struct tendril_msc_request *issuing;
     bool flushing;
-    // The requests' commands: one, or with UAS streams one per tag, how many
-    // the device takes at once, and how many are under way. Lowered by TASK
-    // SET FULL, the limit goes up again by one each time as many commands as
-    // it allows have completed without it, counted in full_ok.
+    // The requests' commands: one, or one per tag with UAS streams. TASK SET
+    // FULL lowers limit, which goes up by one after each limit commands that
+    // complete without it.
     struct msc_io *ios;
     size_t depth;
     size_t limit;
@@ -1827,7 +1825,6 @@ static void device_reset_done(void *ctx, int st) {
     device_reset_finish(msc, st);
 }
 
-// Resets the whole device, where the recovery of its transport failed.
 static void device_reset(struct tendril_msc *msc) {
     int st = tendril_device_reset(msc->dev, device_reset_done, msc);
     if (st != TENDRIL_OK) {
@@ -2937,8 +2934,6 @@ static void probe_done(struct tendril_msc_lun *lun, bool present) {
     }
 }
 
-// Takes the capacity read, and asks a unit that reports write protection
-// whether it has it.
 static void probe_capacity_done(struct tendril_msc_lun *lun) {
     // Some CD drives report a raw sector's length, 2352 bytes, or 2340 without
     // its sync pattern, or 0, of discs with audio tracks, though READ (10)
@@ -3158,8 +3153,7 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
 
 // Requests
 
-// Completes the requests at the head of the active list that have ended, in
-// order, once their commands are all done.
+// Requests complete in order, once their commands are all done.
 static void io_complete(struct tendril_msc_lun *lun) {
     while (!list_empty(&lun->active)) {
         struct tendril_msc_request *req = CONTAINER_OF(
@@ -3179,8 +3173,8 @@ static void io_complete(struct tendril_msc_lun *lun) {
     }
 }
 
-// Ends a request, with the status of the first failure if any; it completes
-// once its commands are done.
+// The first failure's status stands, and the request completes once its
+// commands are done.
 static void io_end(struct tendril_msc_request *req, int st) {
     if (!req->internal.ended) {
         req->internal.ended = true;
@@ -3198,7 +3192,6 @@ static void io_fail(struct msc_io *io, int st) {
     io_release(io);
 }
 
-// Lets the commands waiting for the unit go again.
 static void io_unhold(struct tendril_msc_lun *lun) {
     struct tendril_hc *hc = lun->msc->hc;
 
@@ -3208,7 +3201,6 @@ static void io_unhold(struct tendril_msc_lun *lun) {
     hc_unlock(hc);
 }
 
-// Whether a request still has blocks, or its flush, to give a command.
 static bool io_unissued(const struct tendril_msc_request *req) {
     if (req->internal.ended) {
         return false;
@@ -3219,9 +3211,7 @@ static bool io_unissued(const struct tendril_msc_request *req) {
     return req->internal.issued < req->count;
 }
 
-// Fails the requests, started or not, which were meant for a medium, or a
-// device, that is gone, but for those whose commands are all under way or
-// done: these complete as their commands do.
+// A request whose commands are all under way or done completes as they do.
 static void io_fail_all(struct tendril_msc_lun *lun, int st) {
     struct tendril_list *it;
 
@@ -3250,9 +3240,8 @@ static void io_fail_all(struct tendril_msc_lun *lun, int st) {
     io_complete(lun);
 }
 
-// The request to give the next command to, starting the next one queued where
-// it may start, or NULL. A probe waits for the requests started before it, and
-// a flush, which holds back those after it, too.
+// A probe waits for the requests started before it, and so does a flush, which
+// holds back those after it.
 static struct tendril_msc_request *io_next_request(struct tendril_msc_lun *lun) {
     struct tendril_msc *msc = lun->msc;
 
@@ -3289,9 +3278,8 @@ static struct tendril_msc_request *io_next_request(struct tendril_msc_lun *lun) 
     }
 }
 
-// Whether a command on `count` blocks from `lba` must wait for those under
-// way: the device may run them in any order, so none of them may touch blocks
-// that another writes.
+// The device may run commands in any order, so none may touch blocks that
+// another writes.
 static bool io_overlaps(struct tendril_msc_lun *lun, uint64_t lba, size_t count, bool write) {
     for (size_t i = 0; i < lun->depth; i++) {
         const struct msc_io *io = &lun->ios[i];
@@ -3303,8 +3291,8 @@ static bool io_overlaps(struct tendril_msc_lun *lun, uint64_t lba, size_t count,
     return false;
 }
 
-// Gives a free command the request's next blocks, or its flush; false where
-// they wait for the commands under way, or the request ended instead.
+// False where the blocks wait for the commands under way, or the request ended
+// instead.
 static bool io_prepare(
     struct tendril_msc_lun *lun,
     struct tendril_msc_request *req,
@@ -3375,8 +3363,7 @@ static struct msc_io *io_find(struct tendril_msc_lun *lun, int state) {
     return NULL;
 }
 
-// Gives the unit as many commands as it may have under way: those waiting to
-// go again first, then the requests' next ones, in order.
+// Commands waiting to go again go before the requests' next ones.
 static void io_kick(struct tendril_msc_lun *lun) {
     while (!lun->msc->stopped && !lun->held && lun->in_flight < lun->limit) {
         struct msc_io *io = io_find(lun, IO_WAITING);
@@ -3445,9 +3432,8 @@ static void io_result(struct msc_io *io, int v, int st) {
         case V_START:
         case V_WAIT: {
             if (cmd->scsi_status == STATUS_TASK_SET_FULL && lun->in_flight != 0) {
-                // The device holds fewer commands than the unit was given: it
-                // is given no more than it holds, and this one again once
-                // another is done.
+                // The device holds no more commands than it has under way:
+                // this one goes again once another is done.
                 lun->limit = lun->in_flight;
                 lun->full_ok = 0;
                 io->state = IO_WAITING;
@@ -3694,7 +3680,6 @@ static size_t max_transfer(struct tendril_msc *msc) {
     // END FreeBSD sys/dev/usb/storage/umass.c, OpenBSD sys/dev/usb/umass.c
 }
 
-// Sets up the logical units at the addresses given.
 static void create_luns(struct tendril_msc *msc, const uint16_t *addresses, size_t count) {
     msc->max_bytes = max_transfer(msc);
     msc->num_luns = count;
@@ -3730,8 +3715,6 @@ static void create_luns(struct tendril_msc *msc, const uint16_t *addresses, size
                     ? (uint16_t)(addresses[i] & 0x3fff)
                     : addresses[i];
         lun->mode_sense10 = msc->cmdset != CMDSET_SCSI;
-        // UAS with streams takes a command for each tag at once, the other
-        // transports one.
         lun->depth = msc->transport == TRANSPORT_UAS && msc->streams ? msc->num_tags : 1;
         lun->limit = lun->depth;
         lun->ios = tendril_zalloc(lun->depth * sizeof(struct msc_io));
@@ -3756,7 +3739,6 @@ static void create_luns(struct tendril_msc *msc, const uint16_t *addresses, size
     }
 }
 
-// Sets up logical units 0 to count - 1, as Bulk-Only and CBI number them.
 static void create_numbered_luns(struct tendril_msc *msc, size_t count) {
     uint16_t addresses[MAX_LUNS];
     for (size_t i = 0; i < count; i++) {
@@ -4048,9 +4030,9 @@ static void report_luns(struct tendril_msc *msc) {
     cmd_queue(msc, cmd);
 }
 
-// Takes the units of the list that commands can address, its LUNs of a single
-// level by the peripheral device method (on bus 0) or the flat space one: the
-// first two bytes of each, whose other bytes are 0.
+// Commands address only LUNs of a single level, by the peripheral device
+// method (on bus 0) or the flat space one: the first two bytes of each, the
+// others 0.
 static void report_luns_done(struct msc_cmd *cmd) {
     struct tendril_msc *msc = cmd->ctx;
     uint16_t addresses[MAX_LUNS];

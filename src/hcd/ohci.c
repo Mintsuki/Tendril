@@ -1757,9 +1757,8 @@ static void fail_everything(struct tendril_hc *hc) {
     }
 }
 
-// Puts the controller in USBRESET, keeping RemoteWakeupConnected, which
-// firmware sets for the platform, and a software reset keeps too (OHCI 1.0a,
-// 7.1.2).
+// RemoteWakeupConnected, which firmware sets for the platform, is kept, as a
+// software reset keeps it (OHCI 1.0a, 7.1.2).
 static void bus_reset(struct tendril_hc *hc) {
     reg_write(hc, REG_CONTROL, (reg_read(hc, REG_CONTROL) & CTL_RWC) | CTL_HCFS_RESET);
 }

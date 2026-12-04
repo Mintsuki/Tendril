@@ -715,8 +715,6 @@ static void clear_done(struct tendril_port *port) {
 
 // Reset
 
-// The device a reset was for did not come back: the device layer hears of it,
-// and the port, which lets the device go, enumerates whatever is there anew.
 static void device_reset_lost(struct tendril_port *port, int status) {
     port->device_reset = false;
     pm_complete(port, status);
@@ -849,9 +847,8 @@ static void reset_clear_done(struct tendril_port *port) {
     }
 }
 
-// The device a reset was for came back, and takes the enumeration slot over
-// until it has its address again: a device at another speed is taken for
-// another.
+// The device takes the enumeration slot over until it has its address again;
+// one back at another speed is taken for another.
 static void device_reset_done(struct tendril_port *port) {
     struct tendril_hc *hc = port_hc(port);
     struct tendril_device *dev = port->device;

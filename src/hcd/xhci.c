@@ -593,7 +593,6 @@ static bool ring_init(struct tendril_hc *hc, struct xhci_ring *ring, size_t size
     return true;
 }
 
-// Empties a transfer ring, for an endpoint that starts over.
 static void ring_reset(struct xhci_ring *ring) {
     ring->enq = 0;
     ring->deq = 0;
@@ -734,7 +733,6 @@ static void port_timer_work(struct tendril_work *work);
 
 // Commands
 
-// Moves the commands waiting for room onto the ring, as far as it has room.
 static void cmd_push(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
     bool pushed = false;
@@ -755,8 +753,7 @@ static void cmd_push(struct tendril_hc *hc) {
     }
 }
 
-// Queues a command behind those waiting for room on the ring, which takes it
-// as soon as it has room; false if the controller is dead.
+// False if the controller is dead.
 static bool cmd_queue(
     struct tendril_hc *hc,
     struct xhci_cmd *cmd,
@@ -776,8 +773,7 @@ static bool cmd_queue(
     return true;
 }
 
-// Queues `cmd`, an allocated command that is freed once it completes, or at
-// once if the controller is dead.
+// `cmd` is freed once it completes, or at once if the controller is dead.
 static int cmd_send(
     struct tendril_hc *hc,
     struct xhci_cmd *cmd,
@@ -820,8 +816,7 @@ static int cmd_submit(
     return cmd_send(hc, cmd, param, status, control, done, async, dev, xep, arg);
 }
 
-// Queues one of an endpoint's own commands, `cmd` being the endpoint's or its
-// ring's; false if the controller is dead.
+// `cmd` is the endpoint's or its ring's; false if the controller is dead.
 static bool ep_cmd_queue(
     struct tendril_hc *hc,
     struct xhci_cmd *cmd,
@@ -1137,8 +1132,6 @@ static int xhci_endpoint_reset(
     struct tendril_async *async
 );
 
-// The cancellation or the halt recovery is over, and what waited for it goes
-// on.
 static void recovery_over(struct tendril_hc *hc, struct xhci_ep *xep) {
     xep->recovering = false;
     if (any_cancelled(xep)) {
@@ -1541,7 +1534,6 @@ static uint32_t xhci_frame_number(struct tendril_hc *hc) {
     return tendril_frame_update(hc, (rt_read(hc, RT_MFINDEX) >> 3) & 0x7ff, 0x7ff);
 }
 
-// Fails the operations waiting their turn on a device's contexts.
 static void ctx_fail(struct tendril_hc *hc, struct xhci_dev *xd, int status) {
     while (!list_empty(&xd->ctx_wait)) {
         struct ctx_op *op = CONTAINER_OF(xd->ctx_wait.next, struct ctx_op, node);
@@ -1638,11 +1630,9 @@ static void cmd_timeout(struct tendril_work *work) {
 
 // Initialisation
 
-// The offset of the extended capability after the one at `off`, whose first
-// dword is `cap`, or 0 where the list ends: at the last capability, at one
-// that reads as all ones, as a removed controller's registers do, or after
-// MAX_EXT_CAPS, as each capability points further on and a list that never
-// ends would read past the registers.
+// 0 where the list ends: at the last capability, at one that reads as all
+// ones, as a removed controller's registers do, or after MAX_EXT_CAPS, as a
+// list that never ends would read past the registers.
 static uint32_t ext_cap_next(uint32_t off, uint32_t cap, size_t *seen) {
     uint32_t next = (cap >> 8) & 0xff;
     if (next == 0 || cap == 0xffffffff || ++*seen >= MAX_EXT_CAPS) {
@@ -2401,8 +2391,6 @@ static int ctx_submit(
     return st;
 }
 
-// Puts an operation on the device's contexts behind those waiting for the
-// command under way.
 static struct ctx_op *ctx_defer(
     struct tendril_device *dev,
     int kind,
@@ -2826,9 +2814,7 @@ static int xhci_configure(
     return st;
 }
 
-// Resets the endpoint's sequence state after a halt was cleared, by dropping
-// and adding the endpoint again, once a cancellation or a halt recovery under
-// way is over.
+// The sequence state is reset by dropping and adding the endpoint again.
 static int xhci_endpoint_reset(
     struct tendril_hc *hc,
     struct tendril_endpoint *ep,
@@ -2997,8 +2983,6 @@ static int ctx_run(struct tendril_hc *hc, struct ctx_op *op) {
     }
 }
 
-// Runs the operations waiting their turn on the device's contexts, until one
-// has a command under way.
 static void ctx_next(struct tendril_hc *hc, struct xhci_dev *xd) {
     while (!xd->ctx_busy && !list_empty(&xd->ctx_wait)) {
         struct ctx_op *op = CONTAINER_OF(xd->ctx_wait.next, struct ctx_op, node);

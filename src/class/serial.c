@@ -380,9 +380,8 @@
 #define ACM_DATA_MULTIPLEXED 0x0002
 #define ANY 0xffff
 
-// The TENDRIL_SERIAL_QUIRK_* of tendril/serial.h, by shorter names, which
-// FreeBSD's sys/dev/usb/serial/umodem.c (BSD-2-Clause) handles as this file
-// does.
+// FreeBSD's sys/dev/usb/serial/umodem.c (BSD-2-Clause) handles these as this
+// file does.
 #define SQ_ASSUME_CM_OVER_DATA TENDRIL_SERIAL_QUIRK_ASSUME_CM_OVER_DATA
 #define SQ_IGNORE_CDC_CM TENDRIL_SERIAL_QUIRK_IGNORE_CDC_CM
 
@@ -1872,10 +1871,9 @@ static int op_queue_call(struct tendril_serial *port, struct serial_op *op) {
 
 // CDC ACM
 
-// Adds SET_LINE_CODING or SET_CONTROL_LINE_STATE, which a function without
-// them (CDC PSTN 1.2, 5.3.2, Table 4: bmCapabilities D1 clear) may stall, as
-// one driving no real line does: the stall then completes the request, as it
-// does when the port is set up.
+// A function without these requests (CDC PSTN 1.2, 5.3.2, Table 4:
+// bmCapabilities D1 clear), as one driving no real line is, may stall them:
+// the stall completes the request.
 static void acm_line_request(
     struct tendril_serial *port,
     struct serial_op *op,
@@ -2306,9 +2304,8 @@ static void rx_submit(struct tendril_serial *port, size_t i) {
 
 // Status from the interrupt endpoint
 
-// Handles the CDC ACM notifications gathered whole, each a header, then
-// wLength bytes of data: for SerialState, two bytes laid out as the status
-// bits here (CDC PSTN 1.2, 6.5.4).
+// Each notification is a header, then wLength bytes of data: for SerialState,
+// two bytes laid out as the status bits here (CDC PSTN 1.2, 6.5.4).
 static void acm_notify_drain(struct tendril_serial *port) {
     size_t pos = 0;
 
@@ -2488,7 +2485,6 @@ static void tx_clear_done(void *ctx, int status) {
     tx_kick(port);
 }
 
-// Clears the halt of the bulk OUT endpoint, which the next write waits for.
 static void tx_clear(struct tendril_serial *port) {
     port->tx_clearing = true;
     if (tendril_endpoint_clear_halt(port->out_ep, tx_clear_done, port) != TENDRIL_OK) {

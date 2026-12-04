@@ -704,7 +704,7 @@ bool tendril_hc_irq(struct tendril_hc *hc) {
 #define MAX_RESTARTS 3
 #define RESTART_CALM_MS 600000
 
-// Whether a controller that failed is to be started again. Lock held.
+// Lock held.
 static bool restart_due(struct tendril_hc *hc) {
     if (!hc->dead || hc->gone || hc->removing || hc->suspended || hc->polling != 0
      || hc->restarts == MAX_RESTARTS) {

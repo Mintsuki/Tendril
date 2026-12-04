@@ -862,10 +862,9 @@ static void next_string(struct tendril_device *dev) {
 // of up to 3 bytes each, a surrogate pair taking two for 4.
 #define STRING_SIZE (3 * 126 + 1)
 
-// Decodes a UTF-16LE string descriptor (USB 2.0 9.6.7, and its UNICODE
-// UTF-16LE for String Descriptors ECN) into UTF-8 in `tmp`, with control
-// characters, which could drive a terminal the string is logged to, replaced
-// by '?'. False for a malformed descriptor.
+// UTF-16LE (USB 2.0 9.6.7, and its UNICODE UTF-16LE for String Descriptors
+// ECN) into UTF-8 in `tmp`. Control characters, which could drive a terminal
+// the string is logged to, become '?'.
 static bool decode_string(
     const uint8_t *buf,
     size_t actual,
@@ -994,11 +993,9 @@ static bool power_ok(struct tendril_device *dev, size_t index) {
 }
 // END FreeBSD sys/dev/usb/usb_device.c
 
-// Where the configuration chosen draws more than the port gives, which only a
-// bus-powered hub's ports fall short of, the first one the port can power, but
-// for those of fewer than two interfaces and no endpoints, as choose_config()
-// passes over, which are taken only where no other is; or `index` where there
-// is none.
+// Where configuration `index` draws more than the port gives, as only a
+// bus-powered hub's ports may, the first one it can power, those that
+// choose_config() passes over only where no other is.
 static size_t powered_config(struct tendril_device *dev, size_t index) {
     size_t bare = SIZE_MAX;
     for (size_t i = 0; i < dev->num_configs; i++) {
@@ -2386,7 +2383,6 @@ static void idle_call_work(struct tendril_work *work) {
     op_finish(op, st);
 }
 
-// Queues a call for once the device is awake, and wakes it.
 static int idle_defer(
     struct tendril_device *dev,
     int kind,
@@ -2409,7 +2405,7 @@ static int idle_defer(
     return TENDRIL_OK;
 }
 
-// Lets the waiting calls go, or fail with `status`; lock held.
+// Lock held.
 static void idle_release_calls(struct tendril_device *dev, int status) {
     while (!list_empty(&dev->idle_calls)) {
         struct dev_op *op = CONTAINER_OF(dev->idle_calls.next, struct dev_op, idle_node);
@@ -2433,8 +2429,6 @@ static void alt_finish(struct dev_op *op, int status) {
     op_finish(op, status);
 }
 
-// Swaps the interface's endpoints for those of op->new_eps, in setting `alt`,
-// keeping the ones it had in op->old_eps.
 static void alt_swap(struct dev_op *op, size_t alt) {
     struct tendril_interface *intf = op->intf;
     struct tendril_endpoint *old = intf->endpoints;
@@ -2481,8 +2475,6 @@ static int alt_restore(struct dev_op *op) {
     return st;
 }
 
-// The interface takes its old endpoint structures again, as the device is in
-// the old setting.
 static void alt_swap_back(struct dev_op *op) {
     op->new_eps = op->old_eps;
     op->num_new_eps = op->num_old_eps;
@@ -2491,7 +2483,7 @@ static void alt_swap_back(struct dev_op *op) {
 
 // The controller could not go back to the old setting: what it still has open
 // of the new one is closed, so that nothing runs on a setting the device is
-// not in, and the interface takes its old endpoint structures again, closed.
+// not in.
 static void alt_drop(struct dev_op *op) {
     struct tendril_device *dev = op->dev;
     struct tendril_hc *hc = dev->hc;
@@ -2595,7 +2587,6 @@ static void alt_work(struct tendril_work *work) {
                 alt_drop(op);
                 return;
             }
-            // The new setting's endpoints, closed again, go.
             alt_swap_back(op);
             op->next_ep = 0;
             op->step = ALT_CLEAR_HALT;
@@ -2927,8 +2918,6 @@ int tendril_device_read_string(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    // Nothing is asked of a device that hangs on string requests, nor of one
-    // without strings.
     if ((dev->quirks & TENDRIL_DEV_QUIRK_NO_STRINGS) != 0 || dev->no_languages) {
         return TENDRIL_ERR_UNSUPPORTED;
     }
@@ -3214,8 +3203,6 @@ static void reset_timer_work(struct tendril_work *work) {
     reset_step(CONTAINER_OF(work, struct dev_op, timer.work));
 }
 
-// Ends a reset, the transfers submitted meanwhile going on, unless the device
-// is gone.
 static void reset_finish(struct dev_op *op, int status) {
     struct tendril_device *dev = op->dev;
     struct tendril_hc *hc = dev->hc;
@@ -3249,7 +3236,6 @@ static void reset_lost(struct dev_op *op, const char *what, int status) {
     reset_finish(op, TENDRIL_ERR_NO_DEVICE);
 }
 
-// A request on endpoint 0, its data in op->buf.
 static void reset_request(
     struct dev_op *op,
     int step,
@@ -3307,9 +3293,7 @@ static void reset_endpoints(
     hc_unlock(hc);
 }
 
-// The device, back at the default address, gets its own again: from the
-// controller where it assigns them, else by SET_ADDRESS, sent with endpoint 0
-// aimed at address 0.
+// SET_ADDRESS goes with endpoint 0 aimed at address 0.
 static void reset_address(struct dev_op *op) {
     struct tendril_device *dev = op->dev;
     struct tendril_hc *hc = dev->hc;
@@ -3346,8 +3330,6 @@ static void reset_read_descriptor(struct dev_op *op) {
     );
 }
 
-// The drivers go on with the device, putting back the state that they set with
-// their class's requests, which the reset undid, or it goes where one cannot.
 static void reset_done(struct dev_op *op) {
     char name[48];
     if (!tendril_reset_interfaces(op->dev)) {
@@ -3359,9 +3341,8 @@ static void reset_done(struct dev_op *op) {
     reset_finish(op, TENDRIL_OK);
 }
 
-// Puts the device back in its configuration: the controller's endpoints first,
-// which start at DATA0, or sequence 0, as the device's do once it is
-// configured (USB 2.0 9.1.1.5).
+// The controller's endpoints start at DATA0, or sequence 0, as the device's do
+// once it is configured (USB 2.0 9.1.1.5).
 static void reset_configure(struct dev_op *op) {
     struct tendril_device *dev = op->dev;
 
@@ -3402,7 +3383,6 @@ static void reset_next_alt(struct dev_op *op) {
     reset_next_streams(op);
 }
 
-// The endpoints that had streams are given as many again.
 static void reset_next_streams(struct dev_op *op) {
     struct tendril_device *dev = op->dev;
     struct tendril_hc *hc = dev->hc;
@@ -3516,9 +3496,8 @@ static void reset_step(struct dev_op *op) {
         case RST_SET_ADDRESS: {
             // BEGIN FreeBSD sys/dev/usb/usb_device.c
             // As at enumeration, after FreeBSD's sys/dev/usb/usb_device.c
-            // (BSD-2-Clause, usb_alloc_device), a failure is carried on past,
-            // as some devices take the address before the status stage, which
-            // reading the descriptor at the new address shows.
+            // (BSD-2-Clause, usb_alloc_device), a failure is carried on past:
+            // some devices take the address before the status stage.
             if (st == TENDRIL_ERR_NO_DEVICE) {
                 reset_lost(op, "SET_ADDRESS failed", st);
                 return;
@@ -4134,8 +4113,6 @@ void tendril_set_idle_suspend(uint32_t ms) {
     idle_suspend_ms = ms;
 }
 
-// Whether the policy may suspend the device: no driver claimed any of its
-// interfaces, and it is no hub.
 static bool idle_candidate(struct tendril_device *dev) {
     if (is_hub(dev)) {
         return false;
@@ -4148,10 +4125,8 @@ static bool idle_candidate(struct tendril_device *dev) {
     return true;
 }
 
-// How long the device is to be idle before the policy suspends it: the
-// policy's time, doubled after each suspend that failed in a row, up to 64
-// times it, so that a device that cannot be suspended is not asked to be at
-// every turn.
+// The policy's time doubles after each suspend that failed in a row, up to 64
+// times, so that a device that cannot be suspended is not asked at every turn.
 #define IDLE_BACKOFF_MAX 6
 
 static uint64_t idle_period(struct tendril_device *dev) {
@@ -4186,7 +4161,7 @@ void tendril_idle_policy(struct tendril_hc *hc) {
     }
 }
 
-// Fails the transfers waiting for a device the policy suspended; lock held.
+// Lock held.
 static void idle_fail_parked(struct tendril_device *dev, int status) {
     struct tendril_list *it;
     struct tendril_list *tmp;
