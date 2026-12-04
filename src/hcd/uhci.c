@@ -260,6 +260,9 @@ struct uhci {
     struct uhci_qh *skel[LEVELS];
     struct uhci_qh *control_skel;
     struct uhci_qh *bulk_skel;
+    // The schedule's last QH, after the bulk queue, and its inactive TD.
+    struct uhci_qh *end_skel;
+    struct uhci_td *end_td;
     struct tendril_dma_pool td_pool;
     struct tendril_dma_pool qh_pool;
     struct tendril_list qhs;
@@ -1678,6 +1681,12 @@ static void free_structures(struct tendril_hc *hc) {
     if (u->bulk_skel != NULL) {
         qh_free(hc, u->bulk_skel);
     }
+    if (u->end_skel != NULL) {
+        qh_free(hc, u->end_skel);
+    }
+    if (u->end_td != NULL) {
+        td_free(hc, u->end_td);
+    }
     tendril_dma_free(hc, u->frame_list, FRAMES * 4);
     tendril_dma_pool_destroy(&u->td_pool);
     tendril_dma_pool_destroy(&u->qh_pool);
@@ -1760,8 +1769,10 @@ static int uhci_start(struct tendril_hc *hc) {
     u->frame_list = tendril_dma_alloc(hc, FRAMES * 4, 4096, &u->frame_list_dma);
     u->control_skel = skeleton(hc);
     u->bulk_skel = skeleton(hc);
-    bool ok = u->frame_list != NULL && u->control_skel != NULL
-           && u->bulk_skel != NULL;
+    u->end_skel = skeleton(hc);
+    u->end_td = td_alloc(hc);
+    bool ok = u->frame_list != NULL && u->control_skel != NULL && u->bulk_skel != NULL
+           && u->end_skel != NULL && u->end_td != NULL;
     for (size_t l = 0; l < LEVELS; l++) {
         u->skel[l] = skeleton(hc);
         ok = ok && u->skel[l] != NULL;
@@ -1772,7 +1783,18 @@ static int uhci_start(struct tendril_hc *hc) {
     }
     // Level k runs every 2^k frames ahead of level k - 1, then control, then
     // bulk.
-    u->bulk_skel->link = le(LINK_T);
+    // BEGIN FreeBSD sys/dev/usb/controller/uhci.c
+    // FreeBSD's sys/dev/usb/controller/uhci.c (BSD-2-Clause, uhci_init) ends
+    // the schedule on an inactive TD, without which it says a PIIX runs
+    // berserk.
+    u->end_td->link = le(LINK_T);
+    u->end_td->status = 0;
+    u->end_td->token = 0;
+    u->end_td->buffer = 0;
+    u->end_skel->element = le((uint32_t)u->end_td->dma);
+    u->end_skel->link = le(LINK_T);
+    u->bulk_skel->link = le((uint32_t)u->end_skel->dma | LINK_QH);
+    // END FreeBSD sys/dev/usb/controller/uhci.c
     u->control_skel->link = le((uint32_t)u->bulk_skel->dma | LINK_QH);
     u->skel[0]->link = le((uint32_t)u->control_skel->dma | LINK_QH);
     for (size_t l = 1; l < LEVELS; l++) {

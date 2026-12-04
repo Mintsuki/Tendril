@@ -253,7 +253,8 @@ SUCH DAMAGE.
 ## FreeBSD: `sys/dev/usb/controller/uhci.c`
 
 Commit `dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32`. UHCI root port reset
-sequence (`src/hcd/uhci.c`).
+sequence, and the QH with an inactive TD that ends the schedule
+(`src/hcd/uhci.c`).
 
 ```text
 Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
