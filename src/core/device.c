@@ -2734,7 +2734,13 @@ static void halt_work(struct tendril_work *work) {
     }
     switch (op->step) {
         case HALT_WAIT: {
-            // The transfers queued behind the halt are retired.
+            // The transfers queued behind the halt are retired. A reset of the
+            // device, which cancelled them, takes the halt away, and would
+            // wait for the request, which waits for it.
+            if (dev->resetting) {
+                halt_finish(op, TENDRIL_ERR_RESET);
+                return;
+            }
             st = halt_request(op);
             if (st != TENDRIL_OK) {
                 halt_finish(op, st);

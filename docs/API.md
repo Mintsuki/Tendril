@@ -916,7 +916,8 @@ behind the halt to complete with `TENDRIL_ERR_HALTED`.
   transfers are queued on an endpoint that is not halted, outside a stream, as
   its data toggle could not be reset under them, or while a configuration
   change or reset is under way, or an error from submitting the request.
-  `done` receives the outcome.
+  `done` receives the outcome: `TENDRIL_ERR_RESET` where a reset of the device
+  overtakes the clear, which then sends nothing, as the reset clears the halt.
 
 #### `int tendril_endpoint_alloc_streams(struct tendril_endpoint **eps, size_t count, size_t *streams, done, ctx)`
 
