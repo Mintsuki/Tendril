@@ -141,11 +141,28 @@ static void unplug_mid_status(void) {
     fake_hc_remove(hc);
 }
 
+// The hub goes while it powers a port again after an over-current, the request
+// finishing only once the hub has stopped.
+static void unplug_mid_repower(void) {
+    struct tendril_hc *hc = start();
+    fake_hc_absent_silent(true);
+    hub.hold_power = true;
+    model_hub_over_current(&hub, 2, true);
+    fake_hc_run(hc, 500);
+    model_hub_over_current(&hub, 2, false);
+    fake_hc_run(hc, 3000);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 3000);
+    CHECK(tendril_hc_port_device(hc, 1) == NULL);
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "wake_through_hub", wake_through_hub },
     { "suspend_hub", suspend_hub },
     { "too_many_ports", too_many_ports },
-    { "unplug_mid_status", unplug_mid_status }
+    { "unplug_mid_status", unplug_mid_status },
+    { "unplug_mid_repower", unplug_mid_repower }
 };
 
 int main(int argc, char **argv) {

@@ -1312,6 +1312,10 @@ static void port_work(struct tendril_work *work) {
             break;
         }
         case OP_POWER: {
+            if (port_hc(port)->removing || port->hub->stopping) {
+                port_idle(port);
+                break;
+            }
             // USB 2.0 11.23.2.1: bPwrOn2PwrGood, for a root port at least the
             // settling time of USB 2.0 7.1.7.3.
             uint64_t ms = MAX((uint64_t)port->hub->power_on_delay_ms, (uint64_t)20);

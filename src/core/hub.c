@@ -894,6 +894,8 @@ void tendril_hub_free(struct tendril_hub *hub) {
     for (size_t i = 0; i < hub->num_ports; i++) {
         struct tendril_port *port = &hub->ports[i];
         tendril_timer_cancel(hc, &port->timer);
+        tendril_timer_cancel(hc, &port->hold);
+        tendril_timer_cancel(hc, &port->connect_wait);
         if (list_linked(&port->async.work.node)) {
             list_del(&port->async.work.node);
         }
