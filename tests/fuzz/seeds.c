@@ -34,11 +34,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tendril/serial.h>
 #include <tendril/tendril.h>
 #include <host/exercise.h>
 #include <host/glue.h>
 #include <host/model.h>
 #include <host/model_hid.h>
+#include <host/model_msc.h>
+#include <host/model_net.h>
+#include <host/model_serial.h>
 #include <host/model_stream.h>
 
 #define ROOM 65536
@@ -158,6 +162,71 @@ static bool hub_seed(const char *dir) {
     return record(dir, "hub", &hub.device);
 }
 
+// A disk on each transport, adapters of each kind of serial chip with data and
+// line states to give, and network adapters of each protocol with the link up
+// and frames to give.
+static bool class_seeds(const char *dir) {
+    static struct model_msc msc;
+    static struct model_serial serial;
+    static struct model_net net;
+    bool ok = true;
+    static const struct {
+        const char *name;
+        int wire;
+        int speed;
+    } disks[] = {
+        { "msc-bbb", MODEL_MSC_BBB, TENDRIL_SPEED_HIGH },
+        { "msc-cbi", MODEL_MSC_CBI, TENDRIL_SPEED_FULL },
+        { "msc-uas", MODEL_MSC_UAS, TENDRIL_SPEED_HIGH }
+    };
+    for (size_t i = 0; i < sizeof(disks) / sizeof(disks[0]); i++) {
+        model_msc_init(&msc, disks[i].wire, disks[i].speed);
+        ok &= record(dir, disks[i].name, &msc.device);
+        model_msc_free(&msc);
+    }
+    static const struct {
+        const char *name;
+        int chip;
+        int speed;
+    } chips[] = {
+        { "serial-acm", MODEL_SERIAL_ACM, TENDRIL_SPEED_FULL },
+        { "serial-ft232r", MODEL_SERIAL_FT232R, TENDRIL_SPEED_FULL },
+        { "serial-ft2232h", MODEL_SERIAL_FT2232H, TENDRIL_SPEED_HIGH },
+        { "serial-pl2303hx", MODEL_SERIAL_PL2303_HX, TENDRIL_SPEED_FULL },
+        { "serial-pl2303tb", MODEL_SERIAL_PL2303_TB, TENDRIL_SPEED_FULL },
+        { "serial-ch340", MODEL_SERIAL_CH340, TENDRIL_SPEED_FULL },
+        { "serial-ch343", MODEL_SERIAL_CH343, TENDRIL_SPEED_FULL },
+        { "serial-cp2102", MODEL_SERIAL_CP2102, TENDRIL_SPEED_FULL },
+        { "serial-cp2105", MODEL_SERIAL_CP2105, TENDRIL_SPEED_FULL }
+    };
+    for (size_t i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) {
+        model_serial_init(&serial, chips[i].chip, 0, chips[i].speed);
+        model_serial_receive(&serial, 0, "hello, world", 12);
+        model_serial_status(&serial, 0, TENDRIL_SERIAL_DCD | TENDRIL_SERIAL_DSR);
+        ok &= record(dir, chips[i].name, &serial.device);
+    }
+    static const struct {
+        const char *name;
+        int kind;
+    } adapters[] = {
+        { "net-ecm", MODEL_NET_ECM },
+        { "net-ncm", MODEL_NET_NCM },
+        { "net-rndis", MODEL_NET_RNDIS }
+    };
+    static const uint8_t frame[60] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02, 0, 0, 0, 0, 0x02, 0x08, 0x06
+    };
+    for (size_t i = 0; i < sizeof(adapters) / sizeof(adapters[0]); i++) {
+        model_net_init(&net, adapters[i].kind, 0, TENDRIL_SPEED_HIGH);
+        model_net_link(&net, true, 0);
+        net.rx_batch = 2;
+        model_net_receive(&net, frame, sizeof(frame), 0);
+        model_net_receive(&net, frame, sizeof(frame), 0);
+        ok &= record(dir, adapters[i].name, &net.device);
+    }
+    return ok;
+}
+
 static bool parse_seeds(const char *dir) {
     bool ok = write_file(dir, "keyboard", model_hid_keyboard_desc, model_hid_keyboard_desc_size);
     ok &= write_file(dir, "mouse", model_hid_mouse_desc, model_hid_mouse_desc_size);
@@ -215,6 +284,7 @@ int main(int argc, char **argv) {
     snprintf(dir, sizeof(dir), "%s/fuzz_device", argv[1]);
     bool ok = hid_seeds(dir);
     ok &= hub_seed(dir);
+    ok &= class_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_hid_parse", argv[1]);
     ok &= parse_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_ops", argv[1]);
