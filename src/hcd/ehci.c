@@ -720,12 +720,18 @@ static size_t best_slot(const size_t *usage, size_t start, size_t end, uint8_t m
     return best;
 }
 
+// The load of the TT that carries a low- or full-speed device's splits: the
+// hub's one, or on a multiple-TT hub that of the device's port.
 static size_t *tt_usage(struct tendril_device *dev) {
     if (dev->speed == TENDRIL_SPEED_HIGH || dev->tt_hub == NULL
      || dev->tt_hub->hub == NULL) {
         return NULL;
     }
-    return dev->tt_hub->hub->uframe_usage;
+    struct tendril_hub *hub = dev->tt_hub->hub;
+    if (hub->multi_tt && dev->tt_port >= 1 && dev->tt_port <= hub->num_ports) {
+        return hub->ports[dev->tt_port - 1].uframe_usage;
+    }
+    return hub->uframe_usage;
 }
 
 static void adjust_usage(

@@ -261,6 +261,9 @@ struct tendril_port {
     // RESET_TT, or 0.
     uint8_t tt_request;
     uint16_t tt_value;
+    // On a multiple-TT hub, periodic split transaction bytes the port's own TT
+    // carries in each microframe, for the controller's scheduling.
+    size_t uframe_usage[8];
 };
 
 // A hub port feature with the parameter USB 3 hubs take in wIndex bits 15:8.
@@ -283,8 +286,8 @@ struct tendril_hub {
     struct tendril_port *ports;
     bool superspeed;
     bool multi_tt;
-    // Periodic split transaction bytes its TT carries in each microframe, for
-    // the controller's scheduling.
+    // On a single-TT hub, periodic split transaction bytes its TT carries in
+    // each microframe, for the controller's scheduling.
     size_t uframe_usage[8];
     // Power each port can give a device, in mA, at USB 2.0 and SuperSpeed.
     uint16_t port_power;
