@@ -424,10 +424,11 @@ static void give_up(struct tendril_port *port, int status) {
     port->hub->ops->clear_feature(port, TENDRIL_PORT_FEAT_ENABLE);
 }
 
-static void rearm_hub(struct tendril_hub *hub) {
+// The hub's SuperSpeed ports given up on, all of them for 0.
+static void rearm_hub(struct tendril_hub *hub, size_t number) {
     for (size_t i = 0; hub->ports != NULL && i < hub->num_ports; i++) {
         struct tendril_port *p = &hub->ports[i];
-        if (p->ss_off) {
+        if (p->ss_off && (number == 0 || p->number == number)) {
             p->ss_off = false;
             p->rearm = true;
             tendril_port_kick(p);
@@ -435,17 +436,38 @@ static void rearm_hub(struct tendril_hub *hub) {
     }
 }
 
+// Whether two hubs sit at the same place below the root, as the two halves of
+// a USB 3 hub do, whose root ports are of either kind.
+static bool same_place(const struct tendril_device *a, const struct tendril_device *b) {
+    if (a->depth != b->depth) {
+        return false;
+    }
+    for (; a->parent != NULL && b->parent != NULL; a = a->parent, b = b->parent) {
+        if (a->port->number != b->port->number) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // A USB 2.0 port lost its device, which may have come up there from a
-// SuperSpeed port given up on: those ports see a device again from Rx.Detect
-// (USB 3.2 revision 1.1, 7.5.1.1.2).
-static void rearm_superspeed(struct tendril_hc *hc) {
+// SuperSpeed port given up on, its pair: the root hub's SuperSpeed ports for a
+// root port, and for a hub's, that of the same number on the SuperSpeed hub at
+// the same place. Those see a device again from Rx.Detect (USB 3.2 revision
+// 1.1, 7.5.1.1.2).
+static void rearm_superspeed(struct tendril_port *port) {
+    struct tendril_hc *hc = port_hc(port);
+    struct tendril_device *from = port->hub->dev;
     struct tendril_list *it;
     hc_lock(hc);
-    rearm_hub(&hc->root);
+    if (from == NULL) {
+        rearm_hub(&hc->root, 0);
+    }
     LIST_FOR_EACH(it, &hc->devices) {
         struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
-        if (!dev->gone && dev->hub != NULL) {
-            rearm_hub(dev->hub);
+        if (from != NULL && !dev->gone && dev->hub != NULL && dev->hub->superspeed
+         && same_place(dev, from)) {
+            rearm_hub(dev->hub, port->number);
         }
     }
     hc_unlock(hc);
@@ -608,7 +630,7 @@ static void evaluate(struct tendril_port *port) {
 
     bool conn = connected(port);
     if ((changes & TENDRIL_PORT_STAT_C_CONNECTION) != 0 && !conn && !port->superspeed) {
-        rearm_superspeed(port_hc(port));
+        rearm_superspeed(port);
     }
     if ((changes & TENDRIL_PORT_STAT_C_CONNECTION) != 0 || !conn) {
         if (port->device != NULL) {

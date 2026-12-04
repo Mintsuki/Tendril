@@ -721,7 +721,10 @@ Ports and their devices go through the following too:
   is a hub's with an indicator, it shows amber (USB 2.0 section 11.5.3) until
   then. A SuperSpeed port's link goes to eSS.Disabled, so that the device
   comes up on USB 2.0 (USB 3.2 revision 1.1, section 7.5.1), and back to
-  Rx.Detect once a USB 2.0 port of the controller loses its device.
+  Rx.Detect once a USB 2.0 port that may be its pair loses its device: for a
+  root port, one of the controller's own, and for a hub's, the port of the
+  same number on the USB 2.0 hub at the same place below the root, the other
+  half of a USB 3 hub.
 - A port with an over-current, its own or its hub's, loses its device, and
   nothing is enumerated on it while the over-current lasts. Once it is over,
   the port, which the over-current powered off (USB 2.0 section 11.12.5), is

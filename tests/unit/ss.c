@@ -827,6 +827,33 @@ static void failures_apart(void) {
     fake_hc_remove(hc);
 }
 
+// A SuperSpeed root port given up on: a USB 2.0 device unplugged behind a hub
+// leaves it as it is, being no pair of that hub's port, while a root port's
+// device unplugged takes it back to Rx.Detect.
+static void rearm_scope(void) {
+    struct tendril_hc *hc = add(NULL);
+    if (hc == NULL) {
+        return;
+    }
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    model_hub_plug(&hub, 1, &loop.device);
+    fake_hc_plug(hc, 2, &hub.device);
+    fake_hc_run(hc, 2000);
+    CHECK(fake_hc_settle(hc, 10000));
+    fake_hc_fail_op(FAKE_HC_OP_DEVICE_INIT, 1, 3, TENDRIL_ERR_IO, false);
+    fake_hc_plug(hc, 1, &g.device);
+    fake_hc_run(hc, 3000);
+    CHECK(fake_hc_port(1)->link == TENDRIL_SS_LINK_DISABLED);
+    model_hub_plug(&hub, 1, NULL);
+    fake_hc_run(hc, 1000);
+    CHECK(fake_hc_port(1)->link == TENDRIL_SS_LINK_DISABLED);
+    fake_hc_plug(hc, 2, NULL);
+    fake_hc_run(hc, 1000);
+    CHECK(fake_hc_settle(hc, 10000) && tendril_hc_port_device(hc, 1) != NULL);
+    fake_hc_remove(hc);
+}
+
 // A SuperSpeed device is told its isochronous delay as it is enumerated, and
 // again after a reset: a link's for each hop, and each hub's wHubDelay (USB
 // 3.2 revision 1.1, 9.4.11).
@@ -992,6 +1019,7 @@ static const struct check_case cases[] = {
     { "polling", polling },
     { "given_up", given_up },
     { "failures_apart", failures_apart },
+    { "rearm_scope", rearm_scope },
     { "ss_hub", ss_hub },
     { "ss_hub_limits", ss_hub_limits },
     { "power", power }
