@@ -248,16 +248,18 @@ to the controller, and between seeing that the controller wrote one and reading
 what it wrote. Examples: `mfence` on x86, `dsb sy` on arm64,
 `fence iorw, iorw` on riscv64, `dbar 0` on loongarch64.
 
-#### `uint16_t tendril_glue_read16(void *ctx, uint32_t offset)`, `uint32_t tendril_glue_read32(void *ctx, uint32_t offset)`
+#### `uint8_t tendril_glue_read8(void *ctx, uint32_t offset)`, `uint16_t tendril_glue_read16(void *ctx, uint32_t offset)`, `uint32_t tendril_glue_read32(void *ctx, uint32_t offset)`
 
-#### `void tendril_glue_write16(void *ctx, uint32_t offset, uint16_t value)`, `void tendril_glue_write32(void *ctx, uint32_t offset, uint32_t value)`
+#### `void tendril_glue_write8(void *ctx, uint32_t offset, uint8_t value)`, `void tendril_glue_write16(void *ctx, uint32_t offset, uint16_t value)`, `void tendril_glue_write32(void *ctx, uint32_t offset, uint32_t value)`
 
 Controller register access (see [Register windows](#how-it-fits-together)).
 
 - `offset`: a byte offset into the register window, naturally aligned.
 - Values are in CPU byte order.
-- Only UHCI uses the 16-bit functions. 8-bit registers are read with `read32`,
-  and xHCI's 64-bit registers are written as two 32-bit writes, low half first.
+- Only UHCI uses the 8- and 16-bit functions, the 8-bit ones for its SOF
+  Modify register alone, which a byte holds. Other 8-bit registers are read
+  with `read32`, and xHCI's 64-bit registers are written as two 32-bit writes,
+  low half first.
 - A write must take place only after earlier memory writes are visible to the
   controller (a doorbell after the ring entries it announces), and a read must
   complete before later memory reads.

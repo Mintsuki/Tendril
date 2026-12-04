@@ -81,8 +81,10 @@ void tendril_glue_dma_barrier(void);
 // space) for UHCI, BAR 0 for the others. Values are in CPU byte order, the
 // registers being little-endian. Writes are ordered after earlier memory
 // writes and reads before later memory reads.
+uint8_t tendril_glue_read8(void *ctx, uint32_t offset);
 uint16_t tendril_glue_read16(void *ctx, uint32_t offset);
 uint32_t tendril_glue_read32(void *ctx, uint32_t offset);
+void tendril_glue_write8(void *ctx, uint32_t offset, uint8_t value);
 void tendril_glue_write16(void *ctx, uint32_t offset, uint16_t value);
 void tendril_glue_write32(void *ctx, uint32_t offset, uint32_t value);
 

@@ -793,6 +793,14 @@ static inline void hc_write32(struct tendril_hc *hc, uint32_t off, uint32_t valu
     tendril_glue_write32(hc->ctx, off, value);
 }
 
+static inline uint8_t hc_read8(struct tendril_hc *hc, uint32_t off) {
+    return tendril_glue_read8(hc->ctx, off);
+}
+
+static inline void hc_write8(struct tendril_hc *hc, uint32_t off, uint8_t value) {
+    tendril_glue_write8(hc->ctx, off, value);
+}
+
 static inline uint16_t hc_read16(struct tendril_hc *hc, uint32_t off) {
     return tendril_glue_read16(hc->ctx, off);
 }
