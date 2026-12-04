@@ -100,6 +100,9 @@
 #define MODEL_SERIAL_ALT_NO_OUT ((uint32_t)1 << 20)
 // FTDI: the interfaces numbered from 8.
 #define MODEL_SERIAL_HIGH_NUMBERS ((uint32_t)1 << 21)
+// CP210x: an A01 CP2102N, which takes the first byte of ulFlowReplace from
+// ulXonLimit (CP2102N Errata revision 0.4, CP2102N_E104).
+#define MODEL_SERIAL_CP2102N_A01 ((uint32_t)1 << 22)
 
 #define MODEL_SERIAL_PORTS 4
 #define MODEL_SERIAL_RX 4096

@@ -2115,8 +2115,10 @@ static void cp_line(struct tendril_serial *port, struct serial_op *op) {
         (uint16_t)(c->stop_bits | c->parity << 4 | c->data_bits << 8), iface, NULL,
         0
     );
-    // AN571 revision 0.4, table 9: the handshake word and the flow replacement
-    // word, then thresholds left at zero.
+    // AN571 revision 0.4, table 9: the handshake word, the flow replacement
+    // word, and the thresholds, which only XON/XOFF flow control reads. An A01
+    // CP2102N takes the RTS setting from the XON threshold instead (CP2102N
+    // Errata revision 0.4, CP2102N_E104), which so holds it too.
     put_le32(flow, (port->dtr ? CP_DTR_ACTIVE : 0) | (c->rtscts ? CP_CTS_HANDSHAKE : 0));
     uint32_t flow_replace = 0;
     if (c->rtscts) {
@@ -2125,6 +2127,7 @@ static void cp_line(struct tendril_serial *port, struct serial_op *op) {
         flow_replace = CP_RTS_ACTIVE;
     }
     put_le32(flow + 4, flow_replace);
+    put_le32(flow + 8, flow_replace);
     tendril_serial_op_add(op, REQ_VENDOR_IFACE_OUT, CP_SET_FLOW, 0, iface, flow, sizeof(flow));
 }
 

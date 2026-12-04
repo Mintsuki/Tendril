@@ -1243,6 +1243,9 @@ static int cp210x_control(
             // ulFlowReplace, with the RTS mask in bits 6 and 7.
             uint32_t handshake = get32(data);
             uint32_t replace = get32(data + 4);
+            if ((serial->flags & MODEL_SERIAL_CP2102N_A01) != 0) {
+                replace = (replace & ~(uint32_t)0xff) | data[8];
+            }
             uint32_t rts = (replace >> 6) & 3;
             bool cts = (handshake & 0x08) != 0;
             if (cts != (rts == 2)) {

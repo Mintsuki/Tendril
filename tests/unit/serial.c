@@ -2150,7 +2150,7 @@ static void cp210x_attach(void) {
         drop_polls();
         CHECK(sm.log_count == 5 * sm.num_ports);
         EXPECT_DATA(0x1e, "\x00\xc2\x01\x00");
-        EXPECT_DATA(0x13, "\x01\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+        EXPECT_DATA(0x13, "\x01\x00\x00\x00\x40\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\x00");
         model_serial_receive(&sm, sm.num_ports - 1, "last", 4);
         model_serial_status(&sm, sm.num_ports - 1, DCD | CTS);
         fake_hc_run(hc, 600);
@@ -2190,13 +2190,13 @@ static void cp210x_line(void) {
     CHECK(configure(hc, ps, 9600, 8, P_NONE, S_1, true) == TENDRIL_OK);
     drop_polls();
     CHECK(sm.log_count == 3 && model_serial_count(&sm, 0x07) == 0);
-    EXPECT_DATA(0x13, "\x09\x00\x00\x00\x80\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    EXPECT_DATA(0x13, "\x09\x00\x00\x00\x80\x00\x00\x00\x80\x00\x00\x00\x00\x00\x00\x00");
     CHECK(line_is(0, 9600, 8, P_NONE, S_1, true));
     CHECK(set_lines(hc, ps, false, true) == TENDRIL_OK);
     EXPECT_REQUEST(0x07, 0x0100, 0);
     CHECK(!sm.ports[0].dtr);
     CHECK(configure(hc, ps, 115200, 8, P_NONE, S_1, false) == TENDRIL_OK);
-    EXPECT_DATA(0x13, "\x00\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    EXPECT_DATA(0x13, "\x00\x00\x00\x00\x40\x00\x00\x00\x40\x00\x00\x00\x00\x00\x00\x00");
     EXPECT_REQUEST(0x07, 0x0302, 0);
     CHECK(!sm.ports[0].dtr && sm.ports[0].rts && !sm.ports[0].line.rtscts);
     CHECK(set_lines(hc, ps, true, false) == TENDRIL_OK);
@@ -2218,6 +2218,25 @@ static void cp210x_line(void) {
     CHECK(set_break(hc, ps, false) == TENDRIL_OK);
     EXPECT_REQUEST(0x05, 0x0000, 0);
     CHECK(!sm.ports[0].brk);
+    CHECK_MODEL();
+out:
+    stop(hc);
+}
+
+// An A01 CP2102N, which takes the RTS setting from the XON threshold, gets the
+// RTS handshake and RTS as asked.
+static void cp2102n_a01(void) {
+    model_serial_init(&sm, MODEL_SERIAL_CP2102, MODEL_SERIAL_CP2102N_A01, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    if (!CHECK(ps->port != NULL)) {
+        goto out;
+    }
+    CHECK(sm.ports[0].rts);
+    CHECK(configure(hc, ps, 9600, 8, P_NONE, S_1, true) == TENDRIL_OK);
+    CHECK(sm.ports[0].line.rtscts);
+    CHECK(configure(hc, ps, 9600, 8, P_NONE, S_1, false) == TENDRIL_OK);
+    CHECK(!sm.ports[0].line.rtscts && sm.ports[0].rts);
     CHECK_MODEL();
 out:
     stop(hc);
@@ -3660,6 +3679,7 @@ static const struct check_case cases[] = {
     { "ch34x_status", ch34x_status },
     { "cp210x_attach", cp210x_attach },
     { "cp210x_line", cp210x_line },
+    { "cp2102n_a01", cp2102n_a01 },
     { "cp210x_status", cp210x_status },
     { "writes", writes },
     { "write_faults", write_faults },
