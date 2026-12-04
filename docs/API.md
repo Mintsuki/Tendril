@@ -1191,9 +1191,10 @@ counts, and a UAS device's those that REPORT LUNS lists, up to 16.
   where one of those requests fails. Over UAS, a command that failed gets ABORT
   TASK, which the commands after it wait for, and where that fails, its
   logical unit gets LOGICAL UNIT RESET, which ends the unit's other commands
-  too, the device being reset where that fails as well. A device its reset
-  takes away is enumerated anew, and one whose reset fails otherwise is given
-  up on, its requests failing with `TENDRIL_ERR_IO`.
+  too, the device being reset where that fails as well. A device whose reset
+  finds it busy is reset again, for up to 5 seconds, one its reset takes away
+  is enumerated anew, and one whose reset fails otherwise is given up on, its
+  requests failing with `TENDRIL_ERR_IO`.
 - `int tendril_msc_submit(lun, struct tendril_msc_request *req)` queues a
   request: `op` (`TENDRIL_MSC_READ`, `TENDRIL_MSC_WRITE`, or
   `TENDRIL_MSC_FLUSH`), `lba`, `count` in blocks, `buffer`, `done`, and

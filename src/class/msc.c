@@ -368,6 +368,10 @@
 #define READY_TIMEOUT_MS 15000
 #define READY_POLL_MS 100
 #define MAX_RETRIES 4
+// A device reset that finds the device busy, which leaves it as it was, is
+// tried again for 5 seconds, as long as the reset waits for what it cancels.
+#define DEVICE_RESET_RETRY_MS 100
+#define DEVICE_RESET_TRIES 50
 #define PROBE_TRIES 8
 #define MAX_LUNS 16
 #define MAX_TAGS 32
@@ -1497,6 +1501,10 @@ struct tendril_msc {
     struct msc_cmd pre_cmd;
     uint8_t pre_buf[36];
     struct tendril_timer pre_timer;
+    // The tries of a device reset that found the device busy, tried again from
+    // reset_timer.
+    size_t reset_tries;
+    struct tendril_timer reset_timer;
     // Clears of halts on UAS pipes without streams under way, which commands
     // and task management wait for.
     size_t unhalting;
@@ -1796,6 +1804,45 @@ static void start_recovery(struct tendril_msc *msc, int st) {
     class_request(msc, T_RESET, REQ_ADSC, msc->ctrl_buf, 12, CTRL_TIMEOUT_MS);
 }
 
+static void uas_reset_done(void *ctx, int st);
+
+static void device_reset_finish(struct tendril_msc *msc, int st) {
+    msc->reset_tries = 0;
+    if (msc->transport == TRANSPORT_UAS) {
+        uas_reset_done(msc, st);
+    } else {
+        transport_step(msc, st);
+    }
+}
+
+static void device_reset_done(void *ctx, int st) {
+    struct tendril_msc *msc = ctx;
+    if (st == TENDRIL_ERR_BUSY && !msc->stopped && ++msc->reset_tries <= DEVICE_RESET_TRIES) {
+        hc_lock(msc->hc);
+        tendril_timer_arm(msc->hc, &msc->reset_timer, DEVICE_RESET_RETRY_MS * NS_PER_MS);
+        hc_unlock(msc->hc);
+        return;
+    }
+    device_reset_finish(msc, st);
+}
+
+// Resets the whole device, where the recovery of its transport failed.
+static void device_reset(struct tendril_msc *msc) {
+    int st = tendril_device_reset(msc->dev, device_reset_done, msc);
+    if (st != TENDRIL_OK) {
+        device_reset_done(msc, st);
+    }
+}
+
+static void reset_timer_work(struct tendril_work *work) {
+    struct tendril_msc *msc = CONTAINER_OF(work, struct tendril_msc, reset_timer.work);
+    if (msc->stopped) {
+        device_reset_finish(msc, TENDRIL_ERR_NO_DEVICE);
+        return;
+    }
+    device_reset(msc);
+}
+
 // Reset recovery whose requests failed leaves the device in a state it may
 // never leave by itself, which a reset of the whole device ends; a device that
 // does not come back from that is given up on.
@@ -1806,10 +1853,7 @@ static void end_recovery(struct tendril_msc *msc) {
     }
     LOG_WARN("MSC: reset recovery failed, resetting the device");
     msc->xstep = T_DEVICE_RESET;
-    int st = tendril_device_reset(msc->dev, op_done, msc);
-    if (st != TENDRIL_OK) {
-        transport_step(msc, st);
-    }
+    device_reset(msc);
 }
 
 static void read_csw(struct tendril_msc *msc) {
@@ -2419,10 +2463,7 @@ static void uas_tm_finish(struct tendril_msc *msc) {
         LOG_WARN("MSC: UAS LOGICAL UNIT RESET failed, resetting the device");
         msc->tm_busy = true;
         msc->resetting = true;
-        int st = tendril_device_reset(msc->dev, uas_reset_done, msc);
-        if (st != TENDRIL_OK) {
-            uas_reset_done(msc, st);
-        }
+        device_reset(msc);
         return;
     }
     transport_kick(msc);
@@ -4214,6 +4255,7 @@ static bool msc_probe(struct tendril_interface *intf) {
     tendril_work_init(&msc->done_work, done_work_fn);
     tendril_async_init(&msc->async, setup_async_work);
     tendril_timer_init(&msc->pre_timer, pre_timer_work);
+    tendril_timer_init(&msc->reset_timer, reset_timer_work);
     // BEGIN FreeBSD sys/dev/usb/usb_msctest.c, usb_device.c
     // usb_msctest.c only checks a first interface that speaks Bulk-Only with
     // these command sets (bbb_attach).
@@ -4269,6 +4311,7 @@ static void msc_disconnect(struct tendril_interface *intf) {
     msc->stopped = true;
     hc_lock(msc->hc);
     tendril_timer_cancel(msc->hc, &msc->pre_timer);
+    tendril_timer_cancel(msc->hc, &msc->reset_timer);
     tendril_work_cancel(msc->hc, &msc->done_work);
     hc_unlock(msc->hc);
     // A unit the embedder has not heard of yet goes unannounced, and so does a
