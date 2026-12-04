@@ -1326,7 +1326,8 @@ struct tendril_msc_lun {
     bool attached;
     bool no_sync_cache;
     bool no_mode_sense;
-    // Which MODE SENSE the unit is asked, and whether it refused the other.
+    // Which MODE SENSE the unit is asked, and whether it refused or failed the
+    // other.
     bool mode_sense10;
     bool mode_sense_swapped;
     uint64_t blocks;
@@ -3121,23 +3122,29 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
             return;
         }
         case LUN_MODE_SENSE: {
+            // A timeout is not waited through twice.
+            bool failed = (v == V_FAIL && st == TENDRIL_ERR_INVALID)
+                       || (v == V_RETRY && (st == TENDRIL_ERR_TIMEOUT || lun->tries + 1 >= 2));
             if (v == V_OK) {
                 size_t off = lun->mode_sense10 ? 3 : 2;
                 lun->write_protected = cmd->actual > off
                                     && (lun->buf[off] & 0x80) != 0;
-            } else if ((v == V_RETRY || v == V_CHANGED) && ++lun->tries < 2) {
+            } else if ((v == V_RETRY || v == V_CHANGED) && !failed && ++lun->tries < 2) {
                 probe_mode_sense(lun);
                 return;
-            } else if (v == V_FAIL && st == TENDRIL_ERR_INVALID && !lun->mode_sense_swapped
+            } else if (failed && !lun->mode_sense_swapped
                     && (msc->cmdset == CMDSET_SCSI || msc->cmdset == CMDSET_RBC)) {
-                // A unit refusing one MODE SENSE may take the other; the UFI
-                // and ATAPI command sets have MODE SENSE (10) alone.
+                // A unit that refuses one MODE SENSE, or fails it, may take
+                // the other; the UFI and ATAPI command sets have MODE SENSE
+                // (10) alone.
                 lun->mode_sense_swapped = true;
                 lun->mode_sense10 = !lun->mode_sense10;
                 lun->tries = 0;
                 probe_mode_sense(lun);
                 return;
-            } else if (v == V_FAIL) {
+            } else if (failed) {
+                // Not asked again: its medium counts as writable, until a
+                // write fails with DATA PROTECT.
                 lun->no_mode_sense = true;
             }
             probe_done(lun, true);
