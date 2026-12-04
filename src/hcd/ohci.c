@@ -1744,6 +1744,10 @@ static void take_ownership(struct tendril_hc *hc) {
     if ((ctl & CTL_IR) != 0
      && (hc->quirks & TENDRIL_HC_QUIRK_NO_HANDOFF) == 0) {
         LOG_DEBUG("OHCI: taking over from SMM");
+        // The request reaches SMM through the OwnershipChange interrupt (OHCI
+        // 1.0a, 6.5.8), which firmware may have left masked, and which, as
+        // every interrupt, needs MasterInterruptEnable (OHCI 1.0a, 7.1.5).
+        reg_write(hc, REG_INTR_ENABLE, INT_OC | INT_MIE);
         reg_write(hc, REG_COMMAND_STATUS, CMD_OCR);
         // BEGIN FreeBSD sys/dev/usb/controller/ohci.c, OpenBSD sys/dev/usb/ohci.c
         bool released = tendril_hc_wait32(hc, REG_CONTROL, CTL_IR, 0, SMM_WAIT_MS * 1000);
