@@ -2669,7 +2669,10 @@ static void probe_capacity_done(struct tendril_msc_lun *lun) {
     }
     lun->tries = 0;
     lun->write_protected = lun->type == TYPE_CDROM;
-    if ((lun->type == TYPE_DIRECT || lun->type == TYPE_RBC) && !lun->no_mode_sense) {
+    // Direct access, optical memory, and RBC units give write protection in
+    // their mode parameter headers.
+    if ((lun->type == TYPE_DIRECT || lun->type == TYPE_OPTICAL || lun->type == TYPE_RBC)
+     && !lun->no_mode_sense) {
         probe_mode_sense(lun);
     } else {
         probe_done(lun, true);
