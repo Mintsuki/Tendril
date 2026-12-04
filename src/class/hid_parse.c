@@ -549,8 +549,11 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
                     break;
                 }
                 case LOCAL_USAGE_MAX: {
+                    // Some descriptors give a range the wrong way round.
                     if (p->have_min && usage >= p->pending_min) {
                         add_usage(p, p->pending_min, usage, paged);
+                    } else if (p->have_min && usage >> 16 == p->pending_min >> 16) {
+                        add_usage(p, usage, p->pending_min, paged);
                     }
                     p->have_min = false;
                     break;
