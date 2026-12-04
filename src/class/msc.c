@@ -1270,6 +1270,8 @@ struct msc_cmd {
     bool have_status;
     bool data_posted;
     int failed;
+    // IUs of other commands that came on the status pipe meanwhile.
+    size_t strays;
     struct tendril_transfer iu_xfer;
     struct tendril_transfer status_xfer;
     struct tendril_transfer data_xfer;
@@ -1430,6 +1432,7 @@ struct tendril_msc {
     bool tm_busy;
     bool tm_ok;
     size_t tm_pending;
+    size_t tm_strays;
     struct tendril_transfer tm_xfer;
     struct tendril_transfer tm_status;
     uint8_t tm_iu[16];
@@ -2022,7 +2025,11 @@ static void uas_status_iu(struct tendril_msc *msc, struct msc_cmd *cmd) {
 
     if (n < 4 || get_be16(iu + 2) != cmd->tag) {
         // A late IU of an aborted command, which can only come without
-        // streams.
+        // streams; as many as there are tags are waited through.
+        if (++cmd->strays > msc->num_tags) {
+            uas_fail(cmd, TENDRIL_ERR_PROTOCOL);
+            return;
+        }
         st = uas_post(
             msc, cmd, &cmd->status_xfer, msc->status_ep, cmd->status_buf, IU_BUF_SIZE, true
         );
@@ -2136,6 +2143,7 @@ static void uas_submit(struct tendril_msc *msc, struct msc_cmd *cmd, size_t tag)
     cmd->have_status = false;
     cmd->data_posted = false;
     cmd->failed = TENDRIL_OK;
+    cmd->strays = 0;
     msc->in_flight++;
 
     memset(iu, 0, sizeof(cmd->iu));
@@ -2243,8 +2251,10 @@ static void uas_tm_done(struct tendril_transfer *xfer) {
             // BEGIN SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h (and the condition above)
             msc->tm_ok = iu[7] == RC_TM_COMPLETE || iu[7] == RC_TM_SUCCEEDED;
             // END SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
-        } else if (tendril_transfer_submit(xfer) == TENDRIL_OK) {
-            // Some other command's late IU.
+        } else if (++msc->tm_strays <= msc->num_tags
+                && tendril_transfer_submit(xfer) == TENDRIL_OK) {
+            // Some other command's late IU, of which as many as there are tags
+            // are waited through.
             msc->tm_pending++;
         }
     } else if (st != TENDRIL_OK) {
@@ -2272,6 +2282,7 @@ static void uas_tm_kick(struct tendril_msc *msc) {
     msc->tm_busy = true;
     msc->tm_ok = false;
     msc->tm_pending = 0;
+    msc->tm_strays = 0;
     memset(iu, 0, sizeof(msc->tm_iu));
     // BEGIN SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
     iu[0] = IU_TASK_MGMT;
