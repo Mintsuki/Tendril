@@ -6,8 +6,8 @@ name, version, and section.
 ## USB
 
 - Universal Serial Bus Specification, Revision 2.0, with its errata, the
-  Interface Association Descriptor ECN, the Link Power Management ECN, and the
-  connect timing ECN.
+  Interface Association Descriptor ECN, the Link Power Management ECN, the
+  connect timing ECN, and the UNICODE UTF-16LE for String Descriptors ECN.
 - Universal Serial Bus 3.2 Specification, Revision 1.1.
 
 ## Host controllers

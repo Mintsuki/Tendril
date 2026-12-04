@@ -861,9 +861,10 @@ static void next_string(struct tendril_device *dev) {
 // of up to 3 bytes each, a surrogate pair taking two for 4.
 #define STRING_SIZE (3 * 126 + 1)
 
-// Decodes a UTF-16LE string descriptor (USB 2.0 9.6.7) into UTF-8 in `tmp`,
-// with control characters, which could drive a terminal the string is logged
-// to, replaced by '?'. False for a malformed descriptor.
+// Decodes a UTF-16LE string descriptor (USB 2.0 9.6.7, and its UNICODE
+// UTF-16LE for String Descriptors ECN) into UTF-8 in `tmp`, with control
+// characters, which could drive a terminal the string is logged to, replaced
+// by '?'. False for a malformed descriptor.
 static bool decode_string(
     const uint8_t *buf,
     size_t actual,
