@@ -177,6 +177,36 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+/* Parts of this file are derived from OpenBSD's sys/dev/usb/uchcom.c (commit
+ * 5b720493f16d755c8d1c195241eb5dfe6899c844):
+ *
+ * Copyright (c) 2007 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation by
+ * Takuya SHIOZAKI (tshiozak@netbsd.org).
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ * 1. Redistributions of source code must retain the above copyright notice,
+ *    this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the documentation
+ *    and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
 /* Parts of this file are derived from FreeBSD's sys/dev/usb/serial/uplcom.c
  * (commit dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32):
  *
@@ -386,6 +416,10 @@
 #define CH_INTR_STAT 2
 #define CH_INTR_MIN 4
 // END FreeBSD sys/dev/usb/serial/uchcom.c
+// BEGIN OpenBSD sys/dev/usb/uchcom.c
+#define CH_LCR1_PARMARK 0x20
+#define CH_LCR1_PARSPACE 0x30
+// END OpenBSD sys/dev/usb/uchcom.c
 
 #define CH_341 0
 #define CH_343 1
@@ -1914,10 +1948,10 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
         op->status = TENDRIL_ERR_INVALID;
         return;
     }
-    // The line control register has odd and even parity and one or two stop
-    // bits, and nothing sets flow control.
-    if (c->parity > TENDRIL_SERIAL_PARITY_EVEN || c->stop_bits == TENDRIL_SERIAL_STOP_1_5
-     || c->rtscts) {
+    // The chips have one or two stop bits, and odd, even, mark, and space
+    // parity (WCH's CH340DS1 version 3D and CH341DS1 version 3C, 5.4, and
+    // CH343DS1 version 2.0, 5.3), and nothing sets flow control.
+    if (c->stop_bits == TENDRIL_SERIAL_STOP_1_5 || c->rtscts) {
         op->status = TENDRIL_ERR_UNSUPPORTED;
         return;
     }
@@ -1952,10 +1986,14 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
     if (c->stop_bits != TENDRIL_SERIAL_STOP_1) {
         lcr |= CH_LCR1_STOPB;
     }
-    if (c->parity != TENDRIL_SERIAL_PARITY_NONE) {
-        lcr |= CH_LCR1_PARENB
-             | (c->parity == TENDRIL_SERIAL_PARITY_EVEN ? CH_LCR1_PAREVEN : 0);
-    }
+    static const uint8_t parity_bits[] = {
+        [TENDRIL_SERIAL_PARITY_NONE] = 0,
+        [TENDRIL_SERIAL_PARITY_ODD] = CH_LCR1_PARENB,
+        [TENDRIL_SERIAL_PARITY_EVEN] = CH_LCR1_PARENB | CH_LCR1_PAREVEN,
+        [TENDRIL_SERIAL_PARITY_MARK] = CH_LCR1_PARENB | CH_LCR1_PARMARK,
+        [TENDRIL_SERIAL_PARITY_SPACE] = CH_LCR1_PARENB | CH_LCR1_PARSPACE
+    };
+    lcr |= parity_bits[c->parity];
     uint16_t value = (uint16_t)(CH_T | CH_CL | (port->chip == CH_343 ? CH343_CT : CH_CT)
                               | lcr << 8);
     uint16_t index = (uint16_t)(factor << 8 | divisor

@@ -1223,9 +1223,9 @@ interface, and call management over it, are found the way it finds them.
   `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_INVALID` (a configuration the driver
   rejects, such as a rate out of the adapter's reach, or a write without
   data), `TENDRIL_ERR_UNSUPPORTED` (a setting the adapter cannot make: RTS/CTS
-  flow control on a CDC ACM or CH34x adapter, mark or space parity or 1.5 stop
-  bits on a CH34x one, or a break on a CDC ACM device that does not support
-  SendBreak), or `TENDRIL_ERR_NO_MEMORY`. A configuration is refused before
+  flow control on a CDC ACM or CH34x adapter, 1.5 stop bits on a CH34x one, or
+  a break on a CDC ACM device that does not support SendBreak), or
+  `TENDRIL_ERR_NO_MEMORY`. A configuration is refused before
   anything is sent, leaving the line as it was. A CDC ACM function that does
   not list the line requests (bmCapabilities D1 of its Abstract Control
   Management descriptor clear) may stall them, as one that drives no real
