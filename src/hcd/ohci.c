@@ -953,7 +953,9 @@ static size_t fill_itd(
         if (used + len > room) {
             break;
         }
-        uint32_t off = used < first
+        // Without a second page, a packet of no data at the end of the first
+        // segment is still in the first page.
+        uint32_t off = used < first || page1 == 0
                      ? (uint32_t)((start + used) & 0xfff)
                      : (uint32_t)(0x1000 | (used - first));
         itd->offset[n] = tendril_le16((uint16_t)(ITD_OFFSET_FRESH | off));

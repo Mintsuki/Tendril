@@ -1059,6 +1059,23 @@ static void iso_faults(void) {
     stop();
 }
 
+// Packets of no data inside a page: one in the middle of the data, and one
+// ending it where the data ends part way into a page. That one must start at
+// BufferEnd + 1 (OHCI 1.0a, 4.3.2.3.1), and the packet before it end there.
+static void iso_empty_inside(void) {
+    static const size_t inside[] = { 64, 0, 64, 0 };
+    uint8_t *mem = low_memory();
+    gadget_init(&gadget, TENDRIL_SPEED_FULL, iso_eps, 3);
+    struct tendril_device *dev = start_with(&gadget.device);
+    if (mem != NULL && dev != NULL) {
+        static struct iso iso;
+        gadget.in_size = 1023;
+        prepare_iso(&iso, endpoint(dev, 0x81), mem + 0x4100, inside, 4, 0);
+        CHECK(run(&iso.xfer) == TENDRIL_OK && iso_pattern(&iso, 1023));
+    }
+    stop();
+}
+
 // Twenty endpoints: more descriptors than the first block of the pool holds.
 static const uint16_t many_eps[][4] = {
     { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 64, 0 },
@@ -1217,6 +1234,7 @@ static const struct check_case cases[] = {
     { "iso_transfers", iso_transfers },
     { "iso_layouts", iso_layouts },
     { "iso_faults", iso_faults },
+    { "iso_empty_inside", iso_empty_inside },
     { "allocations", allocations },
     { "pool_exhaustion", pool_exhaustion },
     { "device_free_no_memory", device_free_no_memory }
