@@ -2281,6 +2281,13 @@ static void rx_submit(struct tendril_serial *port, size_t i) {
     if (st == TENDRIL_ERR_NO_DEVICE) {
         port->stopped = true;
     } else if (st != TENDRIL_OK) {
+        // A halt whose clear failed is cleared again, as a failure.
+        if (st == TENDRIL_ERR_HALTED
+         && tendril_endpoint_clear_halt(port->in_ep, NULL, NULL) == TENDRIL_OK
+         && ++port->rx_errors > MAX_ERRORS) {
+            LOG_WARN("serial: receiving keeps failing (%s), giving up", tendril_status_str(st));
+            return;
+        }
         port->rx_idle |= (uint32_t)1 << i;
         schedule_retry(port);
     }
@@ -2411,6 +2418,12 @@ static void intr_submit(struct tendril_serial *port) {
     if (st == TENDRIL_ERR_NO_DEVICE) {
         port->stopped = true;
     } else if (st != TENDRIL_OK) {
+        // A halt whose clear failed is cleared again, as a failure.
+        if (st == TENDRIL_ERR_HALTED
+         && tendril_endpoint_clear_halt(port->intr_ep, NULL, NULL) == TENDRIL_OK
+         && ++port->intr_errors > MAX_ERRORS) {
+            return;
+        }
         port->intr_idle = true;
         schedule_retry(port);
     }
@@ -2464,18 +2477,22 @@ static void tx_clear_done(void *ctx, int status) {
     tx_kick(port);
 }
 
+// Clears the halt of the bulk OUT endpoint, which the next write waits for.
+static void tx_clear(struct tendril_serial *port) {
+    port->tx_clearing = true;
+    if (tendril_endpoint_clear_halt(port->out_ep, tx_clear_done, port) != TENDRIL_OK) {
+        port->tx_clearing = false;
+    }
+}
+
 static void tx_done(struct tendril_transfer *xfer) {
     struct tendril_serial *port = xfer->context;
     struct serial_write *w = port->writing;
     int st = xfer->status;
 
     port->writing = NULL;
-    // The next write waits for the halt to be cleared.
     if (tendril_endpoint_halts(port->out_ep, st)) {
-        port->tx_clearing = true;
-        if (tendril_endpoint_clear_halt(port->out_ep, tx_clear_done, port) != TENDRIL_OK) {
-            port->tx_clearing = false;
-        }
+        tx_clear(port);
     }
     write_finish(port, w, st);
     tx_kick(port);
@@ -2500,6 +2517,11 @@ static void tx_kick(struct tendril_serial *port) {
                 return;
             }
             port->writing = NULL;
+            // A halt whose clear failed is cleared again before the next
+            // write.
+            if (st == TENDRIL_ERR_HALTED) {
+                tx_clear(port);
+            }
         }
         write_finish(port, w, st);
     }

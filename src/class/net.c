@@ -1445,12 +1445,17 @@ static bool in_failed(
     if (*gave_up) {
         return false;
     }
+    // Refused while the halt is being cleared: tried again after the clear.
+    if (status == TENDRIL_ERR_HALTED && *clearing) {
+        return true;
+    }
     if (++*errors > MAX_ERRORS) {
         *gave_up = true;
         LOG_WARN("net: receiving keeps failing (%s), giving up", tendril_status_str(status));
         return false;
     }
-    if (tendril_endpoint_halts(ep, status)) {
+    // A refusal with no clear under way follows a clear that failed.
+    if (tendril_endpoint_halts(ep, status) || status == TENDRIL_ERR_HALTED) {
         clear_halt(ep, clearing);
     }
     return true;
@@ -2137,6 +2142,22 @@ static int tx_submit(struct tendril_net *net, struct net_tx *tx) {
     return status;
 }
 
+static void tx_clear_done(void *ctx, int status) {
+    struct tendril_net *net = ctx;
+
+    (void)status;
+    net->tx_clearing = false;
+    tx_kick(net);
+}
+
+// Clears the halt of the bulk OUT endpoint, which further transfers wait for.
+static void tx_clear(struct tendril_net *net) {
+    net->tx_clearing = true;
+    if (tendril_endpoint_clear_halt(net->out_ep, tx_clear_done, net) != TENDRIL_OK) {
+        net->tx_clearing = false;
+    }
+}
+
 // Starts transfers while slots are free, moving frames that cannot go out to
 // `completed`, followed by the queue once the adapter has stopped and no
 // transfer is left.
@@ -2156,6 +2177,10 @@ static void tx_start(struct tendril_net *net, struct tendril_list *completed) {
         if (status != TENDRIL_OK) {
             if (status == TENDRIL_ERR_NO_DEVICE) {
                 net->stopped = true;
+            } else if (status == TENDRIL_ERR_HALTED) {
+                // A halt whose clear failed is cleared again before further
+                // transfers.
+                tx_clear(net);
             }
             frames_move(completed, &tx->frames, status);
         }
@@ -2171,14 +2196,6 @@ static void tx_kick(struct tendril_net *net) {
     list_init(&completed);
     tx_start(net, &completed);
     frames_complete(net, &completed);
-}
-
-static void tx_clear_done(void *ctx, int status) {
-    struct tendril_net *net = ctx;
-
-    (void)status;
-    net->tx_clearing = false;
-    tx_kick(net);
 }
 
 static void tx_done(struct tendril_transfer *xfer) {
@@ -2199,11 +2216,7 @@ static void tx_done(struct tendril_transfer *xfer) {
         net->stopped = true;
     } else if (tendril_endpoint_halts(net->out_ep, status) && !net->stopped
             && !net->tx_clearing) {
-        net->tx_clearing = true;
-        if (tendril_endpoint_clear_halt(net->out_ep, tx_clear_done, net)
-         != TENDRIL_OK) {
-            net->tx_clearing = false;
-        }
+        tx_clear(net);
     }
     // Further transfers start before the completed frames' callbacks run.
     tx_start(net, &completed);

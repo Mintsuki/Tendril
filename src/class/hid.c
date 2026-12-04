@@ -1373,7 +1373,11 @@ static void in_submit(struct tendril_hid *hid) {
     xfer->context = hid;
     int st = tendril_transfer_submit(xfer);
     // A refusal, such as for want of memory, may pass as a failed transfer
-    // may; a device gone or suspended is polled no more.
+    // may; a device gone or suspended is polled no more. A halt whose clear
+    // failed is cleared again.
+    if (st == TENDRIL_ERR_HALTED) {
+        (void)tendril_endpoint_clear_halt(hid->in_ep, NULL, NULL);
+    }
     if (st != TENDRIL_OK && st != TENDRIL_ERR_NO_DEVICE && st != TENDRIL_ERR_SUSPENDED) {
         in_failed(hid, st);
     }
