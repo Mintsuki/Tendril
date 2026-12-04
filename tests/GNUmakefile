@@ -106,12 +106,14 @@ units: $(addprefix $(OUT)/bin/,$(UNITS))
 fuzzers: $(addprefix $(OUT)/fuzz/bin/,$(FUZZERS))
 replayers: $(addprefix $(OUT)/replay/,$(FUZZERS))
 
-# Runs every unit test of a variant, failing on the first that fails.
+# Runs every unit test of a variant, and fails if any of them did.
 run-units: units
-	@for t in $(UNITS); do \
+	@failed=; \
+	for t in $(UNITS); do \
 		echo "== $(VARIANT) $$t"; \
-		$(RUN) $(OUT)/bin/$$t || { echo "FAIL $(VARIANT) $$t"; exit 1; }; \
-	done
+		$(RUN) $(OUT)/bin/$$t || { echo "FAIL $(VARIANT) $$t"; failed="$$failed $$t"; }; \
+	done; \
+	test -z "$$failed" || { echo "FAIL $(VARIANT):$$failed"; exit 1; }
 
 check:
 	$(MAKE) -j$(JOBS) VARIANT=asan-clang units
