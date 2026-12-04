@@ -2831,7 +2831,14 @@ static void alt_done(void *ctx, int st) {
         port->stopped = true;
         return;
     }
-    // The buffers were sized before the setting gave the endpoint.
+    // The buffers were sized before the setting gave the endpoint, and a
+    // function whose one interface is control and data has the setting's
+    // interrupt endpoint in place of the one found at probe.
+    if (port->ctrl_intf == port->intf) {
+        port->intr_ep = tendril_interface_find_endpoint(
+            port->intf, TENDRIL_ENDPOINT_XFER_INT, TENDRIL_DIR_IN
+        );
+    }
     if (!rx_alloc(port)) {
         port->stopped = true;
         return;

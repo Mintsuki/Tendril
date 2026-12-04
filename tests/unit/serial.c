@@ -1072,6 +1072,23 @@ out:
     stop(hc);
 }
 
+static void acm_one_interface_alt(void) {
+    // One interface for control and data, the bulk endpoints in its alternate
+    // setting 1 beside the interrupt endpoint.
+    model_serial_init(&sm, MODEL_SERIAL_ACM, F_ONE | F_ALT, FS);
+    struct tendril_hc *hc = start();
+    struct port_seen *ps = &seen.ports[0];
+    if (CHECK(ps->port != NULL)) {
+        model_serial_receive(&sm, 0, "one", 3);
+        model_serial_status(&sm, 0, DCD);
+        fake_hc_run(hc, 100);
+        CHECK(ps->rx_len == 3 && ps->status == DCD);
+        CHECK(write_data(hc, ps, "out", 3) == TENDRIL_OK);
+    }
+    CHECK_MODEL();
+    stop(hc);
+}
+
 // FTDI
 
 struct ftdi_chip {
@@ -3580,6 +3597,7 @@ static const struct check_case cases[] = {
     { "acm_small_notifications", acm_small_notifications },
     { "acm_alt_failure", acm_alt_failure },
     { "acm_data_alt_high_speed", acm_data_alt_high_speed },
+    { "acm_one_interface_alt", acm_one_interface_alt },
     { "ftdi_attach", ftdi_attach },
     { "ftdi_chips", ftdi_chips },
     { "ftdi_multi_port", ftdi_multi_port },
