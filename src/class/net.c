@@ -2513,10 +2513,17 @@ static void rndis_queue(struct tendril_net *net, struct net_op *op) {
     op_kick(net);
 }
 
+static void rndis_reset(struct tendril_net *net);
+
 // Ends the exchange, completing the outstanding request, if any; `msg` is its
 // completion.
 static void rndis_finish(struct tendril_net *net, int status, const uint8_t *msg, size_t len) {
     struct net_op *op = net->op;
+    // A request the device does not answer in time is followed by a reset
+    // ([MS-RNDIS] v20130118, 3.1.6), but for a reset, and for one of the
+    // setup, which gives up instead.
+    bool reset = status == TENDRIL_ERR_TIMEOUT && op != NULL && op->rndis_type != RNDIS_RESET_MSG
+              && net->ready && !net->stopped;
 
     net->op = NULL;
     net->ctrl_busy = false;
@@ -2530,6 +2537,9 @@ static void rndis_finish(struct tendril_net *net, int status, const uint8_t *msg
     }
     if (op != NULL) {
         op_finish(net, op, status, msg, len);
+    }
+    if (reset) {
+        rndis_reset(net);
     }
     op_kick(net);
 }
@@ -3224,8 +3234,9 @@ static void rndis_keepalive_answer(
 ) {
     (void)msg;
     (void)len;
+    // A keepalive that timed out has its reset already.
     if (status != TENDRIL_OK && status != TENDRIL_ERR_NO_DEVICE && status != TENDRIL_ERR_SUSPENDED
-     && !net->stopped) {
+     && status != TENDRIL_ERR_TIMEOUT && !net->stopped) {
         rndis_reset(net);
     }
 }
