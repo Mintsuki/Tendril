@@ -1326,7 +1326,7 @@ interface, and call management over it, are found the way it finds them.
 | `struct tendril_device *tendril_net_device(net)` | Its device |
 | `int tendril_net_kind(net)` | `TENDRIL_NET_ECM`, `_NCM`, or `_RNDIS` |
 | `uint8_t tendril_net_interface(net)` | The number of its communications interface |
-| `const uint8_t *tendril_net_mac(net)` | Its 6-byte station address |
+| `const uint8_t *tendril_net_mac(net)` | Its 6-byte station address, or, where it has none usable, a locally administered one hashed from its descriptor and serial number, its place on the bus, its controller, and the time |
 | `size_t tendril_net_max_frame(net)` | The longest frame it takes |
 | `size_t tendril_net_multicast_filters(net)` | How many addresses `tendril_net_set_multicast()` takes, 0 if it is unsupported |
 | `bool tendril_net_link_up(net)` | Whether its link is up |

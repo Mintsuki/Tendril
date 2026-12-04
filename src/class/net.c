@@ -872,18 +872,43 @@ static bool parse_mac(struct tendril_net *net) {
     return true;
 }
 
+// FNV-1a, 64 bits, carried on from `hash` over `len` bytes.
+static uint64_t fnv1a(uint64_t hash, const void *data, size_t len) {
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++) {
+        hash = (hash ^ p[i]) * (uint64_t)0x100000001b3;
+    }
+    return hash;
+}
+
 // BEGIN OpenBSD sys/dev/usb/if_uncm.c
 // A locally administered unicast address. OpenBSD's sys/dev/usb/if_uncm.c (ISC
-// license) also replaces missing, multicast, and all-zero addresses.
+// license) also replaces missing, multicast, and all-zero addresses. Its 40
+// bits are hashed from what sets the adapter apart from the same model
+// elsewhere, as nothing here gives random numbers: its descriptor and serial
+// number, its place on the bus, its controller, its interface, and the time.
 static void make_up_mac(struct tendril_net *net) {
-    uint64_t now = tendril_now();
-    uint32_t mix = ((uint32_t)now ^ (uint32_t)(now >> 32))
-                 * (uint32_t)0x9e3779b1;
+    struct tendril_device *dev = net->dev;
     const uint8_t *mac = net->mac;
+    uint64_t hash = (uint64_t)0xcbf29ce484222325;
 
+    hash = fnv1a(hash, &dev->desc, sizeof(struct tendril_device_descriptor));
+    if (dev->serial != NULL) {
+        hash = fnv1a(hash, dev->serial, tendril_strlen(dev->serial));
+    }
+    for (struct tendril_device *up = dev; up != NULL; up = up->parent) {
+        uint8_t number = up->port != NULL ? up->port->number : 0;
+        hash = fnv1a(hash, &number, 1);
+    }
+    uintptr_t hc = (uintptr_t)dev->hc->ctx;
+    hash = fnv1a(hash, &hc, sizeof(uintptr_t));
+    hash = fnv1a(hash, &net->ctrl_intf->number, 1);
+    uint64_t now = tendril_now();
+    hash = fnv1a(hash, &now, sizeof(uint64_t));
     net->mac[0] = 0x02;
-    net->mac[1] = net->dev->address;
-    put_le32(net->mac + 2, mix);
+    for (size_t i = 1; i < MAC_LEN; i++) {
+        net->mac[i] = (uint8_t)(hash >> (8 * (i - 1)));
+    }
     LOG_INFO(
         "net: interface %u has no usable MAC address, using %02x:%02x:%02x:%02x:%02x:%02x",
         (unsigned int)net->ctrl_intf->number, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
