@@ -367,10 +367,10 @@
 #define READY_TIMEOUT_MS 15000
 #define READY_POLL_MS 100
 #define MAX_RETRIES 4
-// A device reset that finds the device busy is tried again for 5 seconds, as
-// long as the reset waits for what it cancels.
+// A device reset that finds the device busy is tried again until 5 seconds
+// after the first try, which covers the reset's own wait for what it cancels.
 #define DEVICE_RESET_RETRY_MS 100
-#define DEVICE_RESET_TRIES 50
+#define DEVICE_RESET_LIMIT_MS 5000
 #define PROBE_TRIES 8
 #define MAX_LUNS 16
 #define MAX_TAGS 32
@@ -1502,9 +1502,9 @@ struct tendril_msc {
     struct msc_cmd pre_cmd;
     uint8_t pre_buf[36];
     struct tendril_timer pre_timer;
-    // The tries of a device reset that found the device busy, tried again from
-    // reset_timer.
-    size_t reset_tries;
+    // When device resets that find the device busy stop being tried again,
+    // from reset_timer, or 0 before the first try.
+    uint64_t reset_deadline;
     struct tendril_timer reset_timer;
     // Clears of halts on UAS pipes without streams under way, which commands
     // and task management wait for.
@@ -1808,7 +1808,7 @@ static void start_recovery(struct tendril_msc *msc, int st) {
 static void uas_reset_done(void *ctx, int st);
 
 static void device_reset_finish(struct tendril_msc *msc, int st) {
-    msc->reset_tries = 0;
+    msc->reset_deadline = 0;
     if (msc->transport == TRANSPORT_UAS) {
         uas_reset_done(msc, st);
     } else {
@@ -1818,7 +1818,7 @@ static void device_reset_finish(struct tendril_msc *msc, int st) {
 
 static void device_reset_done(void *ctx, int st) {
     struct tendril_msc *msc = ctx;
-    if (st == TENDRIL_ERR_BUSY && !msc->stopped && ++msc->reset_tries <= DEVICE_RESET_TRIES) {
+    if (st == TENDRIL_ERR_BUSY && !msc->stopped && tendril_now() < msc->reset_deadline) {
         hc_lock(msc->hc);
         tendril_timer_arm(msc->hc, &msc->reset_timer, DEVICE_RESET_RETRY_MS * NS_PER_MS);
         hc_unlock(msc->hc);
@@ -1828,6 +1828,9 @@ static void device_reset_done(void *ctx, int st) {
 }
 
 static void device_reset(struct tendril_msc *msc) {
+    if (msc->reset_deadline == 0) {
+        msc->reset_deadline = tendril_now() + DEVICE_RESET_LIMIT_MS * NS_PER_MS;
+    }
     int st = tendril_device_reset(msc->dev, device_reset_done, msc);
     if (st != TENDRIL_OK) {
         device_reset_done(msc, st);

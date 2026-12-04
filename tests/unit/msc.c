@@ -3279,7 +3279,7 @@ static void stream_setup(void) {
 // reset; the device is given up on where it fails.
 static void reset_busy(void) {
     static const int statuses[] = { TENDRIL_ERR_BUSY, TENDRIL_ERR_BUSY, TENDRIL_ERR_RESET };
-    static const size_t counts[] = { 1, 51, 1 };
+    static const size_t counts[] = { 1, 100, 1 };
     for (size_t i = 0; i < sizeof(statuses) / sizeof(int); i++) {
         struct model_msc m;
         model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
@@ -3295,7 +3295,12 @@ static void reset_busy(void) {
             CHECK(run_io(hc, seen.luns[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_ERR_IO);
             CHECK(glue_logged("giving up on the device"));
         }
-        CHECK(fake_hc_op_calls(FAKE_HC_OP_CONFIGURE) >= counts[i] + 1);
+        if (i == 1) {
+            // Tried again every 100 ms for 5 seconds, and no longer.
+            CHECK(fake_hc_op_calls(FAKE_HC_OP_CONFIGURE) < counts[i]);
+        } else {
+            CHECK(fake_hc_op_calls(FAKE_HC_OP_CONFIGURE) >= counts[i] + 1);
+        }
         finish(hc, &m);
     }
 }
