@@ -1361,6 +1361,75 @@ static void leds_unplugged(void) {
     }
 }
 
+// The second of two keyboards of a device, kept in its first's attach, and
+// what tendril_hid_set_leds() gave on it twice while the first detached.
+static struct tendril_hid *second_keyboard;
+static int leds_at_detach[2];
+
+static void on_attach_two(struct tendril_hid *hid) {
+    if (seen.attaches == 1) {
+        second_keyboard = hid;
+    }
+    on_attach(hid);
+}
+
+static void on_detach_two(struct tendril_hid *hid) {
+    if (hid != second_keyboard && second_keyboard != NULL) {
+        leds_at_detach[0] = tendril_hid_set_leds(second_keyboard, TENDRIL_HID_LED_NUM_LOCK);
+        leds_at_detach[1] = tendril_hid_set_leds(second_keyboard, TENDRIL_HID_LED_CAPS_LOCK);
+    }
+    on_detach(hid);
+}
+
+static const struct tendril_hid_callbacks two_keyboards = {
+    .attach = on_attach_two,
+    .detach = on_detach_two,
+    .key = on_key
+};
+
+static int second_pending(
+    struct model_hid *hid,
+    uint8_t address,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)hid;
+    (void)data;
+    (void)length;
+    (void)actual;
+    return address == 0x82 ? MODEL_PENDING : MODEL_HID_PASS;
+}
+
+// LEDs set on a keyboard of a device gone but not yet detached fail each time,
+// none of them left to be sent.
+static void leds_gone(void) {
+    uint8_t lo = (uint8_t)model_hid_keyboard_desc_size;
+    uint8_t hi = (uint8_t)(model_hid_keyboard_desc_size >> 8);
+    const uint8_t config[] = {
+        9, TENDRIL_DT_CONFIGURATION, 59, 0, 2, 1, 0, 0xa0, 50,
+        9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HID, 1, 1, 0,
+        9, TENDRIL_DT_HID, 0x11, 0x01, 0, 1, TENDRIL_DT_HID_REPORT, lo, hi,
+        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 8, 0, 4,
+        9, TENDRIL_DT_INTERFACE, 1, 0, 1, TENDRIL_CLASS_HID, 1, 1, 0,
+        9, TENDRIL_DT_HID, 0x11, 0x01, 0, 1, TENDRIL_DT_HID_REPORT, lo, hi,
+        7, TENDRIL_DT_ENDPOINT, 0x82, TENDRIL_ENDPOINT_XFER_INT, 8, 0, 4
+    };
+    struct model_hid kbd;
+    keyboard_model(&kbd);
+    kbd.configs[0] = config;
+    kbd.transfer_hook = second_pending;
+    second_keyboard = NULL;
+    struct tendril_hc *hc = start_with(&kbd.device, &two_keyboards, 0);
+    CHECK(seen.attaches == 2);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    CHECK(seen.detaches == 2);
+    CHECK(leds_at_detach[0] == TENDRIL_ERR_NO_DEVICE);
+    CHECK(leds_at_detach[1] == TENDRIL_ERR_NO_DEVICE);
+    fake_hc_remove(hc);
+}
+
 static void suspend_now(struct tendril_hid *hid) {
     report_action = NULL;
     struct tendril_device *dev = tendril_interface_device(tendril_hid_interface(hid));
@@ -1497,6 +1566,7 @@ static const struct check_case cases[] = {
     { "leds_refused_suspend", leds_refused_suspend },
     { "leds_across_suspend", leds_across_suspend },
     { "leds_unplugged", leds_unplugged },
+    { "leds_gone", leds_gone },
     { "suspend_in_callback", suspend_in_callback },
     { "system_sleep", system_sleep },
     { "out_of_memory", out_of_memory }

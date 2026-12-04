@@ -2440,10 +2440,13 @@ static int led_send(struct tendril_hid *hid, size_t from) {
         hid->led_busy = true;
         int st = tendril_hid_set_report(hid, TENDRIL_HID_OUTPUT, id, buf, size, led_done, hid);
         tendril_free(buf, size);
-        if (st == TENDRIL_OK || st == TENDRIL_ERR_NO_DEVICE) {
+        if (st == TENDRIL_OK) {
             return st;
         }
         hid->led_busy = false;
+        if (st == TENDRIL_ERR_NO_DEVICE) {
+            return st;
+        }
         result = st;
     }
     return result;
