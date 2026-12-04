@@ -2036,12 +2036,15 @@ static int halt_and_reset(struct tendril_hc *hc) {
     if ((cmd & USBCMD_RS) != 0) {
         op_write(hc, OP_USBCMD, cmd & ~(USBCMD_RS | USBCMD_INTE));
     }
-    // xHCI 1.2, 5.4.1.1: halting completes within 16 microframes.
+    // xHCI 1.2, 5.4.1.1: halting completes within 16 microframes. A controller
+    // that runs on is left alone, as HCRST is for a halted one only (xHCI 1.2,
+    // 5.4.1).
     bool halted = tendril_hc_wait32(
         hc, xhci_of(hc)->op + OP_USBSTS, USBSTS_HCH, USBSTS_HCH, 20000
     );
     if (!halted) {
-        LOG_WARN("xHCI: controller did not halt");
+        LOG_ERROR("xHCI: controller did not halt");
+        return TENDRIL_ERR_TIMEOUT;
     }
     op_write(hc, OP_USBCMD, USBCMD_HCRST);
     // BEGIN FreeBSD sys/dev/usb/controller/xhci.c

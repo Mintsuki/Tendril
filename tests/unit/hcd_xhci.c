@@ -228,6 +228,23 @@ static void reset_hangs(void) {
     done(0);
 }
 
+// A controller found running that takes longer to halt than xHCI 1.2, 5.4.1.1
+// allows, and one that does not halt when it is removed: neither is reset
+// while it runs (xHCI 1.2, 5.4.1).
+static void halt_slow(void) {
+    emu_xhci_init(&emu, 2, 2);
+    emu.usbcmd = 1;
+    emu.usbsts = 0;
+    emu.halt_ns = 30 * MS;
+    CHECK(emu_xhci_add(&emu, &hc) == TENDRIL_ERR_TIMEOUT && hc == NULL);
+    CHECK(!emu.hcrst_while_running);
+    done(0);
+    emu_xhci_init(&emu, 2, 2);
+    smoke(TENDRIL_SPEED_SUPER);
+    emu.halt_hangs = true;
+    done(0);
+}
+
 // The USB Legacy Support capability.
 static void handoff(void) {
     emu_xhci_init(&emu, 2, 2);
@@ -889,6 +906,7 @@ static const struct check_case cases[] = {
     { "shapes", shapes },
     { "no_page_size", no_page_size },
     { "reset_hangs", reset_hangs },
+    { "halt_slow", halt_slow },
     { "handoff", handoff },
     { "psi_speeds", psi_speeds },
     { "odd_caps", odd_caps },
