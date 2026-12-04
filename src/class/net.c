@@ -205,6 +205,7 @@
 #define NDP16_HEADER_LEN 8
 #define NDP16_MIN_LEN 16
 #define NDP16_ENTRY_LEN 4
+#define NTB_MAX_NDPS 8
 
 // CDC 1.2, 6.2.1 and 6.2.2
 #define SEND_ENCAPSULATED_COMMAND 0x00
@@ -1571,6 +1572,62 @@ static void ecm_receive(struct tendril_net *net, const uint8_t *frame, size_t le
     }
 }
 
+// Delivers the datagrams of the NDP16 at `ndp` in an NTB-16 of `block` bytes
+// (CDC NCM 1.0 Errata 1, 3.3.1, Table 3-3), `total` counting the bytes of the
+// NTB's datagrams so far. Returns its wNextNdpIndex, or 0 where it is not an
+// NDP16 or the rest of the NTB is ignored.
+static size_t ncm_ndp(
+    struct tendril_net *net,
+    const uint8_t *ntb,
+    size_t block,
+    size_t ndp,
+    size_t *total
+) {
+    if (ndp < NTH16_LEN || ndp > block || block - ndp < NDP16_HEADER_LEN) {
+        return 0;
+    }
+    const uint8_t *p = ntb + ndp;
+    uint32_t signature = get_le32(p);
+    size_t crc;
+    if (signature == NDP16_SIGNATURE) {
+        crc = 0;
+    } else if (signature == NDP16_SIGNATURE_CRC) {
+        // Each datagram ends with its CRC (3.3.3, Table 3-5).
+        crc = ETH_CRC_LEN;
+    } else {
+        return 0;
+    }
+    size_t ndp_len = get_le16(p + 4);
+    if (ndp_len < NDP16_MIN_LEN || ndp_len > block - ndp) {
+        return 0;
+    }
+
+    for (size_t off = NDP16_HEADER_LEN; off + NDP16_ENTRY_LEN <= ndp_len && !net->stopped;
+         off += NDP16_ENTRY_LEN) {
+        size_t index = get_le16(p + off);
+        size_t dlen = get_le16(p + off + 2);
+        // The first entry with a zero field ends the list (3.7).
+        if (index == 0 || dlen == 0) {
+            break;
+        }
+        // The datagrams lie apart in the block, so together they are no longer
+        // than it: once they add up to more, the rest is ignored, which bounds
+        // what one NTB delivers however its entries overlap.
+        if (dlen > block - *total) {
+            return 0;
+        }
+        *total += dlen;
+        // A datagram starts past the NTH16 (Table 3-3), and its frame is no
+        // longer than the function's largest (3.6).
+        if (index < NTH16_LEN || index > block || dlen > block - index
+         || dlen < ETH_HEADER_LEN + crc || dlen - crc > net->rx_max_frame) {
+            continue;
+        }
+        deliver(net, ntb + index, dlen - crc);
+    }
+    return get_le16(p + 6);
+}
+
 // One NTB-16 (CDC NCM 1.0 Errata 1, 3).
 static void ncm_receive(struct tendril_net *net, const uint8_t *ntb, size_t len) {
     if (len < NTH16_LEN || get_le32(ntb) != NTH16_SIGNATURE) {
@@ -1585,52 +1642,21 @@ static void ncm_receive(struct tendril_net *net, const uint8_t *ntb, size_t len)
     } else if (block > len) {
         return;
     }
-    size_t ndp = get_le16(ntb + 10);
-    if (ndp < NTH16_LEN || ndp > block || block - ndp < NDP16_HEADER_LEN) {
-        return;
-    }
 
-    // NDP16 (3.3.1, Table 3-3). wNextNdpIndex is reserved: only this NDP is
-    // handled, as OpenBSD's sys/dev/usb/if_uncm.c (ISC license) also does.
-    const uint8_t *p = ntb + ndp;
-    uint32_t signature = get_le32(p);
-    size_t crc;
-    if (signature == NDP16_SIGNATURE) {
-        crc = 0;
-    } else if (signature == NDP16_SIGNATURE_CRC) {
-        // Each datagram ends with its CRC (3.3.3, Table 3-5).
-        crc = ETH_CRC_LEN;
-    } else {
-        return;
-    }
-    size_t ndp_len = get_le16(p + 4);
-    if (ndp_len < NDP16_MIN_LEN || ndp_len > block - ndp) {
-        return;
-    }
-
+    // Table 3-3 calls wNextNdpIndex reserved, but 3.1 and Figure 3-1 have it
+    // link the NTB's NDPs in a list, which is followed for a few NDPs, none of
+    // them twice.
+    size_t seen[NTB_MAX_NDPS];
     size_t total = 0;
-    for (size_t off = NDP16_HEADER_LEN; off + NDP16_ENTRY_LEN <= ndp_len && !net->stopped;
-         off += NDP16_ENTRY_LEN) {
-        size_t index = get_le16(p + off);
-        size_t dlen = get_le16(p + off + 2);
-        // The first entry with a zero field ends the list (3.7).
-        if (index == 0 || dlen == 0) {
-            break;
+    size_t ndp = get_le16(ntb + 10);
+    for (size_t count = 0; count < NTB_MAX_NDPS && ndp != 0 && !net->stopped; count++) {
+        for (size_t i = 0; i < count; i++) {
+            if (seen[i] == ndp) {
+                return;
+            }
         }
-        // The datagrams lie apart in the block, so together they are no longer
-        // than it: once they add up to more, the rest is ignored, which bounds
-        // what one NTB delivers however its entries overlap.
-        if (dlen > block - total) {
-            break;
-        }
-        total += dlen;
-        // A datagram starts past the NTH16 (Table 3-3), and its frame is no
-        // longer than the function's largest (3.6).
-        if (index < NTH16_LEN || index > block || dlen > block - index
-         || dlen < ETH_HEADER_LEN + crc || dlen - crc > net->rx_max_frame) {
-            continue;
-        }
-        deliver(net, ntb + index, dlen - crc);
+        seen[count] = ndp;
+        ndp = ncm_ndp(net, ntb, block, ndp, &total);
     }
 }
 
