@@ -23,6 +23,7 @@ LIB_SRC := $(wildcard $(ROOT)/src/core/*.c) $(wildcard $(ROOT)/src/class/*.c) \
 	$(filter-out $(ROOT)/src/hcd/xhci.c,$(wildcard $(ROOT)/src/hcd/*.c))
 HOST_SRC := $(wildcard host/*.c)
 UNITS := $(basename $(notdir $(wildcard unit/*.c)))
+LIB_HEADERS := $(wildcard $(ROOT)/include/tendril/*.h $(ROOT)/src/*.h $(ROOT)/src/*/*.h)
 FUZZERS := $(basename $(notdir $(wildcard fuzz/fuzz_*.c)))
 
 INC := -I$(ROOT)/include -I.
@@ -65,11 +66,11 @@ HCD_HOST_OBJ := $(filter-out $(OUT)/host/fake_hc.o $(OUT)/host/exercise.o,$(HOST
 
 all: check
 
-$(OUT)/lib/%.o: $(ROOT)/src/%.c
+$(OUT)/lib/%.o: $(ROOT)/src/%.c $(LIB_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LIB_STD) $(WARN) $(FLAGS) $(INC) -c -o $@ $<
 
-$(OUT)/%.o: %.c $(wildcard host/*.h)
+$(OUT)/%.o: %.c $(wildcard host/*.h) $(LIB_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(TEST_STD) $(WARN) $(FLAGS) $(INC) -c -o $@ $<
 
