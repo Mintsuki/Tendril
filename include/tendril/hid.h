@@ -212,7 +212,8 @@ struct tendril_hid_pointer_event {
 
 struct tendril_hid_callbacks {
     void (*attach)(struct tendril_hid *hid);
-    // The interface is gone; no callbacks follow.
+    // The interface is gone; no callbacks follow. The keys and buttons still
+    // held were released just before, through key and pointer.
     void (*detach)(struct tendril_hid *hid);
     // Every input report, without its report ID byte, which is passed as `id`.
     // Input reports with an ID the report descriptor does not define are

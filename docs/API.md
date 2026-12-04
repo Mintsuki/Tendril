@@ -948,7 +948,9 @@ functions, and their asynchronous calls follow the [conventions](#conventions).
   IDs, and `pointer(hid, event)` with relative motion, absolute position,
   the steps of relative wheels (`wheel` and `pan`), and buttons, from every
   application but those of game controllers; the buttons and the absolute axes
-  a report leaves out keep their last state.
+  a report leaves out keep their last state. The keys and buttons still held
+  when the interface goes are released, through `key` and `pointer`, before
+  `detach`.
 - As FreeBSD's `sys/dev/hid/hkbd.c` and `hms.c` (BSD-2-Clause) do, a boot
   keyboard or mouse whose report descriptor cannot be read or parsed uses the
   boot protocol; so do the keyboards FreeBSD's quirk tables list, and the

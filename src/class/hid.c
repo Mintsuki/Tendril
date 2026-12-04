@@ -699,6 +699,27 @@ static void process_pointer(
     }
 }
 
+// Releases what the device still holds down, as it reports nothing more.
+static void release_all(struct tendril_hid *hid) {
+    for (size_t k = 0; k < 256; k++) {
+        if (bit_get(hid->keys, k)) {
+            bit_clear(hid->keys, k);
+            if (hid_callbacks->key != NULL) {
+                hid_callbacks->key(hid, (uint16_t)k, false, 0);
+            }
+        }
+    }
+    hid->modifiers = 0;
+    if (hid->pointer.buttons != 0) {
+        struct tendril_hid_pointer_event ev;
+        memset(&ev, 0, sizeof(struct tendril_hid_pointer_event));
+        hid->pointer.buttons = 0;
+        if (hid_callbacks->pointer != NULL) {
+            hid_callbacks->pointer(hid, &ev);
+        }
+    }
+}
+
 static bool has_input_report(const struct tendril_hid_report_desc *rd, uint8_t id) {
     for (size_t i = 0; i < rd->num_reports; i++) {
         if (rd->reports[i].type == TENDRIL_HID_INPUT && rd->reports[i].id == id) {
@@ -1156,6 +1177,9 @@ static void hid_disconnect(struct tendril_interface *intf) {
     hc_lock(hc);
     tendril_timer_cancel(hc, &hid->retry);
     hc_unlock(hc);
+    if (attached) {
+        release_all(hid);
+    }
     if (attached && hid_callbacks->detach != NULL) {
         hid_callbacks->detach(hid);
     }
