@@ -379,6 +379,11 @@ struct digitiser {
     uint32_t held[MAX_DIGITISERS];
     uint32_t held_buttons[MAX_DIGITISERS];
     size_t num_held;
+    // The contact whose position pointer events give, by its application and
+    // identifier.
+    bool following;
+    uint32_t follow_application;
+    uint32_t follow_id;
 };
 
 struct tendril_hid {
@@ -1073,9 +1078,10 @@ static void contact_defaults(struct tendril_hid_contact *c, uint8_t seen, size_t
     }
 }
 
-// Without a digitiser callback, a digitiser but a touch pad points: the first
-// contact in range gives the position, and its tip and barrel switches buttons
-// 1 to 3, besides the digitiser's own buttons.
+// Without a digitiser callback, a digitiser but a touch pad points: a contact
+// in range but for a palm (HID Usage Tables 1.7, 16.5, Touch Valid), the same
+// one for as long as it stays, gives the position, and its tip and barrel
+// switches buttons 1 to 3, besides the digitiser's own buttons.
 static void digitiser_pointer(
     struct tendril_hid *hid,
     uint32_t application,
@@ -1085,13 +1091,22 @@ static void digitiser_pointer(
 ) {
     struct digitiser *dig = hid->dig;
     const struct tendril_hid_contact *pick = NULL;
-    for (size_t i = 0; i < count && pick == NULL; i++) {
+    for (size_t i = 0; i < count; i++) {
         const struct tendril_hid_contact *c = &contacts[i];
-        uint32_t need = TENDRIL_HID_CONTACT_IN_RANGE | TENDRIL_HID_CONTACT_POSITION;
-        if ((c->flags & need) == need) {
+        uint32_t need = TENDRIL_HID_CONTACT_IN_RANGE | TENDRIL_HID_CONTACT_CONFIDENT
+                      | TENDRIL_HID_CONTACT_POSITION;
+        if ((c->flags & need) != need) {
+            continue;
+        }
+        if (dig->following && dig->follow_application == application && c->id == dig->follow_id) {
+            pick = c;
+            break;
+        }
+        if (pick == NULL) {
             pick = c;
         }
     }
+    dig->following = pick != NULL;
 
     struct tendril_hid_pointer_event ev = hid->pointer;
     ev.dx = 0;
@@ -1100,6 +1115,8 @@ static void digitiser_pointer(
     ev.pan = 0;
     ev.absolute = false;
     if (pick != NULL) {
+        dig->follow_application = application;
+        dig->follow_id = pick->id;
         ev.absolute = true;
         ev.x = pick->x;
         ev.y = pick->y;

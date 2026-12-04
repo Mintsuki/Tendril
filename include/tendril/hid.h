@@ -378,9 +378,9 @@ struct tendril_hid_callbacks {
     // Generic Desktop page's system controls, such as System Sleep.
     void (*control)(struct tendril_hid *hid, uint32_t usage, bool pressed);
     // A digitiser's contacts and buttons. Without this callback, digitisers
-    // but touch pads give pointer events instead, from their first contact in
-    // range; with it, a digitiser that has a Device Mode is switched to report
-    // its contacts.
+    // but touch pads give pointer events instead, from a contact in range that
+    // is not a palm, the same one as long as it stays; with it, a digitiser
+    // that has a Device Mode is switched to report its contacts.
     void (*digitiser)(struct tendril_hid *hid, const struct tendril_hid_digitiser_event *ev);
 };
 

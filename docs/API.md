@@ -1119,10 +1119,11 @@ link where it calls the class driver.
   on a touch pad whose Device Mode takes it, to 3, which 16.7 leaves undefined
   and Windows' precision touch pads take, and to single input otherwise, the
   other fields of the feature report read with GET_REPORT first. Without it, a
-  digitiser but a touch pad gives pointer events instead, its first contact in
-  range as an absolute position and its tip, barrel, and secondary barrel
-  switches as buttons 1 to 3, held apart from the buttons of the interface's
-  mouse applications, while a touch pad points through its mouse application.
+  digitiser but a touch pad gives pointer events instead: a contact in range
+  and confident, the same one for as long as it stays, as an absolute position,
+  and its tip, barrel, and secondary barrel switches as buttons 1 to 3, held
+  apart from the buttons of the interface's mouse applications, while a touch
+  pad points through its mouse application.
 - As FreeBSD's `sys/dev/hid/hkbd.c` and `hms.c` (BSD-2-Clause) do, a boot
   keyboard or mouse whose report descriptor cannot be read or parsed uses the
   boot protocol; so do the keyboards FreeBSD's quirk tables list, and the
