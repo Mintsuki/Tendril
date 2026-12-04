@@ -3167,17 +3167,71 @@ struct td_builder {
     size_t first;
     uint32_t first_cycle;
     size_t count;
+    // Where the next TRB goes. A dry run only counts the TRBs, and finds
+    // whether a TD would meet the Link TRB part way through a packet.
+    size_t slot;
+    bool dry;
+    bool misplaced;
 };
+
+static void tb_init(struct td_builder *tb, struct xhci_ring *ring, bool dry) {
+    tb->ring = ring;
+    tb->first = 0;
+    tb->first_cycle = 0;
+    tb->count = 0;
+    tb->slot = ring->enq;
+    tb->dry = dry;
+    tb->misplaced = false;
+}
 
 static void tb_push(struct td_builder *tb, uint64_t param, uint32_t status, uint32_t control) {
     bool first = tb->count == 0;
+    tb->count++;
+    tb->slot = ring_next(tb->ring, tb->slot);
+    if (tb->dry) {
+        return;
+    }
     if (first) {
         tb->first = tb->ring->enq;
         tb->first_cycle = tb->ring->cycle;
     }
     // The first TRB is handed over last, so the controller sees whole TDs.
     ring_push(tb->ring, param, status, control, !first);
+}
+
+// Pushes a TRB that the controller is given only later, and returns where it
+// is, with its cycle bit as bit 16.
+static uintptr_t tb_hold(struct td_builder *tb, uint32_t control) {
+    uintptr_t held = tb->slot | (uintptr_t)tb->ring->cycle << 16;
     tb->count++;
+    tb->slot = ring_next(tb->ring, tb->slot);
+    if (!tb->dry) {
+        ring_push(tb->ring, 0, 0, control, false);
+    }
+    return held;
+}
+
+// The TRBs that the transfer the dry run `tb` counted takes, with those that
+// tb_begin() puts before it.
+static size_t tb_need(const struct td_builder *tb) {
+    if (!tb->misplaced) {
+        return tb->count;
+    }
+    return tb->count + (tb->ring->size - 1 - tb->ring->enq);
+}
+
+// Starts the TRBs of the transfer that the dry run `tb` counted. Where one of
+// its TDs would meet the Link TRB part way through a packet, the transfer goes
+// after the Link TRB instead, the slots before it given No Op TRBs; from the
+// start of the ring, it meets the Link TRB nowhere, as it takes less than the
+// whole ring.
+static void tb_begin(struct td_builder *tb) {
+    if (tb->misplaced) {
+        while (tb->ring->enq != 0) {
+            ring_push(tb->ring, 0, 0, TRB_TYPE(TRB_NOOP), true);
+        }
+    }
+    tb_init(tb, tb->ring, false);
 }
 
 static void push_td(
@@ -3196,6 +3250,18 @@ static void push_td(
     do {
         uint64_t addr = 0;
         size_t n = cursor_take(c, len - done, &addr);
+        // A TD that goes on past the Link TRB meets it at a packet boundary
+        // (xHCI 1.2, 4.11.7.1): the TRB before it ends there, leaving the rest
+        // of its buffer to the next, or the TD cannot go here.
+        size_t over = (done + n) % mps;
+        if (tb->slot == tb->ring->size - 2 && done + n < len && over != 0) {
+            if (over < n) {
+                n -= over;
+                c->off -= over;
+            } else {
+                tb->misplaced = true;
+            }
+        }
         done += n;
         bool last = done >= len;
         size_t remaining = done / mps;
@@ -3221,6 +3287,41 @@ static uint64_t setup_param(const struct tendril_setup *setup) {
     return v;
 }
 
+static void build_control(
+    struct td_builder *tb,
+    struct xhci_ep *xep,
+    struct tendril_transfer *xfer,
+    bool step
+) {
+    uintptr_t *hd = xfer->internal.hcd_data;
+    size_t len = tendril_le16(xfer->setup.length);
+    bool in = (xfer->setup.request_type & TENDRIL_DIR_IN) != 0;
+    uint32_t trt = 0;
+    if (len != 0) {
+        trt = in ? (uint32_t)3 << 16 : (uint32_t)2 << 16;
+    }
+    tb_push(tb, setup_param(&xfer->setup), 8, TRB_TYPE(TRB_SETUP) | TRB_IDT | trt);
+    if (len != 0) {
+        struct cursor c;
+        cursor_init(&c, xfer);
+        push_td(
+            tb, &c, len, xep->ep->max_packet, TRB_TYPE(TRB_DATA) | (in ? TRB_DIR_IN : 0),
+            in ? TRB_ISP : 0, step ? TRB_IOC : 0
+        );
+    }
+    // The status stage runs opposite to the data, or IN without data.
+    uint32_t status_ctl = TRB_TYPE(TRB_STATUS) | TRB_IOC
+                        | ((len == 0 || !in) ? TRB_DIR_IN : 0);
+    // BEGIN FreeBSD sys/dev/usb/controller/xhci.c
+    if (step) {
+        hd[XD_STATUS_TRB] = tb_hold(tb, status_ctl);
+        hd[XD_FLAGS] |= XF_STEP;
+    } else {
+        tb_push(tb, 0, 0, status_ctl);
+    }
+    // END FreeBSD sys/dev/usb/controller/xhci.c
+}
+
 static int submit_control(
     struct tendril_hc *hc,
     struct xhci_ep *xep,
@@ -3229,7 +3330,6 @@ static int submit_control(
     struct xhci_ring *ring = &xep->ring;
     uintptr_t *hd = xfer->internal.hcd_data;
     size_t len = tendril_le16(xfer->setup.length);
-    bool in = (xfer->setup.request_type & TENDRIL_DIR_IN) != 0;
     // BEGIN FreeBSD sys/dev/usb/controller/xhci.c
     // FreeBSD's ctlstep (sys/dev/usb/controller/xhci.c, BSD-2-Clause): the
     // status stage waits for the data stage.
@@ -3239,46 +3339,38 @@ static int submit_control(
     struct cursor c;
 
     cursor_init(&c, xfer);
-    size_t need = 2 + (len != 0 ? count_td(&c, len) : 0);
-    if (len != 0 && need == 2) {
+    if (len != 0 && count_td(&c, len) == 0) {
         return TENDRIL_ERR_INVALID;
     }
-    if (need > ring_space(ring)) {
+    struct td_builder tb;
+    tb_init(&tb, ring, true);
+    build_control(&tb, xep, xfer, step);
+    if (tb_need(&tb) > ring_space(ring)) {
         return TENDRIL_ERR_BUSY;
     }
-
-    struct td_builder tb = { ring, 0, 0, 0 };
-    uint32_t trt = 0;
-    if (len != 0) {
-        trt = in ? (uint32_t)3 << 16 : (uint32_t)2 << 16;
-    }
-    tb_push(&tb, setup_param(&xfer->setup), 8, TRB_TYPE(TRB_SETUP) | TRB_IDT | trt);
-    if (len != 0) {
-        cursor_init(&c, xfer);
-        push_td(
-            &tb, &c, len, xep->ep->max_packet, TRB_TYPE(TRB_DATA) | (in ? TRB_DIR_IN : 0),
-            in ? TRB_ISP : 0, step ? TRB_IOC : 0
-        );
-    }
-    // The status stage runs opposite to the data, or IN without data.
-    uint32_t status_ctl = TRB_TYPE(TRB_STATUS) | TRB_IOC
-                        | ((len == 0 || !in) ? TRB_DIR_IN : 0);
-    // BEGIN FreeBSD sys/dev/usb/controller/xhci.c
-    if (step) {
-        size_t index = ring->enq;
-        uint32_t cycle = ring->cycle;
-        ring_push(ring, 0, 0, status_ctl, false);
-        tb.count++;
-        hd[XD_STATUS_TRB] = index | (uintptr_t)cycle << 16;
-        hd[XD_FLAGS] |= XF_STEP;
-    } else {
-        tb_push(&tb, 0, 0, status_ctl);
-    }
-    // END FreeBSD sys/dev/usb/controller/xhci.c
+    tb_begin(&tb);
+    build_control(&tb, xep, xfer, step);
     hd[XD_FIRST] = tb.first;
     hd[XD_COUNT] = tb.count;
     give_first(ring, tb.first, tb.first_cycle);
     return TENDRIL_OK;
+}
+
+static void build_bulk(struct td_builder *tb, struct xhci_ep *xep, struct tendril_transfer *xfer) {
+    struct tendril_endpoint *ep = xep->ep;
+    bool in = (ep->address & TENDRIL_ENDPOINT_DIR_MASK) != 0;
+    size_t len = xfer->length;
+    bool zlp = !in && (xfer->flags & TENDRIL_XFER_ZERO_PACKET) != 0 && len != 0
+            && len % ep->max_packet == 0;
+    struct cursor c;
+
+    cursor_init(&c, xfer);
+    push_td(
+        tb, &c, len, ep->max_packet, TRB_TYPE(TRB_NORMAL), in ? TRB_ISP : 0, zlp ? 0 : TRB_IOC
+    );
+    if (zlp) {
+        tb_push(tb, 0, 0, TRB_TYPE(TRB_NORMAL) | TRB_IOC);
+    }
 }
 
 static int submit_bulk(
@@ -3288,20 +3380,17 @@ static int submit_bulk(
     struct tendril_transfer *xfer
 ) {
     uintptr_t *hd = xfer->internal.hcd_data;
-    struct tendril_endpoint *ep = xep->ep;
-    bool in = (ep->address & TENDRIL_ENDPOINT_DIR_MASK) != 0;
-    size_t len = xfer->length;
-    bool zlp = !in && (xfer->flags & TENDRIL_XFER_ZERO_PACKET) != 0 && len != 0
-            && len % ep->max_packet == 0;
     struct cursor c;
     (void)hc;
 
     cursor_init(&c, xfer);
-    size_t need = count_td(&c, len);
-    if (need == 0) {
+    if (count_td(&c, xfer->length) == 0) {
         return TENDRIL_ERR_INVALID;
     }
-    need += zlp ? 1 : 0;
+    struct td_builder tb;
+    tb_init(&tb, ring, true);
+    build_bulk(&tb, xep, xfer);
+    size_t need = tb_need(&tb);
     if (need > ring->size - 2) {
         return xfer->internal.bounce == NULL
              ? TENDRIL_ERR_BOUNCE
@@ -3311,23 +3400,15 @@ static int submit_bulk(
         return TENDRIL_ERR_BUSY;
     }
 
-    struct td_builder tb = { ring, 0, 0, 0 };
-    cursor_init(&c, xfer);
-    push_td(
-        &tb, &c, len, ep->max_packet, TRB_TYPE(TRB_NORMAL), in ? TRB_ISP : 0, zlp ? 0 : TRB_IOC
-    );
-    if (zlp) {
-        tb_push(&tb, 0, 0, TRB_TYPE(TRB_NORMAL) | TRB_IOC);
-    }
+    tb_begin(&tb);
+    build_bulk(&tb, xep, xfer);
     hd[XD_FIRST] = tb.first;
     hd[XD_COUNT] = tb.count;
     give_first(ring, tb.first, tb.first_cycle);
     return TENDRIL_OK;
 }
 
-static int submit_isoc(struct tendril_hc *hc, struct xhci_ep *xep, struct tendril_transfer *xfer) {
-    struct xhci_ring *ring = &xep->ring;
-    uintptr_t *hd = xfer->internal.hcd_data;
+static void build_isoc(struct td_builder *tb, struct xhci_ep *xep, struct tendril_transfer *xfer) {
     struct tendril_endpoint *ep = xep->ep;
     bool in = (ep->address & TENDRIL_ENDPOINT_DIR_MASK) != 0;
     bool ss = tendril_device_is_ss(ep->dev);
@@ -3337,35 +3418,9 @@ static int submit_isoc(struct tendril_hc *hc, struct xhci_ep *xep, struct tendri
     } else if (ep->dev->speed == TENDRIL_SPEED_HIGH) {
         burst = (unsigned int)ep->mult;
     }
+    bool asap = (xfer->flags & TENDRIL_XFER_ISO_ASAP) != 0;
     struct cursor c;
 
-    cursor_init(&c, xfer);
-    size_t need = 0;
-    for (size_t i = 0; i < xfer->num_iso_packets; i++) {
-        size_t n = count_td(&c, xfer->iso_packets[i].length);
-        if (n == 0) {
-            return TENDRIL_ERR_INVALID;
-        }
-        need += n;
-    }
-    if (need > ring->size - 2) {
-        return xfer->internal.bounce == NULL
-             ? TENDRIL_ERR_BOUNCE
-             : TENDRIL_ERR_INVALID;
-    }
-    if (need > ring_space(ring)) {
-        return TENDRIL_ERR_BUSY;
-    }
-
-    uint32_t frame = 0;
-    bool asap = (xfer->flags & TENDRIL_XFER_ISO_ASAP) != 0;
-    if (!asap) {
-        frame = xfer->start_frame;
-    } else {
-        xfer->start_frame = xhci_frame_number(hc);
-    }
-
-    struct td_builder tb = { ring, 0, 0, 0 };
     cursor_init(&c, xfer);
     for (size_t i = 0; i < xfer->num_iso_packets; i++) {
         size_t plen = xfer->iso_packets[i].length;
@@ -3380,15 +3435,46 @@ static int submit_isoc(struct tendril_hc *hc, struct xhci_ep *xep, struct tendri
         if (asap) {
             first |= TRB_SIA;
         } else {
-            uint32_t f = (frame + (uint32_t)(((uint64_t)i * ep->interval) / 8))
+            uint32_t f = (xfer->start_frame + (uint32_t)(((uint64_t)i * ep->interval) / 8))
                        & 0x7ff;
             first |= f << 20;
         }
         bool last = i + 1 == xfer->num_iso_packets;
         push_td(
-            &tb, &c, plen, ep->max_packet, first, in ? TRB_ISP : 0, TRB_IOC | (last ? 0 : TRB_BEI)
+            tb, &c, plen, ep->max_packet, first, in ? TRB_ISP : 0, TRB_IOC | (last ? 0 : TRB_BEI)
         );
     }
+}
+
+static int submit_isoc(struct tendril_hc *hc, struct xhci_ep *xep, struct tendril_transfer *xfer) {
+    struct xhci_ring *ring = &xep->ring;
+    uintptr_t *hd = xfer->internal.hcd_data;
+    struct cursor c;
+
+    cursor_init(&c, xfer);
+    for (size_t i = 0; i < xfer->num_iso_packets; i++) {
+        if (count_td(&c, xfer->iso_packets[i].length) == 0) {
+            return TENDRIL_ERR_INVALID;
+        }
+    }
+    struct td_builder tb;
+    tb_init(&tb, ring, true);
+    build_isoc(&tb, xep, xfer);
+    size_t need = tb_need(&tb);
+    if (need > ring->size - 2) {
+        return xfer->internal.bounce == NULL
+             ? TENDRIL_ERR_BOUNCE
+             : TENDRIL_ERR_INVALID;
+    }
+    if (need > ring_space(ring)) {
+        return TENDRIL_ERR_BUSY;
+    }
+
+    if ((xfer->flags & TENDRIL_XFER_ISO_ASAP) != 0) {
+        xfer->start_frame = xhci_frame_number(hc);
+    }
+    tb_begin(&tb);
+    build_isoc(&tb, xep, xfer);
     hd[XD_FIRST] = tb.first;
     hd[XD_COUNT] = tb.count;
     give_first(ring, tb.first, tb.first_cycle);

@@ -253,6 +253,42 @@ static void bulk_segments(void) {
     done(0);
 }
 
+// TDs that would meet the Link TRB part way through a packet, which a
+// controller may refuse (xHCI 1.2, 4.11.7.1): one whose TRB before the Link
+// TRB is too short to end at a packet boundary goes after the Link TRB, and
+// one whose TRB is long enough is cut there.
+static void bulk_link(void) {
+    struct tendril_interface *intf = loop_setup(TENDRIL_SPEED_HIGH);
+    if (intf != NULL) {
+        struct tendril_endpoint *out = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT);
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        emu.strict_link = true;
+        static uint8_t big[3 * 65536];
+        static uint8_t got[1024];
+        uintptr_t base = ((uintptr_t)big + 65535) & ~(uintptr_t)65535;
+        // Two TRBs each, the first of 100 and of 600 bytes, of 512-byte
+        // packets; 600 of each go round the ring of 1024 TRBs.
+        static const size_t before[] = { 100, 600 };
+        static const size_t lengths[] = { 600, 1000 };
+        bool ok = true;
+        for (size_t k = 0; k < 2; k++) {
+            uint8_t *across = (uint8_t *)(base + 65536 - before[k]);
+            for (size_t i = 0; ok && i < 600; i++) {
+                fill(across, lengths[k], (uint8_t)i);
+                size_t sent = 0;
+                size_t actual = 0;
+                ok = bulk(out, across, lengths[k], 0, &sent) == TENDRIL_OK
+                  && bulk(in, got, sizeof(got), 0, &actual) == TENDRIL_OK
+                  && sent == lengths[k]
+                  && actual == lengths[k]
+                  && memcmp(got, across, lengths[k]) == 0;
+            }
+        }
+        CHECK(ok);
+    }
+    done(0);
+}
+
 // Interrupt
 
 static void interrupt(int speed) {
@@ -1452,6 +1488,7 @@ static const struct check_case cases[] = {
     { "bulk_full", bulk_full },
     { "bulk_super", bulk_super },
     { "bulk_segments", bulk_segments },
+    { "bulk_link", bulk_link },
     { "interrupt_low", interrupt_low },
     { "interrupt_high", interrupt_high },
     { "control", control },
