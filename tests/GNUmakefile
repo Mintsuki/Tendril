@@ -148,11 +148,11 @@ coverage: seeds
 	rm -rf $(BUILD)/cov/prof
 	$(MAKE) -j$(JOBS) VARIANT=cov units replayers
 	@for t in $(UNITS); do \
-		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-$$t.profraw $(RUN) $(BUILD)/cov/bin/$$t >/dev/null \
+		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-$$t-%p.profraw $(RUN) $(BUILD)/cov/bin/$$t >/dev/null \
 			|| echo "FAIL cov $$t"; \
 	done
 	@for f in $(FUZZERS); do \
-		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/fuzz-$$f.profraw $(RUN) $(BUILD)/cov/replay/$$f \
+		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/fuzz-$$f-%p.profraw $(RUN) $(BUILD)/cov/replay/$$f \
 			$(BUILD)/seeds/$$f $(BUILD)/corpus/$$f >/dev/null || echo "FAIL cov $$f"; \
 	done
 	llvm-profdata merge -sparse -o $(BUILD)/cov/merged.profdata $(BUILD)/cov/prof/*.profraw
