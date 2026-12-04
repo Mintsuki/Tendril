@@ -210,8 +210,8 @@
 // While a port reports an over-current, it is looked at again this often.
 #define OVER_CURRENT_POLL_MS 1000
 // A port is given its power back at once REPOWER_BURST times, then after a
-// minute, doubling up to an hour, the count starting again REPOWER_CALM_MS
-// after the first.
+// minute, doubling up to an hour, the count starting again once the port has
+// kept the power given back for REPOWER_CALM_MS.
 #define REPOWER_BURST 3
 #define REPOWER_CALM_MS 600000
 #define REPOWER_DELAY_MS 60000
@@ -492,13 +492,7 @@ static bool unpowered(struct tendril_port *port) {
 // longer, as a short that persists keeps tripping it.
 static void repower(struct tendril_port *port) {
     char name[32];
-    uint64_t now = tendril_now();
 
-    if (port->repowers == 0
-     || (now - port->repower_start) / NS_PER_MS >= REPOWER_CALM_MS) {
-        port->repowers = 0;
-        port->repower_start = now;
-    }
     if (port->repowers >= REPOWER_BURST && !port->repower_due) {
         size_t shift = MIN(port->repowers - REPOWER_BURST, (size_t)6);
         uint64_t delay = MIN((uint64_t)REPOWER_DELAY_MS << shift, (uint64_t)REPOWER_DELAY_MAX_MS);
@@ -510,6 +504,7 @@ static void repower(struct tendril_port *port) {
     LOG_INFO("%s: powering the port again", port_name(port, name, sizeof(name)));
     port->repower_due = false;
     port->repowers++;
+    port->repower_last = tendril_now();
     port->state = PORT_POWERING;
     port->op = OP_POWER;
     port->hub->ops->set_feature(port, TENDRIL_PORT_FEAT_POWER);
@@ -528,6 +523,12 @@ static void evaluate(struct tendril_port *port) {
     // power that one took away, which comes back once the over-current is
     // over.
     if (over_current || unpowered(port)) {
+        // A port that kept the power given back for REPOWER_CALM_MS before
+        // losing it starts the count again.
+        if (port->state != PORT_OVER_CURRENT && port->state != PORT_POWERING
+         && elapsed_ms(port->repower_last) >= REPOWER_CALM_MS) {
+            port->repowers = 0;
+        }
         if (port->device != NULL) {
             disconnect_device(port);
         }

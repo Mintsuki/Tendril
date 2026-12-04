@@ -262,10 +262,11 @@ struct tendril_port {
     bool config_failed;
     // The port's indicator shows amber, for a device given up on.
     bool amber;
-    // Power given back after an over-current: how often since repower_start,
-    // and whether a wait before the next is over.
+    // Power given back after an over-current: how often since the port last
+    // kept it REPOWER_CALM_MS, when it last was, and whether a wait before the
+    // next is over.
     size_t repowers;
-    uint64_t repower_start;
+    uint64_t repower_last;
     bool repower_due;
     // External hubs only.
     struct tendril_transfer xfer;
