@@ -248,6 +248,16 @@ static bool run_xfer(struct tendril_hc *hc, struct tendril_transfer *xfer) {
         st = TENDRIL_ERR_SHORT;
     }
     tendril_transfer_complete(hc, xfer, st, actual);
+    // As the controller drivers do, those queued behind a transfer that halted
+    // its pipe are retired without having run.
+    if (tendril_endpoint_halts(ep, st)) {
+        for (struct fake_xfer *f = fake.xfers; f != NULL; f = f->next) {
+            if (f->xfer != xfer && f->xfer->endpoint == ep && !f->cancelled) {
+                f->cancelled = true;
+                f->xfer->internal.cancel_status = TENDRIL_ERR_HALTED;
+            }
+        }
+    }
     return true;
 }
 
