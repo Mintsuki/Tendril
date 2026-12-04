@@ -460,11 +460,12 @@ int tendril_device_read_string(
 // Resets a device without taking it away: what is outstanding on it fails with
 // TENDRIL_ERR_RESET, its port is reset, and the device is addressed again,
 // checked to be the same by its descriptor and serial number, and put back in
-// its configuration and alternate settings, its drivers keeping their state.
-// Transfers submitted meanwhile wait for it. `done` is called once finished; a
-// device that comes back as another one, or cannot be put back as it was, is
-// taken away and enumerated anew, `done` receiving TENDRIL_ERR_NO_DEVICE. Hubs
-// are refused.
+// its configuration and alternate settings, its drivers keeping their state
+// and putting back the device's through their reset() hooks. Transfers
+// submitted meanwhile wait for it. `done` is called once finished; a device
+// that comes back as another one, cannot be put back as it was, or has a
+// driver without the hook or refusing, is taken away and enumerated anew,
+// `done` receiving TENDRIL_ERR_NO_DEVICE. Hubs are refused.
 int tendril_device_reset(
     struct tendril_device *dev,
     void (*done)(void *ctx, int status),
@@ -698,6 +699,13 @@ struct tendril_driver {
         uint8_t port,
         int status
     );
+    // The device was reset with tendril_device_reset(), which put it back in
+    // its configuration and alternate settings but not in the state that the
+    // driver set with its class's requests: true has the driver go on with the
+    // interface, having set that state again or needing none. False, or no
+    // hook, has the device taken away and enumerated anew. Transfers submitted
+    // from here go once the reset is over.
+    bool (*reset)(struct tendril_interface *intf);
     struct tendril_driver *next;
 };
 

@@ -766,7 +766,12 @@ configuration and each interface's alternate setting, the controller's
 endpoints starting at DATA0, or sequence 0, as the device's do (USB 2.0 section
 9.1.1.5), and endpoints that had streams get as many again. Its drivers stay
 bound and keep their state, and its interfaces and endpoints keep their
-structures.
+structures, but what the drivers set with their class's requests is undone,
+which their `reset` hooks put back (see [drivers](#drivers)). Where a driver
+has no such hook, or its hook refuses, the device is taken away instead, as
+below. Of the built-in class drivers, mass storage keeps its devices, but for
+those that want its Shuttle initialisation, while HID, serial, and Ethernet
+devices are enumerated anew.
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
   `TENDRIL_ERR_BUSY` if the device is still being enumerated, or a
@@ -775,9 +780,10 @@ structures.
   behind it away; or `TENDRIL_ERR_NO_MEMORY`.
 - `done` receives `TENDRIL_OK` once the device is back as it was.
   `TENDRIL_ERR_NO_DEVICE` means it was unplugged, came back at another speed,
-  as another device, or not at all, or could not be put back as it was: it is
-  then taken away, its drivers seeing `disconnect` and `device_removed`, and
-  its port enumerates whatever is there anew. `TENDRIL_ERR_BUSY`, where what
+  as another device, or not at all, or could not be put back as it was, or a
+  driver could not go on with it: it is then taken away, its drivers seeing
+  `disconnect` and `device_removed`, and its port enumerates whatever is there
+  anew. `TENDRIL_ERR_BUSY`, where what
   was cancelled did not finish in time, and an error from the controller
   dropping the endpoints, leave the device as it was.
 
@@ -1018,6 +1024,7 @@ controller is added. Registering the same structure again does nothing.
 | `void (*resume)(struct tendril_interface *intf)` | The device resumed, or a suspend failed after `suspend` was called |
 | `void (*device_woke)(struct tendril_device *dev)` | The device resumed because it signalled remote wakeup, after the `resume` hooks ran |
 | `void (*port_failed)(struct tendril_hc *hc, struct tendril_device *hub, uint8_t port, int status)` | Called on every registered driver when the device on a port could not be enumerated, after its retries, or kept getting lost, and the port was given up on until the device is unplugged: `hub` is NULL for a root port, and `status` the last error |
+| `bool (*reset)(struct tendril_interface *intf)` | The device was reset with `tendril_device_reset()`, which put it back in its configuration and alternate settings but not in the state the driver set with its class's requests: true has the driver go on with the interface, having set that state again or needing none; false, or no hook, has the device taken away and enumerated anew. Transfers submitted from it go once the reset is over |
 | `next` | The library's |
 
 #### `bool tendril_interface_claim(struct tendril_interface *intf, struct tendril_driver *driver)`

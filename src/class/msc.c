@@ -4315,13 +4315,23 @@ static void msc_resume(struct tendril_interface *intf) {
     }
 }
 
+// The transports keep no state of the device's that a reset undoes, and the
+// core gave the UAS pipes their streams again; what the reset did to the units
+// shows up as a unit attention on the next command. A device that wants the
+// vendor request of MQ_SHUTTLE_INIT before use is set up anew instead.
+static bool msc_reset(struct tendril_interface *intf) {
+    struct tendril_msc *msc = tendril_interface_data(intf);
+    return msc == NULL || (msc->quirks & MQ_SHUTTLE_INIT) == 0;
+}
+
 static struct tendril_driver msc_driver = {
     .name = "msc",
     .probe = msc_probe,
     .busy = msc_busy,
     .disconnect = msc_disconnect,
     .suspend = msc_suspend,
-    .resume = msc_resume
+    .resume = msc_resume,
+    .reset = msc_reset
 };
 
 void tendril_msc_register(const struct tendril_msc_callbacks *callbacks) {

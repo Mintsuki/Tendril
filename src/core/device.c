@@ -3155,8 +3155,14 @@ static void reset_read_descriptor(struct dev_op *op) {
     );
 }
 
+// The drivers go on with the device, putting back the state that they set with
+// their class's requests, which the reset undid, or it goes where one cannot.
 static void reset_done(struct dev_op *op) {
     char name[48];
+    if (!tendril_reset_interfaces(op->dev)) {
+        reset_lost(op, "a driver cannot go on with it", TENDRIL_OK);
+        return;
+    }
     dev_name(op->dev, name, sizeof(name));
     LOG_INFO("%s: reset", name);
     reset_finish(op, TENDRIL_OK);

@@ -804,6 +804,9 @@ void tendril_notify_port_failed(struct tendril_port *port, int status);
 // those already called resumed.
 bool tendril_suspend_interfaces(struct tendril_device *dev, int *status);
 void tendril_resume_interfaces(struct tendril_device *dev);
+// Calls the drivers' reset() hooks; false if one is missing or refused, with
+// none called where one is missing.
+bool tendril_reset_interfaces(struct tendril_device *dev);
 // Whether a driver is still setting up an interface it claimed, lock held.
 bool tendril_interfaces_busy(struct tendril_device *dev);
 // The quirks of quirk table `table` that a device takes: those of the rows
