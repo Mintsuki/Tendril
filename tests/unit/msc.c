@@ -2716,6 +2716,58 @@ static void uas_tm_short(void) {
 
 static struct check config_done;
 
+// The configuration chosen again under a request: what is under way is
+// cancelled and what is submitted refused until the driver lets the interface
+// go. Every request ends before the units go.
+static void config_change(void) {
+    static const int wires[] = { MODEL_MSC_BBB, MODEL_MSC_UAS };
+    for (size_t i = 0; i < sizeof(wires) / sizeof(int); i++) {
+        struct model_msc m;
+        struct io io;
+        model_msc_init(&m, wires[i], TENDRIL_SPEED_HIGH);
+        struct tendril_hc *hc = start(&m);
+        struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+        memset(&config_done, 0, sizeof(struct check));
+        CHECK(tendril_device_set_configuration(dev, 1, check_done, &config_done) == TENDRIL_OK);
+        CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, check_finished, &config_done, 10000));
+        CHECK(config_done.status == TENDRIL_OK);
+        CHECK(fake_hc_settle(hc, SETTLE_MS));
+        CHECK(seen.detaches == 1 && seen.attaches == 2);
+        CHECK(io.done && io.req.status != TENDRIL_OK);
+        CHECK(read_back(hc, &m, 0, 0, 4));
+        finish(hc, &m);
+    }
+}
+
+// Configuration changes under the clear of a halt: the clear is cancelled.
+static void config_change_clearing(void) {
+    static const int wires[] = { MODEL_MSC_BBB, MODEL_MSC_CBI };
+    for (size_t i = 0; i < sizeof(wires) / sizeof(int); i++) {
+        struct model_msc m;
+        struct io io;
+        model_msc_init(&m, wires[i], TENDRIL_SPEED_HIGH);
+        struct tendril_hc *hc = start(&m);
+        struct wait w = { &m.data_stages, m.data_stages + 1 };
+        if (wires[i] == MODEL_MSC_BBB) {
+            model_msc_fault(&m, MODEL_MSC_FAULT_DATA_STALL, OP_READ10);
+        } else {
+            model_msc_fault(&m, MODEL_MSC_FAULT_STATUS_STALL, OP_READ10)->value = 1;
+            w.value = &m.cur.status_stalls;
+            w.target = 1;
+        }
+        CHECK(submit(seen.luns[0], &io, TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, reached, &w, 10000));
+        memset(&config_done, 0, sizeof(struct check));
+        struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+        CHECK(tendril_device_set_configuration(dev, 1, check_done, &config_done) == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, check_finished, &config_done, 10000));
+        CHECK(fake_hc_settle(hc, SETTLE_MS));
+        CHECK(seen.attaches == 2);
+        finish(hc, &m);
+    }
+}
+
 // Setup stopped by alternate settings that the device never takes, and an
 // auto-install CD-ROM whose other configuration needs more power than the port
 // has.
@@ -3772,6 +3824,8 @@ static const struct check_case cases[] = {
     { "uas_streams_faults", uas_streams_faults },
     { "uas_one_tag", uas_one_tag },
     { "uas_tm_short", uas_tm_short },
+    { "config_change", config_change },
+    { "config_change_clearing", config_change_clearing },
     { "setup_refused", setup_refused },
     { "interface_shapes", interface_shapes },
     { "suspend_states", suspend_states },

@@ -4329,7 +4329,14 @@ static void msc_disconnect(struct tendril_interface *intf) {
     msc->stopped = true;
     hc_lock(msc->hc);
     tendril_timer_cancel(msc->hc, &msc->pre_timer);
+    // A device reset waiting to be tried again holds the command it recovers.
+    bool reset_waiting = tendril_timer_armed(&msc->reset_timer);
     tendril_timer_cancel(msc->hc, &msc->reset_timer);
+    hc_unlock(msc->hc);
+    if (reset_waiting) {
+        device_reset_finish(msc, TENDRIL_ERR_NO_DEVICE);
+    }
+    hc_lock(msc->hc);
     tendril_work_cancel(msc->hc, &msc->done_work);
     hc_unlock(msc->hc);
     // A unit the embedder has not heard of yet goes unannounced, and so does a
