@@ -129,6 +129,7 @@
 #define CTL_HCFS_RESUME ((uint32_t)1 << 6)
 #define CTL_HCFS_OPERATIONAL ((uint32_t)2 << 6)
 #define CTL_IR ((uint32_t)1 << 8)
+#define CTL_RWC ((uint32_t)1 << 9)
 
 #define CMD_HCR ((uint32_t)1 << 0)
 #define CMD_CLF ((uint32_t)1 << 1)
@@ -1749,6 +1750,13 @@ static void fail_everything(struct tendril_hc *hc) {
     }
 }
 
+// Puts the controller in USBRESET, keeping RemoteWakeupConnected, which
+// firmware sets for the platform, and a software reset keeps too (OHCI 1.0a,
+// 7.1.2).
+static void bus_reset(struct tendril_hc *hc) {
+    reg_write(hc, REG_CONTROL, (reg_read(hc, REG_CONTROL) & CTL_RWC) | CTL_HCFS_RESET);
+}
+
 static void controller_died(struct tendril_hc *hc, const char *why) {
     if (hc->dead) {
         return;
@@ -1756,7 +1764,7 @@ static void controller_died(struct tendril_hc *hc, const char *why) {
     LOG_ERROR("OHCI: controller failed: %s", why);
     hc->dead = true;
     reg_write(hc, REG_INTR_DISABLE, INT_ALL | INT_MIE);
-    reg_write(hc, REG_CONTROL, CTL_HCFS_RESET);
+    bus_reset(hc);
     fail_everything(hc);
 }
 
@@ -1837,7 +1845,7 @@ static void take_ownership(struct tendril_hc *hc) {
     // Some controllers only start after this reset, which the specification
     // does not ask for, as FreeBSD's sys/dev/usb/controller/ohci.c
     // (BSD-2-Clause, ohci_controller_init) notes.
-    reg_write(hc, REG_CONTROL, CTL_HCFS_RESET);
+    bus_reset(hc);
     tendril_delay_us(BUS_RESET_MS * 1000);
     // END FreeBSD sys/dev/usb/controller/ohci.c, OpenBSD sys/dev/usb/ohci.c
 }
@@ -2003,7 +2011,7 @@ static int ohci_start(struct tendril_hc *hc) {
 
     int st = tendril_roothub_init(hc, o->num_ports);
     if (st != TENDRIL_OK) {
-        reg_write(hc, REG_CONTROL, CTL_HCFS_RESET);
+        bus_reset(hc);
         free_structures(hc);
         return st;
     }
@@ -2025,7 +2033,7 @@ static void ohci_stop(struct tendril_hc *hc) {
     }
     hc->dead = true;
     reg_write(hc, REG_INTR_DISABLE, INT_ALL | INT_MIE);
-    reg_write(hc, REG_CONTROL, CTL_HCFS_RESET);
+    bus_reset(hc);
     fail_everything(hc);
 }
 
