@@ -694,10 +694,11 @@ Enumeration follows FreeBSD's `sys/dev/usb/usb_device.c` and `usb_hub.c`
 - A configuration that draws more current than the port supplies (`bMaxPower`
   against 500 mA, 900 mA at SuperSpeed, or one unit load behind a bus-powered
   hub) is not selected: the first other configuration the port can power is,
-  but for one of fewer than two interfaces and no endpoints, or, failing that,
-  none, and the device stays unconfigured, as it does where a quirk names the
-  configuration. So does a device with no usable configuration, and one whose
-  SET_CONFIGURATION fails again after the device was enumerated anew.
+  passing over those of fewer than two interfaces and no endpoints but where
+  no other is, or, failing that, none, and the device stays unconfigured, as it
+  does where a quirk names the configuration. So does a device with no usable
+  configuration, and one whose SET_CONFIGURATION fails again after the device
+  was enumerated anew.
 - A hub chained behind five others, and a bus-powered hub on a bus-powered hub,
   are left unused.
 
