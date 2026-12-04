@@ -421,12 +421,12 @@ struct tendril_hid {
     size_t num_controls;
     // Digitiser interfaces only.
     struct digitiser *dig;
-    // The feature report that sets Device Mode, while it is read and written.
+    // The feature report that sets Device Mode being read and written, its ID,
+    // and the field the next such report is looked for from.
     uint8_t *mode_buf;
     size_t mode_len;
-    const struct tendril_hid_field *mode_field;
-    size_t mode_index;
-    int32_t mode;
+    uint8_t mode_report;
+    size_t mode_at;
     // The output report an LED update is sending.
     size_t led_report;
     bool led_busy;
@@ -1686,73 +1686,105 @@ static int32_t digitiser_mode(
     return mode;
 }
 
+// Whether the feature field holds a Device Mode the digitiser callback's mode
+// can be set in.
+static bool mode_field(
+    const struct tendril_hid_report_desc *rd,
+    const struct tendril_hid_field *f
+) {
+    if (f->type != TENDRIL_HID_FEATURE || (f->flags & TENDRIL_HID_VARIABLE) == 0
+     || (f->flags & TENDRIL_HID_CONSTANT) != 0 || digitiser_mode(rd, f) < 0) {
+        return false;
+    }
+    for (size_t e = 0; e < f->count; e++) {
+        if (tendril_hid_field_usage(f, e) == DIG_DEVICE_MODE) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // A digitiser reports through its mouse application until it is put in another
 // Device Mode (HID Usage Tables 1.7, 16.7), which it is for a digitiser
-// callback. The feature report holding Device Mode is read first, so that its
-// other fields keep their values.
-static void start_mode(struct tendril_hid *hid) {
+// callback, in each configuration collection that has one: the feature reports
+// holding Device Mode are set in turn, from the field at hid->mode_at on, each
+// read first, so that its other fields keep their values.
+static void next_mode(struct tendril_hid *hid) {
     const struct tendril_hid_report_desc *rd = hid->rd;
-    const struct tendril_hid_field *f = NULL;
-    size_t index = 0;
-    if (hid_callbacks->digitiser != NULL) {
-        f = tendril_hid_find(rd, TENDRIL_HID_FEATURE, DIG_DEVICE_MODE, &index);
-    }
-    size_t size = 0;
-    int32_t mode = -1;
-    if (f != NULL) {
-        size = tendril_hid_report_size(rd, TENDRIL_HID_FEATURE, f->report_id);
-        mode = digitiser_mode(rd, f);
-    }
     size_t prefix = rd->numbered ? 1 : 0;
-    if (mode < 0 || size + prefix > 0xffff) {
-        hid_ready(hid);
+
+    for (; hid_callbacks->digitiser != NULL && hid->mode_at < rd->num_fields; hid->mode_at++) {
+        const struct tendril_hid_field *f = &rd->fields[hid->mode_at];
+        if (!mode_field(rd, f)) {
+            continue;
+        }
+        // A report that an earlier field holds Device Mode in is set already.
+        bool seen = false;
+        for (size_t j = 0; j < hid->mode_at && !seen; j++) {
+            seen = rd->fields[j].report_id == f->report_id && mode_field(rd, &rd->fields[j]);
+        }
+        size_t size = tendril_hid_report_size(rd, TENDRIL_HID_FEATURE, f->report_id);
+        if (seen || size + prefix > 0xffff) {
+            continue;
+        }
+        hid->mode_len = size + prefix;
+        hid->mode_buf = tendril_zalloc(hid->mode_len);
+        if (hid->mode_buf == NULL) {
+            break;
+        }
+        hid->mode_report = f->report_id;
+        hid->mode_at++;
+        uint8_t request_type = TENDRIL_DIR_IN | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE;
+        uint16_t value = (uint16_t)(TENDRIL_HID_FEATURE << 8 | f->report_id);
+        ctrl(
+            hid, STEP_GET_MODE, request_type, TENDRIL_HID_REQ_GET_REPORT, value, hid->mode_buf,
+            hid->mode_len
+        );
         return;
     }
-    hid->mode_len = size + prefix;
-    hid->mode_buf = tendril_zalloc(hid->mode_len);
-    if (hid->mode_buf == NULL) {
-        hid_ready(hid);
-        return;
-    }
-    hid->mode_field = f;
-    hid->mode_index = index;
-    hid->mode = mode;
-    uint8_t request_type = TENDRIL_DIR_IN | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE;
-    uint16_t value = (uint16_t)(TENDRIL_HID_FEATURE << 8 | f->report_id);
-    ctrl(
-        hid, STEP_GET_MODE, request_type, TENDRIL_HID_REQ_GET_REPORT, value, hid->mode_buf,
-        hid->mode_len
-    );
+    hid_ready(hid);
+}
+
+static void start_mode(struct tendril_hid *hid) {
+    hid->mode_at = 0;
+    next_mode(hid);
 }
 
 static void set_mode(struct tendril_hid *hid, int st) {
     const struct tendril_hid_report_desc *rd = hid->rd;
-    const struct tendril_hid_field *f = hid->mode_field;
+    uint8_t id = hid->mode_report;
     uint8_t *buf = hid->mode_buf;
     size_t prefix = rd->numbered ? 1 : 0;
     // A report that could not be read, or one with another ID (HID 1.11
     // 7.2.1), is built anew, its other fields 0.
-    if ((st != TENDRIL_OK && st != TENDRIL_ERR_SHORT)
-     || (prefix != 0 && buf[0] != f->report_id)) {
+    if ((st != TENDRIL_OK && st != TENDRIL_ERR_SHORT) || (prefix != 0 && buf[0] != id)) {
         memset(buf, 0, hid->mode_len);
     }
     if (prefix != 0) {
-        buf[0] = f->report_id;
+        buf[0] = id;
     }
     uint8_t *report = buf + prefix;
     size_t size = hid->mode_len - prefix;
-    tendril_hid_field_set(f, report, size, hid->mode_index, hid->mode);
-    // HID Usage Tables 1.7, 16.7: Device Identifier 0 sets every digitiser of
-    // the device.
-    size_t index;
-    const struct tendril_hid_field *g = tendril_hid_find(
-        rd, TENDRIL_HID_FEATURE, DIG_DEVICE_IDENTIFIER, &index
-    );
-    if (g != NULL && g->report_id == f->report_id) {
-        tendril_hid_field_set(g, report, size, index, 0);
+    // Every Device Mode of the report, and its Device Identifier, 0, which
+    // sets every digitiser of the device (HID Usage Tables 1.7, 16.7).
+    for (size_t i = 0; i < rd->num_fields; i++) {
+        const struct tendril_hid_field *f = &rd->fields[i];
+        if (f->report_id != id || f->type != TENDRIL_HID_FEATURE
+         || (f->flags & TENDRIL_HID_VARIABLE) == 0 || (f->flags & TENDRIL_HID_CONSTANT) != 0) {
+            continue;
+        }
+        int32_t mode = digitiser_mode(rd, f);
+        for (size_t e = 0; e < f->count; e++) {
+            uint32_t usage = tendril_hid_field_usage(f, e);
+            if (usage == DIG_DEVICE_MODE && mode >= 0) {
+                tendril_hid_field_set(f, report, size, e, mode);
+            } else if (usage == DIG_DEVICE_IDENTIFIER) {
+                tendril_hid_field_set(f, report, size, e, 0);
+            }
+        }
     }
     uint8_t request_type = TENDRIL_DIR_OUT | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_INTERFACE;
-    uint16_t value = (uint16_t)(TENDRIL_HID_FEATURE << 8 | f->report_id);
+    uint16_t value = (uint16_t)(TENDRIL_HID_FEATURE << 8 | id);
     ctrl(hid, STEP_SET_MODE, request_type, TENDRIL_HID_REQ_SET_REPORT, value, buf, hid->mode_len);
 }
 
@@ -1888,7 +1920,7 @@ static void init_step(struct tendril_work *work) {
             }
             tendril_free(hid->mode_buf, hid->mode_len);
             hid->mode_buf = NULL;
-            hid_ready(hid);
+            next_mode(hid);
             return;
         }
         default: {
