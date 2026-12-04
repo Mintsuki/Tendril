@@ -196,9 +196,11 @@ struct tendril_hid_pointer_event {
     // Steps of relative wheels: Wheel, and AC Pan.
     int32_t wheel;
     int32_t pan;
-    // Bit n is button n + 1.
+    // Bit n is button n + 1, of every button, those the report leaves out as
+    // they were.
     uint32_t buttons;
-    // x and y are valid, in [x_min, x_max] and [y_min, y_max].
+    // The report gave an absolute axis: x and y are valid, in [x_min, x_max]
+    // and [y_min, y_max], an axis it left out as it was.
     bool absolute;
     int32_t x;
     int32_t y;

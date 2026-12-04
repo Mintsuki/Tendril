@@ -193,6 +193,7 @@
 #define BUTTON_SECONDARY 2
 #define BUTTON_TERTIARY 3
 #define GD_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_GENERIC_DESKTOP, id)
+#define BUTTON_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_BUTTON, id)
 
 // BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.h, sys/dev/usb/input/ukbd.c
 // HID quirks: FreeBSD's UQ_HID_IGNORE, UQ_KBD_BOOTPROTO, and UQ_MS_VENDOR_BTN
@@ -367,6 +368,8 @@ struct tendril_hid {
     struct tendril_timer retry;
     uint8_t keys[32];
     uint8_t modifiers;
+    // The pointer's last state, buttons and absolute axes.
+    struct tendril_hid_pointer_event pointer;
     struct tendril_transfer led_xfer;
     uint8_t led_buf[16];
     bool led_busy;
@@ -443,6 +446,39 @@ static size_t button_number(const struct tendril_hid *hid, uint32_t usage) {
     }
     // END FreeBSD sys/dev/hid/hms.c
     return 0;
+}
+
+// The buttons an array field can report, as a mask.
+static uint32_t array_buttons(const struct tendril_hid *hid, const struct tendril_hid_field *f) {
+    // The usages button_number() may take for buttons: those of the Button
+    // page, and, with HQ_VENDOR_BUTTONS, some of the first vendor-defined
+    // page.
+    static const uint32_t spans[][2] = {
+        { BUTTON_USAGE(1), BUTTON_USAGE(32) },
+        { TENDRIL_HID_USAGE(PAGE_VENDOR_FIRST, 0), TENDRIL_HID_USAGE(PAGE_VENDOR_FIRST, 0xffff) }
+    };
+    size_t num_spans = (hid->quirks & HQ_VENDOR_BUTTONS) != 0 ? 2 : 1;
+    uint32_t mask = 0;
+    if (f->num_usages != 0) {
+        for (size_t i = 0; i < f->num_usages; i++) {
+            size_t n = button_number(hid, f->usages[i]);
+            if (n != 0) {
+                mask |= (uint32_t)1 << (n - 1);
+            }
+        }
+        return mask;
+    }
+    for (size_t s = 0; s < num_spans; s++) {
+        size_t first = MAX(f->usage_min, spans[s][0]);
+        size_t last = MIN(f->usage_max, spans[s][1]);
+        for (size_t usage = first; usage <= last; usage++) {
+            size_t n = button_number(hid, (uint32_t)usage);
+            if (n != 0) {
+                mask |= (uint32_t)1 << (n - 1);
+            }
+        }
+    }
+    return mask;
 }
 
 static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *data, size_t size) {
@@ -556,10 +592,17 @@ static void process_pointer(
     size_t size
 ) {
     const struct tendril_hid_report_desc *rd = hid->rd;
-    struct tendril_hid_pointer_event ev;
+    // The buttons and absolute axes the report leaves out keep their state.
+    struct tendril_hid_pointer_event ev = hid->pointer;
+    uint32_t covered = 0;
+    uint32_t pressed = 0;
     bool have = false;
 
-    memset(&ev, 0, sizeof(struct tendril_hid_pointer_event));
+    ev.dx = 0;
+    ev.dy = 0;
+    ev.wheel = 0;
+    ev.pan = 0;
+    ev.absolute = false;
     for (size_t i = 0; i < rd->num_fields; i++) {
         const struct tendril_hid_field *f = &rd->fields[i];
         if (f->type != TENDRIL_HID_INPUT || f->report_id != id
@@ -567,14 +610,19 @@ static void process_pointer(
             continue;
         }
         if ((f->flags & TENDRIL_HID_VARIABLE) == 0) {
+            uint32_t buttons = array_buttons(hid, f);
+            if (buttons == 0) {
+                continue;
+            }
+            covered |= buttons;
+            have = true;
             for (size_t e = 0; e < f->count; e++) {
                 uint32_t usage = tendril_hid_array_usage(
                     f, tendril_hid_field_get(f, data, size, e)
                 );
                 size_t n = button_number(hid, usage);
                 if (n != 0) {
-                    ev.buttons |= (uint32_t)1 << (n - 1);
-                    have = true;
+                    pressed |= (uint32_t)1 << (n - 1);
                 }
             }
             continue;
@@ -630,8 +678,9 @@ static void process_pointer(
                 default: {
                     size_t n = button_number(hid, usage);
                     if (n != 0) {
+                        covered |= (uint32_t)1 << (n - 1);
                         if (v != 0) {
-                            ev.buttons |= (uint32_t)1 << (n - 1);
+                            pressed |= (uint32_t)1 << (n - 1);
                         }
                         have = true;
                     }
@@ -640,7 +689,12 @@ static void process_pointer(
             }
         }
     }
-    if (have && hid_callbacks->pointer != NULL) {
+    if (!have) {
+        return;
+    }
+    ev.buttons = (ev.buttons & ~covered) | (pressed & covered);
+    hid->pointer = ev;
+    if (hid_callbacks->pointer != NULL) {
         hid_callbacks->pointer(hid, &ev);
     }
 }
