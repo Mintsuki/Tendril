@@ -417,6 +417,68 @@ static void sitd_out_splits(void) {
     emu_ehci_remove(&emu, hc);
 }
 
+// Interrupt splits of three low-speed devices on one TT spread over the
+// microframes, each with complete-splits enough for its data.
+static size_t reports[3];
+static bool report_failed;
+
+static void report_done(struct tendril_transfer *xfer) {
+    size_t i = (size_t)(uintptr_t)xfer->context;
+    if (xfer->status != TENDRIL_OK) {
+        report_failed = true;
+        return;
+    }
+    if (++reports[i] < 30) {
+        report_failed |= tendril_transfer_submit(xfer) != TENDRIL_OK;
+    }
+}
+
+static void split_masks(void) {
+    memset(reports, 0, sizeof(reports));
+    report_failed = false;
+    emu_ehci_init(&emu, 1);
+    model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
+    for (size_t i = 0; i < 3; i++) {
+        emu_ehci_dev_init(&devs[i], TENDRIL_SPEED_LOW);
+        emu_ehci_dev_add(&devs[i], 0, 0, 0x81, TENDRIL_ENDPOINT_XFER_INT, 8, 1);
+        model_hub_plug(&hub, i + 1, &devs[i].device);
+    }
+    emu_ehci_plug(&emu, 1, &hub.device);
+    struct tendril_hc *hc = emu_ehci_add(&emu, false, false, 0, NULL);
+    CHECK(hc != NULL);
+    if (hc == NULL) {
+        return;
+    }
+    CHECK(emu_ehci_settle(&emu, hc, 10000));
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    static struct tendril_transfer x[3];
+    for (size_t i = 0; i < 3; i++) {
+        struct tendril_device *d = h != NULL ? tendril_device_child(h, (uint8_t)(i + 1)) : NULL;
+        struct tendril_interface *intf = d != NULL ? tendril_device_find_interface(d, 0) : NULL;
+        struct tendril_endpoint *ep = NULL;
+        if (intf != NULL) {
+            ep = tendril_interface_find_endpoint(intf, TENDRIL_ENDPOINT_XFER_INT, TENDRIL_DIR_IN);
+        }
+        CHECK(ep != NULL);
+        if (ep == NULL) {
+            return;
+        }
+        tendril_transfer_init(&x[i], ep);
+        x[i].buffer = buf + 64 * i;
+        x[i].length = 8;
+        x[i].callback = report_done;
+        x[i].context = (void *)(uintptr_t)i;
+        CHECK(tendril_transfer_submit(&x[i]) == TENDRIL_OK);
+    }
+    emu_ehci_run(&emu, hc, 100);
+    CHECK(!report_failed);
+    for (size_t i = 0; i < 3; i++) {
+        CHECK(reports[i] == 30);
+    }
+    CHECK(emu.missed_splits == 0);
+    emu_ehci_remove(&emu, hc);
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
@@ -428,7 +490,8 @@ static const struct check_case cases[] = {
     { "resume_suspend_bit", resume_suspend_bit },
     { "resume_position", resume_position },
     { "iso_interrupts", iso_interrupts },
-    { "sitd_out_splits", sitd_out_splits }
+    { "sitd_out_splits", sitd_out_splits },
+    { "split_masks", split_masks }
 };
 
 int main(int argc, char **argv) {

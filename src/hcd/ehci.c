@@ -691,12 +691,12 @@ static void set_ep_fields(struct tendril_hc *hc, struct ehci_qh *qh, struct tend
     qh->ep_cap = le(cap);
 }
 
-// BEGIN FreeBSD sys/dev/usb/usb_hub.c
-// Periodic bandwidth, spread over microframes as FreeBSD's
-// sys/dev/usb/usb_hub.c (BSD-2-Clause, usb_hs_bandwidth_alloc) spreads it:
-// high-speed endpoints take the least used microframes of the bus, and split
-// interrupt transfers the less used of the two microframes their TT gives
-// them, after the four for isochronous splits.
+// BEGIN FreeBSD sys/dev/usb/usb_hub.c Periodic bandwidth, spread over
+// microframes as FreeBSD's sys/dev/usb/usb_hub.c (BSD-2-Clause,
+// usb_hs_bandwidth_alloc) spreads it: high-speed endpoints take the least used
+// microframes of the bus, and split interrupt transfers the least used of the
+// six microframes a start-split may take on their TT, which leaves the later
+// ones room for complete-splits.
 
 // The least used start from `start` to before `end` for `mask`, the latest of
 // equals.
@@ -793,9 +793,7 @@ static void schedule_intr(struct tendril_hc *hc, struct ehci_qh *qh, struct tend
             len *= 8;
         }
         qh->usage_mask = 0x01;
-        slot = best_slot(
-            tt != NULL ? tt : ehci_of(hc)->uframe_usage, FS_ISO_UFRAMES, 6, qh->usage_mask
-        );
+        slot = best_slot(tt != NULL ? tt : ehci_of(hc)->uframe_usage, 0, 6, qh->usage_mask);
         qh->smask = (uint8_t)(1 << slot);
         // Complete-splits from two microframes after the start-split to the
         // end of the frame.
