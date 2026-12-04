@@ -718,11 +718,12 @@ static void device_reset_lost(struct tendril_port *port, int status) {
     port_idle(port);
 }
 
-static void reset_failed(struct tendril_port *port, int status) {
+// `why` says what went wrong where `status` alone would not.
+static void reset_failed(struct tendril_port *port, int status, const char *why) {
     char name[32];
     LOG_WARN(
         "%s: reset failed: %s",
-        port_name(port, name, sizeof(name)), tendril_status_str(status)
+        port_name(port, name, sizeof(name)), why != NULL ? why : tendril_status_str(status)
     );
     release_slot(port);
     if (port->device_reset) {
@@ -782,7 +783,7 @@ static void reset_complete(struct tendril_port *port) {
             issue_reset(port);
             return;
         }
-        reset_failed(port, TENDRIL_ERR_IO);
+        reset_failed(port, TENDRIL_ERR_IO, "port not enabled");
         return;
     }
     port->warm = false;
@@ -792,7 +793,7 @@ static void reset_complete(struct tendril_port *port) {
 
 static void reset_status_done(struct tendril_port *port) {
     if (port->async.status != TENDRIL_OK) {
-        reset_failed(port, port->async.status);
+        reset_failed(port, port->async.status, NULL);
         return;
     }
 
@@ -823,7 +824,7 @@ static void reset_status_done(struct tendril_port *port) {
 
     if (!done) {
         if (elapsed_ms(port->reset_start) > RESET_TIMEOUT_MS) {
-            reset_failed(port, TENDRIL_ERR_TIMEOUT);
+            reset_failed(port, TENDRIL_ERR_TIMEOUT, NULL);
             return;
         }
         port_wait(port, RESET_POLL_MS);
@@ -1200,7 +1201,7 @@ static void port_work(struct tendril_work *work) {
         }
         case OP_RESET: {
             if (port->async.status != TENDRIL_OK) {
-                reset_failed(port, port->async.status);
+                reset_failed(port, port->async.status, NULL);
                 break;
             }
             port_wait(port, RESET_POLL_MS);
