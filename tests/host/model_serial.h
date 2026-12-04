@@ -61,6 +61,13 @@
 #define MODEL_SERIAL_CP2102 19
 #define MODEL_SERIAL_CP2105 20
 #define MODEL_SERIAL_CP2108 21
+#define MODEL_SERIAL_FT2233HP 22
+#define MODEL_SERIAL_FT4233HP 23
+#define MODEL_SERIAL_FT2232HP 24
+#define MODEL_SERIAL_FT4232HP 25
+#define MODEL_SERIAL_FT233HP 26
+#define MODEL_SERIAL_FT232HP 27
+#define MODEL_SERIAL_FT4232HA 28
 
 // CDC ACM layouts: the control and data interfaces as one; no Call Management
 // descriptor, one too short to read, or one naming an interface the function

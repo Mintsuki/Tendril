@@ -137,6 +137,34 @@ static bool fast_clock(int chip) {
 }
 // END FreeBSD sys/dev/usb/serial/uftdi.c
 
+// The HP chips and the FT4232HA, by their bcdDevice, as the H chips with as
+// many ports, which they work as, and any other chip as an FT232R (FTDI
+// DS_FT2233HP Version 1.8, DS_FT4233HP Version 1.4, DS_FT233HP Version 1.6,
+// and DS_FT4232HA Version 1.1).
+static int later_chip(uint16_t bcd) {
+    switch (bcd) {
+        // FT2233HP, FT2232HP
+        case 0x2800:
+        case 0x3000: {
+            return FTDI_FT2232H;
+        }
+        // FT4233HP, FT4232HP, FT4232HA
+        case 0x2900:
+        case 0x3100:
+        case 0x3600: {
+            return FTDI_FT4232H;
+        }
+        // FT233HP, FT232HP
+        case 0x3200:
+        case 0x3300: {
+            return FTDI_FT232H;
+        }
+        default: {
+            return FTDI_FT232R;
+        }
+    }
+}
+
 static uint16_t req_index(const struct tendril_serial *port, uint8_t high) {
     return (uint16_t)((uint32_t)high << 8
                     | (port->port_index & (uint32_t)0xff));
@@ -196,7 +224,7 @@ bool tendril_serial_ftdi_init(struct tendril_serial *port) {
                 LOG_WARN("serial: FTDI SIO parts are not supported");
                 return false;
             }
-            chip = FTDI_FT232R;
+            chip = later_chip(bcd);
             break;
         }
     }

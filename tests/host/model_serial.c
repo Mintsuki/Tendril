@@ -139,7 +139,14 @@ static const struct chip chips[] = {
     { MODEL_SERIAL_CH343, 0x1a86, 0x55d3, 0x0442, 1, false, false },
     { MODEL_SERIAL_CP2102, 0x10c4, 0xea60, 0x0100, 1, false, false },
     { MODEL_SERIAL_CP2105, 0x10c4, 0xea70, 0x0100, 2, false, false },
-    { MODEL_SERIAL_CP2108, 0x10c4, 0xea71, 0x0100, 4, false, false }
+    { MODEL_SERIAL_CP2108, 0x10c4, 0xea71, 0x0100, 4, false, false },
+    { MODEL_SERIAL_FT2233HP, 0x0403, 0x6040, 0x2800, 2, true, true },
+    { MODEL_SERIAL_FT4233HP, 0x0403, 0x6041, 0x2900, 4, true, true },
+    { MODEL_SERIAL_FT2232HP, 0x0403, 0x6042, 0x3000, 2, true, true },
+    { MODEL_SERIAL_FT4232HP, 0x0403, 0x6043, 0x3100, 4, true, true },
+    { MODEL_SERIAL_FT233HP, 0x0403, 0x6044, 0x3200, 1, true, true },
+    { MODEL_SERIAL_FT232HP, 0x0403, 0x6045, 0x3300, 1, true, true },
+    { MODEL_SERIAL_FT4232HA, 0x0403, 0x6048, 0x3600, 4, true, true }
 };
 
 static uint16_t get16(const uint8_t *p) {
@@ -187,7 +194,10 @@ static int kind_of(int chip) {
     if (chip <= MODEL_SERIAL_CH343) {
         return TENDRIL_SERIAL_CH34X;
     }
-    return TENDRIL_SERIAL_CP210X;
+    if (chip <= MODEL_SERIAL_CP2108) {
+        return TENDRIL_SERIAL_CP210X;
+    }
+    return TENDRIL_SERIAL_FTDI;
 }
 
 // Descriptors

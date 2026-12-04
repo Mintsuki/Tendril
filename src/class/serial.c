@@ -474,6 +474,16 @@ static const struct serial_id serial_ids[] = {
     { 0x0403, 0x6011, TENDRIL_SERIAL_FTDI, 0 }, // FTDI SERIAL_4232H
     { 0x0403, 0x6014, TENDRIL_SERIAL_FTDI, 0 }, // FTDI 232H
     { 0x0403, 0x6015, TENDRIL_SERIAL_FTDI, 0 }, // FTDI 232EX
+    // END FreeBSD sys/dev/usb/serial/uftdi.c, uplcom.c, uchcom.c, uslcom.c, sys/dev/usb/usbdevs
+    // From the datasheets of the FTDI HP chips and the FT4232HA.
+    { 0x0403, 0x6040, TENDRIL_SERIAL_FTDI, 0 }, // FTDI FT2233HP
+    { 0x0403, 0x6041, TENDRIL_SERIAL_FTDI, 0 }, // FTDI FT4233HP
+    { 0x0403, 0x6042, TENDRIL_SERIAL_FTDI, 0 }, // FTDI FT2232HP
+    { 0x0403, 0x6043, TENDRIL_SERIAL_FTDI, 0 }, // FTDI FT4232HP
+    { 0x0403, 0x6044, TENDRIL_SERIAL_FTDI, 0 }, // FTDI FT233HP
+    { 0x0403, 0x6045, TENDRIL_SERIAL_FTDI, 0 }, // FTDI FT232HP
+    { 0x0403, 0x6048, TENDRIL_SERIAL_FTDI, 0 }, // FTDI FT4232HA
+    // BEGIN FreeBSD sys/dev/usb/serial/uftdi.c, uplcom.c, uchcom.c, uslcom.c, sys/dev/usb/usbdevs
     { 0x0403, 0x8372, TENDRIL_SERIAL_FTDI, 0 }, // FTDI SERIAL_8U100AX
     { 0x0403, 0x8a98, TENDRIL_SERIAL_FTDI, 0 }, // FTDI TIAO
     { 0x0403, 0x9378, TENDRIL_SERIAL_FTDI, 0 }, // FTDI GENERIC

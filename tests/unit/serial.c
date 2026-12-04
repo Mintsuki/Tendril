@@ -1108,7 +1108,14 @@ static void ftdi_attach(void) {
         { MODEL_SERIAL_FT2232H, HS, 0xc068, 2, 115246 },
         { MODEL_SERIAL_FT4232H, HS, 0xc068, 2, 115246 },
         { MODEL_SERIAL_FT232H, HS, 0xc068, 2, 115246 },
-        { MODEL_SERIAL_FT230X, FS, 0x001a, 0, 115385 }
+        { MODEL_SERIAL_FT230X, FS, 0x001a, 0, 115385 },
+        { MODEL_SERIAL_FT2233HP, HS, 0xc068, 2, 115246 },
+        { MODEL_SERIAL_FT4233HP, HS, 0xc068, 2, 115246 },
+        { MODEL_SERIAL_FT2232HP, HS, 0xc068, 2, 115246 },
+        { MODEL_SERIAL_FT4232HP, HS, 0xc068, 2, 115246 },
+        { MODEL_SERIAL_FT233HP, HS, 0xc068, 2, 115246 },
+        { MODEL_SERIAL_FT232HP, HS, 0xc068, 2, 115246 },
+        { MODEL_SERIAL_FT4232HA, HS, 0xc068, 2, 115246 }
     };
     for (size_t c = 0; c < sizeof(chips) / sizeof(struct ftdi_chip); c++) {
         const struct ftdi_chip *chip = &chips[c];
