@@ -406,6 +406,13 @@ static size_t apple_swap(const struct tendril_hid *hid, size_t key) {
 }
 // END FreeBSD sys/dev/usb/input/ukbd.c
 
+// HID 1.11 6.2.2.5: an element of a Null State field in its null state reports
+// a value outside the logical extents, which stands for nothing.
+static bool is_null(const struct tendril_hid_field *f, int32_t value) {
+    return (f->flags & TENDRIL_HID_NULL_STATE) != 0
+        && (value < f->logical_min || value > f->logical_max);
+}
+
 // The number, from 1, of the button a usage reports, or 0.
 static size_t button_number(const struct tendril_hid *hid, uint32_t usage) {
     size_t n = usage & 0xffff;
@@ -450,10 +457,14 @@ static void process_keys(struct tendril_hid *hid, uint8_t id, const uint8_t *dat
                     continue;
                 }
                 any = true;
+                int32_t v = tendril_hid_field_get(f, data, size, e);
+                if (is_null(f, v)) {
+                    continue;
+                }
                 size_t key = apple_swap(hid, usage & 0xff);
                 bit_set(covered, key);
                 bit_set(variable, key);
-                if (tendril_hid_field_get(f, data, size, e) != 0) {
+                if (v != 0) {
                     bit_set(now, key);
                 }
             }
@@ -562,6 +573,9 @@ static void process_pointer(
         for (size_t e = 0; e < f->count; e++) {
             uint32_t usage = tendril_hid_field_usage(f, e);
             int32_t v = tendril_hid_field_get(f, data, size, e);
+            if (is_null(f, v)) {
+                continue;
+            }
             switch (usage) {
                 case GD_USAGE(0x30): {
                     if (relative) {
