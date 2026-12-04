@@ -653,6 +653,14 @@ static void reset_complete(struct tendril_port *port) {
         return;
     }
     if (!enabled(port)) {
+        // A hot reset that fails goes on as a warm reset (USB 3.2 revision
+        // 1.1, 7.4.2): a port that does not go on by itself is given one.
+        if (port->superspeed && !port->warm) {
+            port->warm = true;
+            port->reset_start = tendril_now();
+            issue_reset(port);
+            return;
+        }
         reset_failed(port, "port not enabled");
         return;
     }
