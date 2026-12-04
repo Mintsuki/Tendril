@@ -1287,9 +1287,27 @@ struct msc_cmd {
 #define LUN_CAPACITY10 3
 #define LUN_CAPACITY16 4
 #define LUN_MODE_SENSE 5
-#define LUN_IO 6
-#define LUN_IO_START 7
-#define LUN_FLUSH 8
+// START STOP UNIT for the requests' commands.
+#define LUN_IO_START 6
+
+#define IO_FREE 0
+#define IO_RUNNING 1
+// To go again: after a retryable failure, once the unit is ready, or once the
+// device holds more commands.
+#define IO_WAITING 2
+
+// A command carrying a request's blocks, or its flush: a unit has as many as
+// it may have under way.
+struct msc_io {
+    struct msc_cmd cmd;
+    struct tendril_msc_lun *lun;
+    struct tendril_msc_request *req;
+    int state;
+    bool write;
+    uint64_t lba;
+    size_t count;
+    size_t retries;
+};
 
 struct tendril_msc_lun {
     struct tendril_msc *msc;
@@ -1316,13 +1334,12 @@ struct tendril_msc_lun {
     char product[17];
     char revision[5];
     void *user;
-    // One command at a time: a probe of the medium, or a chunk of the current
-    // request.
+    // The probe of the medium, or START STOP UNIT for the requests' commands.
     struct msc_cmd cmd;
     uint8_t buf[192];
     int step;
     size_t tries;
-    bool busy;
+    bool probing;
     bool started;
     bool probe_pending;
     bool changed;
@@ -1332,8 +1349,23 @@ struct tendril_msc_lun {
     size_t old_block_size;
     uint64_t ready_deadline;
     struct tendril_timer timer;
+    // Requests not started yet, and those started, which complete in order.
     struct tendril_list requests;
-    struct tendril_msc_request *current;
+    struct tendril_list active;
+    // The started request still to be given commands, and whether a flush is
+    // active.
+    struct tendril_msc_request *issuing;
+    bool flushing;
+    // The requests' commands: one, or with UAS streams one per tag, how many
+    // the device takes at once, and how many are under way.
+    struct msc_io *ios;
+    size_t depth;
+    size_t limit;
+    size_t in_flight;
+    // The commands waiting to go again wait for the unit to become ready, or
+    // for START STOP UNIT, which is under way.
+    bool held;
+    bool starting;
     void (*check_done)(void *ctx, int status);
     void *check_ctx;
     // Reports that came during a call from the embedder and wait for
@@ -2429,7 +2461,31 @@ static int judge(const struct msc_cmd *cmd, int *st) {
 }
 
 static void lun_cmd_done(struct msc_cmd *cmd);
+static void io_cmd_done(struct msc_cmd *cmd);
 static void lun_next(struct tendril_msc_lun *lun);
+
+static void cmd_fill(
+    struct tendril_msc_lun *lun,
+    struct msc_cmd *cmd,
+    const uint8_t *cdb,
+    size_t cdb_len,
+    void *data,
+    size_t len,
+    bool in,
+    uint32_t timeout_ms
+) {
+    memset(cmd->cdb, 0, sizeof(cmd->cdb));
+    memcpy(cmd->cdb, cdb, cdb_len);
+    if (lun->msc->cmdset == CMDSET_UFI) {
+        cmd->cdb[1] = (uint8_t)(cmd->cdb[1] | lun->number << 5);
+    }
+    cmd->cdb_len = (uint8_t)cdb_len;
+    cmd->lun = lun->address;
+    cmd->in = in;
+    cmd->data = data;
+    cmd->len = len;
+    cmd->timeout_ms = timeout_ms;
+}
 
 static void lun_issue(
     struct tendril_msc_lun *lun,
@@ -2441,24 +2497,13 @@ static void lun_issue(
     bool in,
     uint32_t timeout_ms
 ) {
-    struct tendril_msc *msc = lun->msc;
     struct msc_cmd *cmd = &lun->cmd;
 
     lun->step = step;
-    memset(cmd->cdb, 0, sizeof(cmd->cdb));
-    memcpy(cmd->cdb, cdb, cdb_len);
-    if (msc->cmdset == CMDSET_UFI) {
-        cmd->cdb[1] = (uint8_t)(cmd->cdb[1] | lun->number << 5);
-    }
-    cmd->cdb_len = (uint8_t)cdb_len;
-    cmd->lun = lun->address;
-    cmd->in = in;
-    cmd->data = data;
-    cmd->len = len;
-    cmd->timeout_ms = timeout_ms;
+    cmd_fill(lun, cmd, cdb, cdb_len, data, len, in, timeout_ms);
     cmd->done = lun_cmd_done;
     cmd->ctx = lun;
-    cmd_queue(msc, cmd);
+    cmd_queue(lun->msc, cmd);
 }
 
 static bool block_device(const struct tendril_msc_lun *lun) {
@@ -2553,7 +2598,7 @@ static void copy_string(char *dst, const uint8_t *src, size_t n) {
 }
 
 static void probe_start(struct tendril_msc_lun *lun, bool initial) {
-    lun->busy = true;
+    lun->probing = true;
     lun->tries = 0;
     lun->started = false;
     lun->ready_deadline = 0;
@@ -2584,6 +2629,7 @@ static void lun_free(struct tendril_msc_lun *lun) {
     tendril_timer_cancel(msc->hc, &lun->timer);
     hc_unlock(msc->hc);
     msc->luns[lun->slot] = NULL;
+    tendril_free(lun->ios, lun->depth * sizeof(struct msc_io));
     tendril_free(lun, sizeof(struct tendril_msc_lun));
 }
 
@@ -2652,7 +2698,7 @@ static void probe_done(struct tendril_msc_lun *lun, bool present) {
                 || lun->blocks != lun->old_blocks || lun->block_size != lun->old_block_size
                 || lun->write_protected != lun->old_write_protected;
     lun->changed = false;
-    lun->busy = false;
+    lun->probing = false;
     lun->ready_deadline = 0;
 
     if (present && (changed || !lun->attached)) {
@@ -2883,146 +2929,312 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
 
 // Requests
 
-static void io_issue(struct tendril_msc_lun *lun);
-
-static void io_finish(struct tendril_msc_lun *lun, int st) {
-    struct tendril_msc_request *req = lun->current;
-    lun->current = NULL;
-    lun->busy = false;
-    req->status = st;
-    req_finish(lun->msc, req);
-    lun_next(lun);
-}
-
-// Fails the current and all queued requests, which were meant for a medium
-// that is gone.
-static void io_fail_all(struct tendril_msc_lun *lun, int st) {
-    struct tendril_list list;
-    struct tendril_msc_request *cur = lun->current;
-
-    list_init(&list);
-    while (!list_empty(&lun->requests)) {
-        struct tendril_list *node = lun->requests.next;
-        list_del(node);
-        list_add_tail(&list, node);
-    }
-    if (cur != NULL) {
-        lun->current = NULL;
-        lun->busy = false;
-        cur->status = st;
-        req_finish(lun->msc, cur);
-    }
-    while (!list_empty(&list)) {
+// Completes the requests at the head of the active list that have ended, in
+// order, once their commands are all done.
+static void io_complete(struct tendril_msc_lun *lun) {
+    while (!list_empty(&lun->active)) {
         struct tendril_msc_request *req = CONTAINER_OF(
-            list.next, struct tendril_msc_request, internal.node
+            lun->active.next, struct tendril_msc_request, internal.node
         );
+        if (!req->internal.ended || req->internal.pending != 0) {
+            return;
+        }
         list_del(&req->internal.node);
-        req->status = st;
+        if (req == lun->issuing) {
+            lun->issuing = NULL;
+        }
+        if (req->op == TENDRIL_MSC_FLUSH) {
+            lun->flushing = false;
+        }
         req_finish(lun->msc, req);
     }
 }
 
-static void io_issue(struct tendril_msc_lun *lun) {
+// Ends a request, with the status of the first failure if any; it completes
+// once its commands are done.
+static void io_end(struct tendril_msc_request *req, int st) {
+    if (!req->internal.ended) {
+        req->internal.ended = true;
+        req->status = st;
+    }
+}
+
+static void io_release(struct msc_io *io) {
+    io->state = IO_FREE;
+    io->req->internal.pending--;
+}
+
+static void io_fail(struct msc_io *io, int st) {
+    io_end(io->req, st);
+    io_release(io);
+}
+
+// Lets the commands waiting for the unit go again.
+static void io_unhold(struct tendril_msc_lun *lun) {
+    struct tendril_hc *hc = lun->msc->hc;
+
+    lun->held = false;
+    hc_lock(hc);
+    tendril_timer_cancel(hc, &lun->timer);
+    hc_unlock(hc);
+}
+
+// Whether a request still has blocks, or its flush, to give a command.
+static bool io_unissued(const struct tendril_msc_request *req) {
+    if (req->internal.ended) {
+        return false;
+    }
+    if (req->op == TENDRIL_MSC_FLUSH) {
+        return req->internal.issued == 0;
+    }
+    return req->internal.issued < req->count;
+}
+
+// Fails the requests, started or not, which were meant for a medium, or a
+// device, that is gone, but for those whose commands are all under way or
+// done: these complete as their commands do.
+static void io_fail_all(struct tendril_msc_lun *lun, int st) {
+    struct tendril_list *it;
+
+    for (size_t i = 0; i < lun->depth; i++) {
+        if (lun->ios[i].state == IO_WAITING) {
+            io_fail(&lun->ios[i], st);
+        }
+    }
+    if (lun->held) {
+        io_unhold(lun);
+    }
+    while (!list_empty(&lun->requests)) {
+        struct tendril_list *node = lun->requests.next;
+        list_del(node);
+        list_add_tail(&lun->active, node);
+    }
+    LIST_FOR_EACH(it, &lun->active) {
+        struct tendril_msc_request *req = CONTAINER_OF(
+            it, struct tendril_msc_request, internal.node
+        );
+        if (io_unissued(req)) {
+            io_end(req, st);
+        }
+    }
+    lun->issuing = NULL;
+    io_complete(lun);
+}
+
+// The request to give the next command to, starting the next one queued where
+// it may start, or NULL. A probe waits for the requests started before it, and
+// a flush, which holds back those after it, too.
+static struct tendril_msc_request *io_next_request(struct tendril_msc_lun *lun) {
     struct tendril_msc *msc = lun->msc;
-    struct tendril_msc_request *req = lun->current;
+
+    for (;;) {
+        struct tendril_msc_request *req = lun->issuing;
+        if (req != NULL && io_unissued(req)) {
+            return req;
+        }
+        lun->issuing = NULL;
+        if (lun->probing || lun->probe_pending || lun->flushing || list_empty(&lun->requests)) {
+            return NULL;
+        }
+        req = CONTAINER_OF(lun->requests.next, struct tendril_msc_request, internal.node);
+        if (req->op == TENDRIL_MSC_FLUSH && !list_empty(&lun->active)) {
+            return NULL;
+        }
+        list_del(&req->internal.node);
+        list_add_tail(&lun->active, &req->internal.node);
+        lun->issuing = req;
+        lun->ready_deadline = 0;
+        // What needs no command ends at once.
+        if (!lun->present) {
+            io_end(req, TENDRIL_ERR_NO_MEDIUM);
+        } else if (req->op != TENDRIL_MSC_FLUSH) {
+            continue;
+        } else if (lun->no_sync_cache || (msc->quirks & MQ_NO_SYNC_CACHE) != 0
+                || msc->cmdset == CMDSET_UFI || lun->write_protected) {
+            io_end(req, TENDRIL_OK);
+        } else {
+            lun->flushing = true;
+            continue;
+        }
+        io_complete(lun);
+    }
+}
+
+// Whether a command on `count` blocks from `lba` must wait for those under
+// way: the device may run them in any order, so none of them may touch blocks
+// that another writes.
+static bool io_overlaps(struct tendril_msc_lun *lun, uint64_t lba, size_t count, bool write) {
+    for (size_t i = 0; i < lun->depth; i++) {
+        const struct msc_io *io = &lun->ios[i];
+        if (io->state != IO_FREE && (write || io->write) && lba < io->lba + io->count
+         && io->lba < lba + count) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Gives a free command the request's next blocks, or its flush; false where
+// they wait for the commands under way, or the request ended instead.
+static bool io_prepare(
+    struct tendril_msc_lun *lun,
+    struct tendril_msc_request *req,
+    struct msc_io *io
+) {
+    struct tendril_msc *msc = lun->msc;
     uint8_t cdb[16] = { 0 };
 
     if (req->op == TENDRIL_MSC_FLUSH) {
-        if (!lun->present) {
-            io_finish(lun, TENDRIL_ERR_NO_MEDIUM);
-        } else if (lun->no_sync_cache || (msc->quirks & MQ_NO_SYNC_CACHE) != 0
-                || msc->cmdset == CMDSET_UFI || lun->write_protected) {
-            io_finish(lun, TENDRIL_OK);
-        } else {
-            cdb[0] = SCSI_SYNC_CACHE10;
-            lun_issue(lun, LUN_FLUSH, cdb, 10, NULL, 0, false, LONG_TIMEOUT_MS);
-        }
-        return;
-    }
-    if (!lun->present) {
-        io_finish(lun, TENDRIL_ERR_NO_MEDIUM);
-        return;
-    }
-
-    bool write = req->op == TENDRIL_MSC_WRITE;
-    size_t left = req->count - req->internal.done_blocks;
-    uint32_t n = (uint32_t)MIN((size_t)left, msc->max_bytes / lun->block_size);
-    uint64_t lba = req->lba + req->internal.done_blocks;
-    size_t len;
-    if (n == 0) {
-        n = 1;
-    }
-    if (lba + n > (uint64_t)0x100000000 && msc->cmdset == CMDSET_SCSI
-     && !msc->pad12) {
-        cdb[0] = write ? SCSI_WRITE16 : SCSI_READ16;
-        put_be64(cdb + 2, lba);
-        put_be32(cdb + 10, n);
-        len = 16;
+        cdb[0] = SCSI_SYNC_CACHE10;
+        cmd_fill(lun, &io->cmd, cdb, 10, NULL, 0, false, LONG_TIMEOUT_MS);
+        io->write = false;
+        io->lba = 0;
+        io->count = 0;
+        req->internal.issued = 1;
     } else {
-        n = MIN(n, (uint32_t)0xffff);
-        if (lba + n > (uint64_t)0x100000000) {
-            io_finish(lun, TENDRIL_ERR_INVALID);
-            return;
+        bool write = req->op == TENDRIL_MSC_WRITE;
+        size_t left = req->count - req->internal.issued;
+        uint32_t n = (uint32_t)MIN(left, msc->max_bytes / lun->block_size);
+        uint64_t lba = req->lba + req->internal.issued;
+        size_t len;
+        if (n == 0) {
+            n = 1;
         }
-        cdb[0] = write ? SCSI_WRITE10 : SCSI_READ10;
-        put_be32(cdb + 2, (uint32_t)lba);
-        put_be16(cdb + 7, (uint16_t)n);
-        len = 10;
+        if (lba + n > (uint64_t)0x100000000 && msc->cmdset == CMDSET_SCSI
+         && !msc->pad12) {
+            cdb[0] = write ? SCSI_WRITE16 : SCSI_READ16;
+            put_be64(cdb + 2, lba);
+            put_be32(cdb + 10, n);
+            len = 16;
+        } else {
+            n = MIN(n, (uint32_t)0xffff);
+            if (lba + n > (uint64_t)0x100000000) {
+                io_end(req, TENDRIL_ERR_INVALID);
+                return false;
+            }
+            cdb[0] = write ? SCSI_WRITE10 : SCSI_READ10;
+            put_be32(cdb + 2, (uint32_t)lba);
+            put_be16(cdb + 7, (uint16_t)n);
+            len = 10;
+        }
+        if (io_overlaps(lun, lba, n, write)) {
+            return false;
+        }
+        uint8_t *data = (uint8_t *)req->buffer + req->internal.issued * lun->block_size;
+        cmd_fill(
+            lun, &io->cmd, cdb, len, data, (size_t)n * lun->block_size, !write, CMD_TIMEOUT_MS
+        );
+        io->write = write;
+        io->lba = lba;
+        io->count = n;
+        req->internal.issued += n;
     }
-    req->internal.chunk = n;
-    uint8_t *data = (uint8_t *)req->buffer
-                  + (size_t)req->internal.done_blocks * lun->block_size;
-    lun_issue(lun, LUN_IO, cdb, len, data, (size_t)n * lun->block_size, !write, CMD_TIMEOUT_MS);
+    io->cmd.done = io_cmd_done;
+    io->cmd.ctx = io;
+    io->req = req;
+    io->retries = 0;
+    req->internal.pending++;
+    return true;
 }
 
-static void io_result(struct tendril_msc_lun *lun, int v, int st) {
-    struct tendril_msc_request *req = lun->current;
-    struct msc_cmd *cmd = &lun->cmd;
-    struct tendril_msc *msc = lun->msc;
-
-    if (lun->step == LUN_IO_START) {
-        io_issue(lun);
-        return;
+static struct msc_io *io_find(struct tendril_msc_lun *lun, int state) {
+    for (size_t i = 0; i < lun->depth; i++) {
+        if (lun->ios[i].state == state) {
+            return &lun->ios[i];
+        }
     }
-    if (v == V_OK && lun->step == LUN_IO && cmd->actual < cmd->len) {
+    return NULL;
+}
+
+// Gives the unit as many commands as it may have under way: those waiting to
+// go again first, then the requests' next ones, in order.
+static void io_kick(struct tendril_msc_lun *lun) {
+    while (!lun->msc->stopped && !lun->held && lun->in_flight < lun->limit) {
+        struct msc_io *io = io_find(lun, IO_WAITING);
+        if (io != NULL && io->req->internal.ended) {
+            // Its request failed meanwhile.
+            io_release(io);
+            io_complete(lun);
+            continue;
+        }
+        if (io == NULL) {
+            struct tendril_msc_request *req = io_next_request(lun);
+            if (req == NULL) {
+                return;
+            }
+            // Requests completed on the way may have run this already.
+            io = io_find(lun, IO_FREE);
+            if (lun->msc->stopped || lun->held || lun->in_flight >= lun->limit || io == NULL) {
+                return;
+            }
+            if (!io_prepare(lun, req, io)) {
+                if (!req->internal.ended) {
+                    return;
+                }
+                io_complete(lun);
+                continue;
+            }
+        }
+        io->state = IO_RUNNING;
+        lun->in_flight++;
+        cmd_queue(lun->msc, &io->cmd);
+    }
+}
+
+static void io_result(struct msc_io *io, int v, int st) {
+    struct tendril_msc_lun *lun = io->lun;
+    struct tendril_msc *msc = lun->msc;
+    struct tendril_msc_request *req = io->req;
+    struct msc_cmd *cmd = &io->cmd;
+
+    if (v == V_OK && cmd->actual < cmd->len) {
         v = V_RETRY;
         st = TENDRIL_ERR_SHORT;
     }
     switch (v) {
         case V_OK: {
             lun->ready_deadline = 0;
-            req->internal.retries = 0;
-            if (lun->step == LUN_FLUSH) {
-                io_finish(lun, TENDRIL_OK);
-                return;
+            req->internal.done_blocks += io->count;
+            if (req->op == TENDRIL_MSC_FLUSH || req->internal.done_blocks == req->count) {
+                io_end(req, TENDRIL_OK);
             }
-            req->internal.done_blocks += req->internal.chunk;
-            if (req->internal.done_blocks == req->count) {
-                io_finish(lun, TENDRIL_OK);
-            } else {
-                io_issue(lun);
-            }
+            io_release(io);
             return;
         }
         case V_RETRY: {
-            if (++req->internal.retries <= MAX_RETRIES) {
-                io_issue(lun);
+            if (++io->retries <= MAX_RETRIES) {
+                io->state = IO_WAITING;
             } else {
-                io_finish(lun, st);
+                io_fail(io, st);
             }
             return;
         }
         case V_START:
         case V_WAIT: {
+            if (cmd->scsi_status == STATUS_TASK_SET_FULL && lun->in_flight != 0) {
+                // The device holds fewer commands than the unit was given: it
+                // is given no more than it holds, and this one again once
+                // another is done.
+                lun->limit = lun->in_flight;
+                io->state = IO_WAITING;
+                return;
+            }
             if (v == V_START && (msc->quirks & MQ_NO_START_STOP) == 0
-             && ++req->internal.retries <= MAX_RETRIES) {
-                issue_start(lun, LUN_IO_START);
+             && ++io->retries <= MAX_RETRIES) {
+                io->state = IO_WAITING;
+                lun->held = true;
+                if (!lun->starting) {
+                    lun->starting = true;
+                    issue_start(lun, LUN_IO_START);
+                }
                 return;
             }
-            if (wait_ready(lun)) {
+            if (lun->held || wait_ready(lun)) {
+                io->state = IO_WAITING;
+                lun->held = true;
                 return;
             }
-            io_finish(lun, TENDRIL_ERR_TIMEOUT);
+            io_fail(io, TENDRIL_ERR_TIMEOUT);
             return;
         }
         case V_NO_MEDIUM:
@@ -3030,21 +3242,42 @@ static void io_result(struct tendril_msc_lun *lun, int v, int st) {
             // Whatever was queued was meant for the old medium.
             lun->changed = true;
             lun->probe_pending = true;
+            io_fail(io, st);
             io_fail_all(lun, st);
-            lun_next(lun);
             return;
         }
         default: {
-            if (lun->step == LUN_FLUSH && st == TENDRIL_ERR_INVALID) {
+            if (req->op == TENDRIL_MSC_FLUSH && st == TENDRIL_ERR_INVALID) {
                 lun->no_sync_cache = true;
                 st = TENDRIL_OK;
             } else if (st == TENDRIL_ERR_WRITE_PROTECTED) {
                 lun->write_protected = true;
             }
-            io_finish(lun, st);
+            io_fail(io, st);
             return;
         }
     }
+}
+
+static void io_cmd_done(struct msc_cmd *cmd) {
+    struct msc_io *io = cmd->ctx;
+    struct tendril_msc_lun *lun = io->lun;
+    int st;
+    int v = judge(cmd, &st);
+
+    lun->in_flight--;
+    if (st == TENDRIL_ERR_NO_DEVICE) {
+        // Gone, or its controller died: nothing more will run, though the
+        // disconnection may come later.
+        lun->msc->stopped = true;
+        io_fail(io, st);
+        io_fail_all(lun, st);
+        check_finish(lun, st);
+        return;
+    }
+    io_result(io, v, st);
+    io_complete(lun);
+    lun_next(lun);
 }
 
 static void lun_cmd_done(struct msc_cmd *cmd) {
@@ -3053,18 +3286,21 @@ static void lun_cmd_done(struct msc_cmd *cmd) {
     int v = judge(cmd, &st);
 
     if (st == TENDRIL_ERR_NO_DEVICE) {
-        // Gone, or its controller died: nothing more will run, though the
-        // disconnection may come later.
         lun->msc->stopped = true;
+        lun->starting = false;
         io_fail_all(lun, st);
         check_finish(lun, st);
         return;
     }
-    if (lun->step >= LUN_IO) {
-        io_result(lun, v, st);
-    } else {
-        probe_result(lun, v, st);
+    if (lun->step == LUN_IO_START) {
+        // Whatever START STOP UNIT came to, the commands waiting for it go
+        // again.
+        lun->starting = false;
+        io_unhold(lun);
+        lun_next(lun);
+        return;
     }
+    probe_result(lun, v, st);
 }
 
 static void lun_timer_work(struct tendril_work *work) {
@@ -3072,30 +3308,25 @@ static void lun_timer_work(struct tendril_work *work) {
     if (lun->msc->stopped) {
         return;
     }
-    if (lun->step >= LUN_IO) {
-        io_issue(lun);
-    } else {
+    if (lun->probing) {
         probe_test(lun);
+        return;
     }
+    // The requests' commands that waited for the unit go again.
+    lun->held = false;
+    lun_next(lun);
 }
 
 static void lun_next(struct tendril_msc_lun *lun) {
-    if (lun->busy || lun->msc->stopped) {
+    if (lun->probing || lun->msc->stopped) {
         return;
     }
-    if (lun->probe_pending) {
+    if (lun->probe_pending && list_empty(&lun->active) && !lun->starting) {
         lun->probe_pending = false;
         probe_start(lun, false);
         return;
     }
-    if (list_empty(&lun->requests)) {
-        return;
-    }
-    lun->current = CONTAINER_OF(lun->requests.next, struct tendril_msc_request, internal.node);
-    list_del(&lun->current->internal.node);
-    lun->busy = true;
-    lun->ready_deadline = 0;
-    io_issue(lun);
+    io_kick(lun);
 }
 
 // Setup
@@ -3261,7 +3492,21 @@ static void create_luns(struct tendril_msc *msc, const uint16_t *addresses, size
                     ? (uint16_t)(addresses[i] & 0x3fff)
                     : addresses[i];
         lun->mode_sense10 = msc->cmdset != CMDSET_SCSI;
+        // UAS with streams takes a command for each tag at once, the other
+        // transports one.
+        lun->depth = msc->transport == TRANSPORT_UAS && msc->streams ? msc->num_tags : 1;
+        lun->limit = lun->depth;
+        lun->ios = tendril_zalloc(lun->depth * sizeof(struct msc_io));
+        if (lun->ios == NULL) {
+            tendril_free(lun, sizeof(struct tendril_msc_lun));
+            break;
+        }
+        for (size_t j = 0; j < lun->depth; j++) {
+            lun->ios[j].lun = lun;
+            list_init(&lun->ios[j].cmd.node);
+        }
         list_init(&lun->requests);
+        list_init(&lun->active);
         list_init(&lun->cmd.node);
         tendril_timer_init(&lun->timer, lun_timer_work);
         msc->luns[i] = lun;
@@ -3864,6 +4109,7 @@ static void msc_disconnect(struct tendril_interface *intf) {
         if (lun->attached && msc_callbacks->detach != NULL) {
             msc_callbacks->detach(lun);
         }
+        tendril_free(lun->ios, lun->depth * sizeof(struct msc_io));
         tendril_free(lun, sizeof(struct tendril_msc_lun));
         msc->luns[i] = NULL;
     }
@@ -3881,11 +4127,9 @@ static bool msc_idle(struct tendril_msc *msc) {
     for (size_t i = 0; i < msc->num_luns; i++) {
         struct tendril_msc_lun *lun = msc->luns[i];
         if (lun != NULL
-         && (lun->busy
-          || lun->probe_pending
-          || lun->current != NULL
-          || !list_empty(&lun->requests)
-          || (lun->check_done != NULL && !lun->check_waiting)
+         && (lun->probing || lun->probe_pending
+          || lun->starting || !list_empty(&lun->active)
+          || !list_empty(&lun->requests) || (lun->check_done != NULL && !lun->check_waiting)
           || tendril_timer_armed(&lun->timer))) {
             return false;
         }
@@ -4031,9 +4275,10 @@ int tendril_msc_submit(struct tendril_msc_lun *lun, struct tendril_msc_request *
     }
     req->status = TENDRIL_OK;
     req->internal.lun = lun;
+    req->internal.issued = 0;
     req->internal.done_blocks = 0;
-    req->internal.chunk = 0;
-    req->internal.retries = 0;
+    req->internal.pending = 0;
+    req->internal.ended = false;
     list_add_tail(&lun->requests, &req->internal.node);
     msc->in_call++;
     lun_next(lun);

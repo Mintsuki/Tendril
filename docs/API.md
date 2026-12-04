@@ -982,7 +982,11 @@ counts, and a UAS device's those that REPORT LUNS lists, up to 16.
 - `int tendril_msc_submit(lun, struct tendril_msc_request *req)` queues a
   request: `op` (`TENDRIL_MSC_READ`, `TENDRIL_MSC_WRITE`, or
   `TENDRIL_MSC_FLUSH`), `lba`, `count` in blocks, `buffer`, `done`, and
-  `context`. Requests complete in order, through `done`. **Returns**
+  `context`. Requests complete in order, through `done`, and act as if run
+  one after another. Over UAS with streams, a unit has a command for each tag
+  under way, carrying parts of a request and of those after it, but none
+  touches blocks that another under way writes, and a flush waits for the
+  requests before it and holds back those after it. **Returns**
   `TENDRIL_OK`; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
   `TENDRIL_ERR_INVALID` for a bad `op`, no `done`, a zero `count`, a NULL
   buffer, or blocks past the end; `TENDRIL_ERR_NO_MEDIUM`; or

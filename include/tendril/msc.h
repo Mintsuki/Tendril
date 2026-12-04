@@ -81,9 +81,13 @@ void *tendril_msc_user(struct tendril_msc_lun *lun);
 struct tendril_msc_request_internal {
     struct tendril_list node;
     struct tendril_msc_lun *lun;
+    // Blocks given to commands, or 1 once a flush is, and blocks done.
+    size_t issued;
     size_t done_blocks;
-    size_t chunk;
-    size_t retries;
+    // Commands under way or waiting to go again.
+    size_t pending;
+    // No more commands are needed: done, or failed.
+    bool ended;
 };
 
 struct tendril_msc_request {
@@ -97,7 +101,8 @@ struct tendril_msc_request {
     struct tendril_msc_request_internal internal;
 };
 
-// Queues a request; requests complete in order, through `done`.
+// Queues a request; requests complete in order, through `done`, and act as if
+// run one after another, though UAS with streams runs several at once.
 int tendril_msc_submit(struct tendril_msc_lun *lun, struct tendril_msc_request *req);
 
 // Synchronous helpers, running tendril_hc_poll() until done.
