@@ -230,6 +230,8 @@
 #define SET_ADDRESS_SETTLE_MS 10
 // END FreeBSD sys/dev/usb/usb.h
 #define MAX_CONFIGS 8
+// English (United States), as a LANGID.
+#define LANGID_US_ENGLISH ((uint16_t)0x0409)
 // BEGIN FreeBSD sys/dev/usb/usb_freebsd.h
 // USB 2.0 4.1.1: at most five hubs on the way to a function. With depth
 // counting the hubs above a device, that is FreeBSD's USB_HUB_MAX_DEPTH, from
@@ -1690,7 +1692,16 @@ static void dev_step(struct tendril_device *dev) {
                 choose_and_configure(dev);
                 break;
             }
+            // US English where the device lists it, as an English-speaking
+            // user expects of one that lists several languages, and its first
+            // language otherwise.
             dev->langid = (uint16_t)(dev->buf[2] | dev->buf[3] << 8);
+            size_t end = MIN(actual, (size_t)dev->buf[0]);
+            for (size_t i = 4; i + 1 < end; i += 2) {
+                if ((dev->buf[i] | dev->buf[i + 1] << 8) == LANGID_US_ENGLISH) {
+                    dev->langid = LANGID_US_ENGLISH;
+                }
+            }
             dev->index = 0;
             next_string(dev);
             break;
@@ -2566,7 +2577,7 @@ int tendril_device_read_string(
     }
     op->out = buf;
     op->out_size = size;
-    uint16_t langid = dev->langid != 0 ? dev->langid : 0x0409;
+    uint16_t langid = dev->langid != 0 ? dev->langid : LANGID_US_ENGLISH;
     int st = tendril_control_async(
         dev, &op->xfer, TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE,
         TENDRIL_REQ_GET_DESCRIPTOR, (uint16_t)(TENDRIL_DT_STRING << 8 | index), langid,

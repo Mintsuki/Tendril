@@ -397,7 +397,8 @@ int tendril_device_set_configuration(
     void *ctx
 );
 
-// Reads string descriptor `index` as UTF-8, in the device's first language.
+// Reads string descriptor `index` as UTF-8, in US English where the device
+// lists it, and in its first language otherwise.
 int tendril_device_read_string(
     struct tendril_device *dev,
     uint8_t index,

@@ -661,8 +661,10 @@ configuration changes, and the new interfaces are offered to drivers.
 
 #### `int tendril_device_read_string(struct tendril_device *dev, uint8_t index, char *buf, size_t size, done, ctx)`
 
-Reads string descriptor `index` in the device's first language (US English if
-it lists none) into `buf` as UTF-8, NUL-terminated and cut to `size - 1` bytes.
+Reads string descriptor `index` in US English where the device lists it among
+its languages, and in its first language otherwise (US English if it lists
+none), into `buf` as UTF-8, NUL-terminated and cut to `size - 1` bytes. The
+strings read at enumeration take the same language.
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_INVALID` for index 0;
   `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_NO_MEMORY`; or an error from submitting
