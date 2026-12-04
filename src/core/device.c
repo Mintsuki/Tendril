@@ -4130,12 +4130,23 @@ static bool idle_candidate(struct tendril_device *dev) {
     return true;
 }
 
+// How long the device is to be idle before the policy suspends it: the
+// policy's time, doubled after each suspend that failed in a row, up to 64
+// times it, so that a device that cannot be suspended is not asked to be at
+// every turn.
+#define IDLE_BACKOFF_MAX 6
+
+static uint64_t idle_period(struct tendril_device *dev) {
+    size_t shift = MIN(dev->idle_failures, (size_t)IDLE_BACKOFF_MAX);
+    return (uint64_t)dev->hc->idle_ms * NS_PER_MS << shift;
+}
+
 // Lock held.
 static void idle_arm(struct tendril_device *dev) {
     struct tendril_hc *hc = dev->hc;
     if (hc->idle_ms != 0 && !dev->gone && idle_candidate(dev)
      && !tendril_timer_armed(&dev->idle_timer)) {
-        tendril_timer_arm(hc, &dev->idle_timer, (uint64_t)hc->idle_ms * NS_PER_MS);
+        tendril_timer_arm(hc, &dev->idle_timer, idle_period(dev));
     }
 }
 
@@ -4149,6 +4160,7 @@ void tendril_idle_policy(struct tendril_hc *hc) {
     LIST_FOR_EACH(it, &hc->devices) {
         struct tendril_device *dev = CONTAINER_OF(it, struct tendril_device, node);
         tendril_timer_cancel(hc, &dev->idle_timer);
+        dev->idle_failures = 0;
         if (dev->step == STEP_RUNNING) {
             dev->last_active = tendril_now();
             idle_arm(dev);
@@ -4172,7 +4184,7 @@ static void idle_work(struct tendril_work *work) {
     char name[48];
 
     hc_lock(hc);
-    uint64_t period = (uint64_t)hc->idle_ms * NS_PER_MS;
+    uint64_t period = idle_period(dev);
     // A suspend or resume under way arms the timer again once it is over.
     if (period == 0 || dev->gone || dev->suspended || dev->pm_busy || !idle_candidate(dev)) {
         hc_unlock(hc);
@@ -4194,9 +4206,10 @@ static void idle_work(struct tendril_work *work) {
         // awake, go now.
         hc_lock(hc);
         dev->idle_suspend = false;
+        dev->idle_failures++;
         tendril_transfers_unpark(dev);
         idle_release_calls(dev, TENDRIL_OK);
-        tendril_timer_arm(hc, &dev->idle_timer, period);
+        tendril_timer_arm(hc, &dev->idle_timer, idle_period(dev));
         hc_unlock(hc);
     }
 }
@@ -4230,6 +4243,12 @@ static void idle_settle(struct tendril_device *dev, int status) {
     }
     hc_lock(hc);
     if (!dev->suspended) {
+        // Awake, after a resume, or a suspend that failed, or that a transfer
+        // or a call waiting for the device cut short, which is no failure.
+        bool wanted = !list_empty(&dev->parked) || !list_empty(&dev->idle_calls);
+        if (dev->idle_suspend && status != TENDRIL_OK && !wanted) {
+            dev->idle_failures++;
+        }
         dev->idle_suspend = false;
         dev->last_active = tendril_now();
         tendril_transfers_unpark(dev);
@@ -4237,6 +4256,9 @@ static void idle_settle(struct tendril_device *dev, int status) {
         idle_arm(dev);
         hc_unlock(hc);
         return;
+    }
+    if (dev->idle_suspend && status == TENDRIL_OK) {
+        dev->idle_failures = 0;
     }
     bool wanted = dev->idle_suspend
                && (!list_empty(&dev->parked) || !list_empty(&dev->idle_calls));

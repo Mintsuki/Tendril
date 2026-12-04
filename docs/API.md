@@ -835,9 +835,11 @@ suspend off, or waits for it to finish and then for the resume.
 then on going to `done`, while `tendril_endpoint_alloc_streams()`, which
 changes only the controller's endpoints, goes ahead without resuming it. Other
 calls treat such a device as any suspended one, and `tendril_device_resume()`
-resumes it. Each controller takes a new value up at its next
-`tendril_hc_poll()`, its devices idle from then on, and it is not to be called
-while any controller's `tendril_hc_poll()` runs.
+resumes it. A suspend that fails doubles the time the device is to be idle
+before the next, up to 64 times `ms`, until one succeeds. Each controller
+takes a new value up at its next `tendril_hc_poll()`, its devices idle from
+then on, and it is not to be called while any controller's `tendril_hc_poll()`
+runs.
 
 ## Interfaces
 
