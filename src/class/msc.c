@@ -1340,6 +1340,8 @@ struct tendril_msc_lun {
     uint8_t buf[192];
     int step;
     size_t tries;
+    // READ CAPACITY's own, as TEST UNIT READY passing starts the others again.
+    size_t capacity_tries;
     bool probing;
     bool started;
     bool probe_pending;
@@ -2812,6 +2814,7 @@ static void copy_string(char *dst, const uint8_t *src, size_t n) {
 static void probe_start(struct tendril_msc_lun *lun, bool initial) {
     lun->probing = true;
     lun->tries = 0;
+    lun->capacity_tries = 0;
     lun->started = false;
     lun->ready_deadline = 0;
     lun->old_present = lun->present;
@@ -3106,7 +3109,7 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
                 lun->changed = true;
             }
             if ((v == V_RETRY || v == V_CHANGED)
-             && ++lun->tries < PROBE_TRIES) {
+             && ++lun->capacity_tries < PROBE_TRIES) {
                 probe_test(lun);
                 return;
             }

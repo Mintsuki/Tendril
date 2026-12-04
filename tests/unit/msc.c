@@ -894,6 +894,19 @@ static void sense_formats(void) {
     finish(hc, &m);
 }
 
+// READ CAPACITY failing every time, though TEST UNIT READY passes: the probe
+// gives up after PROBE_TRIES, as for TEST UNIT READY.
+static void capacity_retries(void) {
+    struct model_msc m;
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    sense_fault(&m, OP_READ_CAPACITY10, MODEL_MSC_SENSE(KEY_ABORTED, 0, 0), SIZE_MAX);
+    struct tendril_hc *hc = plug(&m);
+    CHECK(fake_hc_settle(hc, 5000));
+    CHECK(seen.attaches == 1);
+    CHECK(m.counts[OP_READ_CAPACITY10] <= 8);
+    finish(hc, &m);
+}
+
 // Requests
 
 static struct io chain_ios[3];
@@ -2409,6 +2422,7 @@ static const struct check_case cases[] = {
     { "sense_formats", sense_formats },
     { "unit_types", unit_types },
     { "few_callbacks", few_callbacks },
+    { "capacity_retries", capacity_retries },
     { "request_order", request_order },
     { "request_retries", request_retries },
     { "request_not_ready", request_not_ready },
