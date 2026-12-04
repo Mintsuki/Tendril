@@ -4018,23 +4018,21 @@ int tendril_device_suspend(
     if (dev->step != STEP_RUNNING || dev->pm_busy || dev->config_busy) {
         return TENDRIL_ERR_BUSY;
     }
-    if (dev->hub != NULL && !tendril_hub_suspend(dev->hub)) {
-        return TENDRIL_ERR_BUSY;
+    // Allocated before the drivers stop, as one resumed after a failure here
+    // would find its transfers still outstanding.
+    struct dev_op *op = op_alloc(dev, pm_work, done, ctx);
+    if (op == NULL) {
+        return TENDRIL_ERR_NO_MEMORY;
     }
-    int st;
+    int st = TENDRIL_ERR_BUSY;
+    if (dev->hub != NULL && !tendril_hub_suspend(dev->hub)) {
+        goto refused;
+    }
     if (!tendril_suspend_interfaces(dev, &st)) {
         if (dev->hub != NULL) {
             tendril_hub_resume(dev->hub);
         }
-        return st;
-    }
-    struct dev_op *op = op_alloc(dev, pm_work, done, ctx);
-    if (op == NULL) {
-        if (dev->hub != NULL) {
-            tendril_hub_resume(dev->hub);
-        }
-        tendril_resume_interfaces(dev);
-        return TENDRIL_ERR_NO_MEMORY;
+        goto refused;
     }
     tendril_timer_init(&op->timer, pm_timer_work);
     dev->pm_busy = true;
@@ -4048,6 +4046,10 @@ int tendril_device_suspend(
     tendril_queue_work(hc, &op->async.work);
     hc_unlock(hc);
     return TENDRIL_OK;
+refused:
+    op->done = NULL;
+    op_finish(op, st);
+    return st;
 }
 
 int tendril_device_resume(

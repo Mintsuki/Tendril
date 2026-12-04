@@ -34,6 +34,7 @@
 #include <tendril/tendril.h>
 #include <host/check.h>
 #include <host/fake_hc.h>
+#include <host/glue.h>
 #include <host/model.h>
 #include <host/model_hid.h>
 
@@ -258,6 +259,32 @@ static void touch_serial(void) {
     fake_hc_remove(hc);
 }
 
+static void ignore(void *ctx, int status) {
+    (void)ctx;
+    (void)status;
+}
+
+// A suspend that runs out of memory leaves the keyboard as it was.
+static void suspend_out_of_memory(void) {
+    struct model_hid kbd;
+    model_hid_init(
+        &kbd, model_hid_keyboard_desc, model_hid_keyboard_desc_size, 1, TENDRIL_SPEED_FULL
+    );
+    struct tendril_hc *hc = start(&kbd.device);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(dev != NULL && seen.attaches == 1);
+    if (dev != NULL) {
+        glue_fail_alloc(1);
+        CHECK(tendril_device_suspend(dev, false, ignore, NULL) == TENDRIL_ERR_NO_MEMORY);
+        static const uint8_t down[8] = { 0, 0, 0x04 };
+        model_hid_report(&kbd, down, sizeof(down));
+        fake_hc_run(hc, 50);
+        CHECK(seen.keys_down == 1);
+    }
+    fake_hc_remove(hc);
+    CHECK(seen.detaches == 1);
+}
+
 static void no_set_idle(void) {
     // A quirk row for the model's IDs keeps SET_IDLE from being sent.
     static const struct tendril_quirk rows[] = {
@@ -285,6 +312,7 @@ static const struct check_case cases[] = {
     { "touch_hybrid", touch_hybrid },
     { "touch_small", touch_small },
     { "touch_serial", touch_serial },
+    { "suspend_out_of_memory", suspend_out_of_memory },
     { "no_set_idle", no_set_idle }
 };
 
