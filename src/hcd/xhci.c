@@ -367,6 +367,11 @@ struct xhci_dev {
     // command completes (xHCI 1.2, 3.2.5).
     bool ctx_busy;
     struct tendril_list ctx_wait;
+    // Disable Slot, allocated with the device, so that only a dead controller
+    // keeps it from being sent.
+    struct xhci_cmd *disable_cmd;
+    // In the controller's list of slots kept enabled, whose memory stays.
+    struct tendril_list kept_node;
 };
 
 #define CTX_ADDRESS 0
@@ -428,6 +433,9 @@ struct xhci {
     // Commands on the ring, and those waiting for room on it.
     struct tendril_list cmds;
     struct tendril_list cmd_wait;
+    // Devices whose slots could not be disabled, their memory freed only with
+    // the controller's.
+    struct tendril_list kept;
     struct tendril_timer cmd_timer;
     // An abort is stopping the ring.
     bool cmd_aborting;
@@ -765,6 +773,32 @@ static bool cmd_queue(
     return true;
 }
 
+// Queues `cmd`, an allocated command that is freed once it completes, or at
+// once if the controller is dead.
+static int cmd_send(
+    struct tendril_hc *hc,
+    struct xhci_cmd *cmd,
+    uint64_t param,
+    uint32_t status,
+    uint32_t control,
+    void (*done)(struct tendril_hc *, struct xhci_cmd *, int, struct xhci_trb *),
+    struct tendril_async *async,
+    struct tendril_device *dev,
+    struct xhci_ep *xep,
+    uint32_t arg
+) {
+    cmd->done = done;
+    cmd->async = async;
+    cmd->dev = dev;
+    cmd->xep = xep;
+    cmd->arg = arg;
+    if (!cmd_queue(hc, cmd, param, status, control)) {
+        tendril_free(cmd, sizeof(struct xhci_cmd));
+        return TENDRIL_ERR_NO_DEVICE;
+    }
+    return TENDRIL_OK;
+}
+
 static int cmd_submit(
     struct tendril_hc *hc,
     uint64_t param,
@@ -780,16 +814,7 @@ static int cmd_submit(
     if (cmd == NULL) {
         return TENDRIL_ERR_NO_MEMORY;
     }
-    cmd->done = done;
-    cmd->async = async;
-    cmd->dev = dev;
-    cmd->xep = xep;
-    cmd->arg = arg;
-    if (!cmd_queue(hc, cmd, param, status, control)) {
-        tendril_free(cmd, sizeof(struct xhci_cmd));
-        return TENDRIL_ERR_NO_DEVICE;
-    }
-    return TENDRIL_OK;
+    return cmd_send(hc, cmd, param, status, control, done, async, dev, xep, arg);
 }
 
 // Queues one of an endpoint's own commands, `cmd` being the endpoint's or its
@@ -1739,8 +1764,15 @@ static void free_scratchpads(struct tendril_hc *hc) {
     x->scratch_array = NULL;
 }
 
+static void dev_free_mem(struct tendril_hc *hc, struct xhci_dev *xd);
+
 static void free_all(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
+    while (!list_empty(&x->kept)) {
+        struct xhci_dev *xd = CONTAINER_OF(x->kept.next, struct xhci_dev, kept_node);
+        list_del(&xd->kept_node);
+        dev_free_mem(hc, xd);
+    }
     free_scratchpads(hc);
     tendril_dma_free(hc, x->dcbaa, 2048);
     tendril_dma_free(hc, x->evt, EVENT_RING_TRBS * sizeof(struct xhci_trb));
@@ -1813,6 +1845,7 @@ static int xhci_start(struct tendril_hc *hc) {
     x->hc = hc;
     list_init(&x->cmds);
     list_init(&x->cmd_wait);
+    list_init(&x->kept);
     tendril_timer_init(&x->cmd_timer, cmd_timeout);
     tendril_timer_init(&x->port_timer, port_timer_work);
 
@@ -2301,7 +2334,7 @@ static void ep_free(struct tendril_hc *hc, struct xhci_ep *xep) {
     }
     free_streams(hc, xep);
     ring_free(hc, &xep->ring);
-    if (xep->ep->hcd == xep) {
+    if (xep->ep != NULL && xep->ep->hcd == xep) {
         xep->ep->hcd = NULL;
     }
     tendril_free(xep, sizeof(struct xhci_ep));
@@ -2313,6 +2346,7 @@ static void dev_free_mem(struct tendril_hc *hc, struct xhci_dev *xd) {
     }
     tendril_dma_free(hc, xd->out_ctx, 4096);
     tendril_dma_free(hc, xd->in_ctx, 4096);
+    tendril_free(xd->disable_cmd, sizeof(struct xhci_cmd));
     tendril_free(xd, sizeof(struct xhci_dev));
 }
 
@@ -2389,7 +2423,9 @@ static int xhci_device_init(
     xd->out_ctx = tendril_dma_alloc(hc, 4096, 4096, &xd->out_ctx_dma);
     xd->in_ctx = tendril_dma_alloc(hc, 4096, 4096, &xd->in_ctx_dma);
     xd->eps[1] = ep_alloc(hc, &dev->ep0, SMALL_RING_TRBS);
-    if (xd->out_ctx == NULL || xd->in_ctx == NULL || xd->eps[1] == NULL) {
+    xd->disable_cmd = tendril_zalloc(sizeof(struct xhci_cmd));
+    if (xd->out_ctx == NULL || xd->in_ctx == NULL || xd->eps[1] == NULL
+     || xd->disable_cmd == NULL) {
         dev_free_mem(hc, xd);
         return TENDRIL_ERR_NO_MEMORY;
     }
@@ -2946,11 +2982,30 @@ static void disable_slot_done(
     struct tendril_device *dev = cmd->dev;
     struct xhci_dev *xd = xdev(dev);
     (void)ev;
-    (void)code;
     x->devs[xd->slot] = NULL;
-    x->dcbaa[xd->slot] = 0;
     dev->hcd = NULL;
-    dev_free_mem(hc, xd);
+    if (code == CC_SUCCESS) {
+        x->dcbaa[xd->slot] = 0;
+        dev_free_mem(hc, xd);
+    } else {
+        // Aborted, or refused, the command left the slot enabled, and its
+        // contexts and rings the controller's (xHCI 1.2, 4.6.1.2).
+        LOG_WARN(
+            "xHCI: Disable Slot failed with code %u, slot %u left enabled",
+            (unsigned int)code, (unsigned int)xd->slot
+        );
+        // The device's own structures go, and the slot's memory stays.
+        for (size_t i = 0; i < 32; i++) {
+            struct xhci_ep *xep = xd->eps[i];
+            if (xep != NULL) {
+                if (xep->ep->hcd == xep) {
+                    xep->ep->hcd = NULL;
+                }
+                xep->ep = NULL;
+            }
+        }
+        list_add_tail(&x->kept, &xd->kept_node);
+    }
     tendril_async_complete(hc, cmd->async, TENDRIL_OK);
 }
 
@@ -2967,10 +3022,14 @@ static void xhci_device_free(
         return;
     }
     ctx_fail(hc, xd, TENDRIL_ERR_NO_DEVICE);
+    // The slot's memory is freed once Disable Slot has completed, after the
+    // commands queued before it, which may still use the device.
     if (xd->slot != 0 && !hc->dead) {
-        int st = cmd_submit(
-            hc, 0, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(xd->slot), disable_slot_done, async,
-            dev, NULL, 0
+        struct xhci_cmd *cmd = xd->disable_cmd;
+        xd->disable_cmd = NULL;
+        int st = cmd_send(
+            hc, cmd, 0, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(xd->slot), disable_slot_done,
+            async, dev, NULL, 0
         );
         if (st == TENDRIL_OK) {
             return;
