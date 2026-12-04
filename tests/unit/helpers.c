@@ -79,6 +79,8 @@ static void unsigned_numbers(void) {
     CHECK(formats("7 8 9", "%zu %ju %tu", (size_t)7, (uintmax_t)8, (ptrdiff_t)9));
     CHECK(formats("10 ff FF", "%o %x %X", 8, 255, 255));
     CHECK(formats("0xff 0XFF 0", "%#x %#X %#x", 255, 255, 0));
+    // Only hex takes a prefix, and a precision of nothing is 0.
+    CHECK(formats("10|5|", "%#o|%.d|%.d", 8, 5, 0));
     CHECK(formats("0x1234", "%p", (void *)(uintptr_t)0x1234));
     CHECK(formats("   7|7   |007", "%*d|%*d|%.*d", 4, 7, -4, 7, 3, 7));
 }
@@ -88,6 +90,7 @@ static void characters_and_strings(void) {
     CHECK(formats("(null)|ab|   ab|ab   |", "%s|%.2s|%5s|%-5s|", NULL, "abc", "ab", "ab"));
     CHECK(formats("% %y", "%% %y"));
     CHECK(formats("abc", "abc%"));
+    CHECK(formats("abc", "abc%."));
     char buf[4];
     // What does not fit is cut off, the length still counting it, and a buffer
     // of no size is left alone.
@@ -170,6 +173,14 @@ static void dma_pools(void) {
     // fails.
     tendril_dma_pool_init(&pool, &hc, 8192, 64);
     CHECK(tendril_dma_pool_alloc(&pool, &dma) == NULL);
+    // Blocks smaller than the free list's links, or aligned on less than 8
+    // bytes, take up those links' room, at 8 bytes at least.
+    tendril_dma_pool_init(&pool, &hc, 4, 2);
+    CHECK(pool.size >= sizeof(void *) && pool.size % 8 == 0);
+    uint8_t *small = tendril_dma_pool_alloc(&pool, &dma);
+    CHECK(small != NULL && ((uintptr_t)small & 7) == 0);
+    tendril_dma_pool_free(&pool, small, dma);
+    tendril_dma_pool_destroy(&pool);
     tendril_dma_pool_init(&pool, &hc, 64, 64);
     glue_fail_alloc(1);
     CHECK(tendril_dma_pool_alloc(&pool, &dma) == NULL);
@@ -371,6 +382,10 @@ static void work_and_timers(void) {
     fake_hc_run(hc, 10);
     timer_hc = hc;
     ran = 0;
+    // A timer never set up, zeroed as its structure was allocated, is idle.
+    struct tendril_timer zeroed;
+    memset(&zeroed, 0, sizeof(struct tendril_timer));
+    CHECK(!tendril_timer_armed(&zeroed));
     struct tendril_work work;
     tendril_work_init(&work, count_work);
     hc_lock(hc);
@@ -410,6 +425,15 @@ static void root_hub_calls(void) {
         tendril_roothub_powered(hc, (uint8_t)port, 50);
         tendril_roothub_reconnect(hc, (uint8_t)port, 50);
     }
+    // A port with a wait running or a request to take is not idle.
+    struct tendril_port *port = &hc->root.ports[0];
+    CHECK(tendril_port_idle(port));
+    tendril_timer_arm(hc, &port->timer, 1000);
+    CHECK(!tendril_port_idle(port));
+    tendril_timer_cancel(hc, &port->timer);
+    port->pm_request = PORT_PM_SUSPEND;
+    CHECK(!tendril_port_idle(port));
+    port->pm_request = PORT_PM_NONE;
     hc_unlock(hc);
     // Held, and waiting for a device, the ports are not ready for a while.
     CHECK(!tendril_hc_ready(hc));

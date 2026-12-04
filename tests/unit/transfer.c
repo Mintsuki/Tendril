@@ -374,6 +374,11 @@ static void bounced(void) {
         glue_map_fail(2);
         big[0] = 0x55;
         CHECK(run(out, big, 2 * 4096, 0) == TENDRIL_OK && g.sink[0] == 0x55);
+        // A piece after the first that does not start a page, its mapping
+        // moved, as an IOMMU may move it.
+        glue_map_shift(2);
+        big[0] = 0x5a;
+        CHECK(run(out, big, 2 * 4096, 0) == TENDRIL_OK && g.sink[0] == 0x5a);
         glue_map_split(0);
     }
     fake_hc_remove(hc);
@@ -443,6 +448,10 @@ static void refused(void) {
         glue_fail_alloc(1);
         CHECK(run(out, big, 64, 0) == TENDRIL_ERR_NO_MEMORY);
         CHECK(run(out, big, 64, 0) == TENDRIL_OK);
+        // A bounce asked for of a buffer bounced already.
+        glue_map_fail(1);
+        fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_BOUNCE, false);
+        CHECK(run(out, big, 64, 0) == TENDRIL_ERR_NO_MEMORY);
     }
     fake_hc_remove(hc);
 }
@@ -530,6 +539,66 @@ static void short_out(void) {
         CHECK(tendril_transfer_run(&xfer) == TENDRIL_OK && xfer.actual == 10);
         xfer.flags = TENDRIL_XFER_SHORT_NOT_OK;
         CHECK(tendril_transfer_run(&xfer) == TENDRIL_ERR_SHORT);
+        g.out_take = SIZE_MAX;
+        CHECK(tendril_transfer_run(&xfer) == TENDRIL_OK && xfer.actual == 64);
+    }
+    fake_hc_remove(hc);
+}
+
+// A transfer by bus address on a controller that reaches all memory, and
+// transfers submitted again while they are cancelled, or done with their
+// completions yet to run.
+static struct tendril_transfer pair[2];
+static int resubmitted;
+
+static void resubmit_other(struct tendril_transfer *xfer) {
+    *(bool *)xfer->context = true;
+    resubmitted = tendril_transfer_submit(&pair[1]);
+}
+
+static void resubmissions(void) {
+    struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
+    struct tendril_endpoint *out = endpoint(hc, 0, 0x02);
+    struct tendril_endpoint *in = endpoint(hc, 0, 0x81);
+    if (out != NULL && in != NULL) {
+        uint64_t dma;
+        uint8_t *mem = tendril_glue_dma_alloc(NULL, 64, 64, false, &dma);
+        if (mem != NULL) {
+            memset(mem, 0x4d, 64);
+            struct tendril_transfer xfer;
+            tendril_transfer_init(&xfer, out);
+            xfer.flags = TENDRIL_XFER_DMA;
+            xfer.dma = dma;
+            xfer.length = 64;
+            CHECK(tendril_transfer_run(&xfer) == TENDRIL_OK && g.sink[0] == 0x4d);
+            tendril_glue_dma_free(NULL, mem, 64);
+        }
+        g.hold = true;
+        bool done[] = { false, false };
+        for (size_t i = 0; i < 2; i++) {
+            tendril_transfer_init(&pair[i], in);
+            pair[i].buffer = big + i * 64;
+            pair[i].length = 64;
+            pair[i].callback = transfer_done;
+            pair[i].context = &done[i];
+        }
+        CHECK(tendril_transfer_submit(&pair[0]) == TENDRIL_OK);
+        tendril_transfer_cancel(&pair[0]);
+        CHECK(tendril_transfer_submit(&pair[0]) == TENDRIL_ERR_BUSY);
+        CHECK(fake_hc_run_until(hc, flag_set, &done[0], 1000));
+        CHECK(pair[0].status == TENDRIL_ERR_CANCELLED);
+        // Both complete at once: the first one's callback finds the second
+        // done, its callback not yet run.
+        done[0] = false;
+        pair[0].callback = resubmit_other;
+        resubmitted = TENDRIL_OK;
+        CHECK(tendril_transfer_submit(&pair[0]) == TENDRIL_OK);
+        CHECK(tendril_transfer_submit(&pair[1]) == TENDRIL_OK);
+        fake_hc_run(hc, 5);
+        g.hold = false;
+        CHECK(fake_hc_run_until(hc, flag_set, &done[1], 1000) && done[0]);
+        CHECK(resubmitted == TENDRIL_ERR_BUSY);
+        CHECK(pair[0].status == TENDRIL_OK && pair[1].status == TENDRIL_OK);
     }
     fake_hc_remove(hc);
 }
@@ -572,6 +641,32 @@ static void parked(void) {
         CHECK(fake_hc_run_until(hc, flag_set, &a_done, 1000));
         CHECK(a.status == TENDRIL_ERR_NO_DEVICE);
         tendril_device_unref(dev);
+    }
+    fake_hc_remove(hc);
+}
+
+// The controller fails as a reset starts: the reset ends, and the transfer
+// waiting for it fails.
+static void parked_dead(void) {
+    struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    struct tendril_endpoint *in = endpoint(hc, 0, 0x81);
+    if (dev != NULL && in != NULL) {
+        bool done = false;
+        struct tendril_transfer xfer;
+        tendril_transfer_init(&xfer, in);
+        xfer.buffer = big;
+        xfer.length = 64;
+        xfer.callback = transfer_done;
+        xfer.context = &done;
+        struct op op = { false, 0 };
+        CHECK(tendril_device_reset(dev, op_done, &op) == TENDRIL_OK);
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        fake_hc_fail(hc);
+        CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_NO_DEVICE);
+        CHECK(fake_hc_run_until(hc, flag_set, &done, 1000));
+        CHECK(xfer.status == TENDRIL_ERR_NO_DEVICE);
+        CHECK(fake_hc_settle(hc, 5000) && tendril_hc_port_device(hc, 1) != NULL);
     }
     fake_hc_remove(hc);
 }
@@ -702,7 +797,9 @@ static const struct check_case cases[] = {
     { "refused", refused },
     { "invalid", invalid },
     { "short_out", short_out },
+    { "resubmissions", resubmissions },
     { "parked", parked },
+    { "parked_dead", parked_dead },
     { "parked_refused", parked_refused },
     { "endpoint_failed", endpoint_failed },
     { "translator", translator }

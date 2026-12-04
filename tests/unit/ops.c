@@ -387,6 +387,18 @@ static void halt_waits(void) {
     CHECK(tendril_endpoint_clear_halt(in, op_done, &op) == TENDRIL_OK);
     fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_IO, false);
     CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_IO);
+    // Two behind the halt, retired together: the clear waits for the last.
+    CHECK(finish(hc, &op, tendril_endpoint_clear_halt(in, op_done, &op)) == TENDRIL_OK);
+    loop.device.halted |= model_halt_bit(0x81);
+    struct tendril_transfer third;
+    bool third_done;
+    submit(&first, in, &first_done);
+    submit(&second, in, &second_done);
+    submit(&third, in, &third_done);
+    CHECK(fake_hc_run_until(hc, flag_set, &first_done, 1000));
+    CHECK(tendril_endpoint_clear_halt(in, op_done, &op) == TENDRIL_OK);
+    CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_OK);
+    CHECK(second.status == TENDRIL_ERR_HALTED && third.status == TENDRIL_ERR_HALTED);
     fake_hc_remove(hc);
 }
 // Configuration changes
