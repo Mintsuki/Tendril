@@ -43,7 +43,8 @@ name, version, and section.
 ## Devices and chipsets
 
 - Silicon Labs AN571, Revision 0.4 (CP210x).
-- FTDI AN232B-04, Version 1.1, and AN_120, Version 1.2.
+- FTDI AN232B-04, Version 1.1, and AN_120, Version 1.2; the FT232R, FT2232D,
+  and FT232H datasheets, Versions 2.16, 2.05, and 2.0.
 - WCH CH340DS1, Version 3D, CH341DS1, Version 3C, and CH343DS1, Version 2.0
   (CH34x).
 - Intel 82371AB (PIIX4) datasheet 290562; Intel 9 Series Chipset Family PCH

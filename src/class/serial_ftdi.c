@@ -328,6 +328,13 @@ void tendril_serial_ftdi_line(struct tendril_serial *port, struct serial_op *op)
     uint32_t divisor;
     uint16_t data;
 
+    // The UARTs take 7 or 8 data bits and 1 or 2 stop bits (the features of
+    // FTDI's DS_FT232R version 2.16, DS_FT2232D version 2.05, and DS_FT232H
+    // version 2.0).
+    if (port->config.data_bits < 7 || port->config.stop_bits == TENDRIL_SERIAL_STOP_1_5) {
+        op->status = TENDRIL_ERR_UNSUPPORTED;
+        return;
+    }
     if (!encode_baud(port->chip, port->config.baud, &divisor)
      || !data_value(port, &data)) {
         op->status = TENDRIL_ERR_INVALID;
