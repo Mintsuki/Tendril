@@ -562,6 +562,13 @@ static void evaluate(struct tendril_port *port) {
         port->attempts = 0;
         port->restarts = 0;
         port->config_failed = false;
+        // The indicator shown for a device given up on goes back to the hub's
+        // own, and the port is looked at again.
+        if (port->amber) {
+            port->kick = true;
+            set_indicator(port, INDICATOR_AUTOMATIC);
+            return;
+        }
     } else if (!port->superspeed && (changes & TENDRIL_PORT_STAT_C_ENABLE) != 0 && !enabled(port)
             && port->state == PORT_ATTACHED && port->device != NULL) {
         // BEGIN FreeBSD sys/dev/usb/usb_hub.c (and the condition above)
@@ -649,18 +656,6 @@ static void evaluate(struct tendril_port *port) {
             }
             port_wait(port, DEBOUNCE_STEP_MS);
             return;
-        }
-        case PORT_DISABLED: {
-            if (!conn) {
-                port->state = PORT_IDLE;
-                // The indicator shown for the device given up on goes back to
-                // the hub's own.
-                if (port->amber) {
-                    set_indicator(port, INDICATOR_AUTOMATIC);
-                    return;
-                }
-            }
-            break;
         }
         case PORT_SUSPENDED: {
             if (port->device != NULL && link_active(port)) {
