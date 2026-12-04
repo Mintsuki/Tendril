@@ -660,6 +660,19 @@ static uint32_t pointer_buttons(struct tendril_hid *hid) {
     return buttons;
 }
 
+// a + b, held within int32_t, which the relative elements of one report may
+// sum past.
+static int32_t add_relative(int32_t a, int32_t b) {
+    int64_t sum = (int64_t)a + b;
+    if (sum > INT32_MAX) {
+        return INT32_MAX;
+    }
+    if (sum < INT32_MIN) {
+        return INT32_MIN;
+    }
+    return (int32_t)sum;
+}
+
 static void process_pointer(
     struct tendril_hid *hid,
     uint8_t id,
@@ -716,7 +729,7 @@ static void process_pointer(
             switch (usage) {
                 case GD_USAGE(0x30): {
                     if (relative) {
-                        ev.dx += v;
+                        ev.dx = add_relative(ev.dx, v);
                     } else {
                         ev.absolute = true;
                         ev.x = v;
@@ -728,7 +741,7 @@ static void process_pointer(
                 }
                 case GD_USAGE(0x31): {
                     if (relative) {
-                        ev.dy += v;
+                        ev.dy = add_relative(ev.dy, v);
                     } else {
                         ev.absolute = true;
                         ev.y = v;
@@ -742,14 +755,14 @@ static void process_pointer(
                 // than a change, which is all a scroll takes.
                 case GD_USAGE(0x38): {
                     if (relative) {
-                        ev.wheel += v;
+                        ev.wheel = add_relative(ev.wheel, v);
                         have = true;
                     }
                     break;
                 }
                 case TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_CONSUMER, 0x238): {
                     if (relative) {
-                        ev.pan += v;
+                        ev.pan = add_relative(ev.pan, v);
                         have = true;
                     }
                     break;

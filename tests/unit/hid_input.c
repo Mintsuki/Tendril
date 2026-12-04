@@ -517,6 +517,27 @@ static void relative_pointer(void) {
     CHECK(seen.pointers == 3 && seen.pointer.buttons == 0);
 }
 
+// Relative elements of a report that sum past the range of an event's axis
+// give its limit.
+static void relative_sums(void) {
+    static const uint8_t desc[] = {
+        USAGE_PAGE(1), USAGE(2), COLLECTION(APPLICATION),
+        // Logical Minimum and Maximum of 4 bytes: INT32_MIN and INT32_MAX.
+        USAGE(0x30), USAGE(0x30), 0x17, 0x00, 0x00, 0x00, 0x80, 0x27, 0xff, 0xff, 0xff, 0x7f,
+        REPORT_SIZE(32), REPORT_COUNT(2), INPUT(RELATIVE),
+        END_COLLECTION
+    };
+    struct model_hid m;
+    struct tendril_hc *hc = start_desc(&m, desc, sizeof(desc), &all);
+    static const uint8_t right[] = { 0xff, 0xff, 0xff, 0x7f, 0xff, 0xff, 0xff, 0x7f };
+    static const uint8_t left[] = { 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80 };
+    send(hc, &m, right, sizeof(right));
+    CHECK(seen.pointers == 1 && seen.pointer.dx == INT32_MAX);
+    send(hc, &m, left, sizeof(left));
+    CHECK(seen.pointers == 2 && seen.pointer.dx == INT32_MIN);
+    unplug(hc);
+}
+
 // An absolute pointer: its buttons in an array, beside an array of other
 // usages, and an axis in its null state left as it was.
 static void absolute_pointer(void) {
@@ -1442,6 +1463,7 @@ static const struct check_case cases[] = {
     { "without_callbacks", without_callbacks },
     { "game_controllers", game_controllers },
     { "relative_pointer", relative_pointer },
+    { "relative_sums", relative_sums },
     { "absolute_pointer", absolute_pointer },
     { "vendor_buttons", vendor_buttons },
     { "button_arrays", button_arrays },
