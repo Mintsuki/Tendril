@@ -68,9 +68,10 @@
 #define LOCAL_DELIMITER 0xa
 
 #define MAX_STACK 8
-#define MAX_COLLECTIONS 16
+#define MAX_DEPTH 16
 #define MAX_RANGES 256
 #define MAX_FIELDS 1024
+#define MAX_COLLECTIONS 1024
 #define MAX_EXPANDED 2048
 // Reports beyond 64 KiB are taken as a broken descriptor.
 #define MAX_REPORT_BITS ((uint32_t)65536 * 8)
@@ -109,13 +110,14 @@ struct parser {
     bool page_declared;
     bool delimiter;
     bool delimiter_used;
-    uint32_t collections[MAX_COLLECTIONS];
-    int collection_types[MAX_COLLECTIONS];
-    // Collections open, which may be more than MAX_COLLECTIONS keeps.
+    // The collections open, as indices into rd->collections, of which there
+    // may be more than MAX_DEPTH keeps.
+    size_t open[MAX_DEPTH];
     size_t depth;
     struct tendril_hid_report_desc *rd;
     size_t cap_fields;
     size_t cap_reports;
+    size_t cap_collections;
 };
 
 static bool grow(void **array, size_t *cap, size_t count, size_t elem) {
@@ -214,13 +216,47 @@ static uint32_t first_usage(struct parser *p) {
     return p->num_ranges != 0 ? p->ranges[0].min : 0;
 }
 
+// The innermost collection open, as an index into rd->collections, or
+// SIZE_MAX.
+static size_t innermost(struct parser *p) {
+    if (p->depth == 0) {
+        return SIZE_MAX;
+    }
+    return p->open[MIN(p->depth, (size_t)MAX_DEPTH) - 1];
+}
+
 static uint32_t application(struct parser *p) {
-    for (size_t i = MIN(p->depth, (size_t)MAX_COLLECTIONS); i-- > 0; ) {
-        if (p->collection_types[i] == 0x01) {
-            return p->collections[i];
+    for (size_t i = MIN(p->depth, (size_t)MAX_DEPTH); i-- > 0; ) {
+        const struct tendril_hid_collection *c = &p->rd->collections[p->open[i]];
+        if (c->type == 0x01) {
+            return c->usage;
         }
     }
     return 0;
+}
+
+static int add_collection(struct parser *p, uint8_t type) {
+    struct tendril_hid_report_desc *rd = p->rd;
+    if (rd->num_collections >= MAX_COLLECTIONS) {
+        return TENDRIL_ERR_NO_MEMORY;
+    }
+    bool grown = grow(
+        (void **)&rd->collections, &p->cap_collections, rd->num_collections,
+        sizeof(struct tendril_hid_collection)
+    );
+    if (!grown) {
+        return TENDRIL_ERR_NO_MEMORY;
+    }
+    struct tendril_hid_collection *c = &rd->collections[rd->num_collections];
+    c->type = type;
+    c->usage = first_usage(p);
+    c->parent = innermost(p);
+    if (p->depth < MAX_DEPTH) {
+        p->open[p->depth] = rd->num_collections;
+    }
+    p->depth++;
+    rd->num_collections++;
+    return TENDRIL_OK;
 }
 
 static int add_field(struct parser *p, int type, uint32_t flags) {
@@ -284,6 +320,7 @@ static int add_field(struct parser *p, int type, uint32_t flags) {
     f->unit_exponent = g->unit_exponent;
     f->unit = g->unit;
     f->application = application(p);
+    f->collection = innermost(p);
     r->bits += bits;
 
     if (p->num_ranges == 1) {
@@ -339,6 +376,7 @@ void tendril_hid_free(struct tendril_hid_report_desc *rd) {
     }
     tendril_free(rd->fields, rd->num_fields * sizeof(struct tendril_hid_field));
     tendril_free(rd->reports, rd->num_reports * sizeof(struct tendril_hid_report_info));
+    tendril_free(rd->collections, rd->num_collections * sizeof(struct tendril_hid_collection));
     tendril_free(rd, sizeof(struct tendril_hid_report_desc));
 }
 
@@ -395,11 +433,7 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
                     break;
                 }
                 case MAIN_COLLECTION: {
-                    if (p->depth < MAX_COLLECTIONS) {
-                        p->collections[p->depth] = first_usage(p);
-                        p->collection_types[p->depth] = (uint8_t)v;
-                    }
-                    p->depth++;
+                    st = add_collection(p, (uint8_t)v);
                     break;
                 }
                 case MAIN_END_COLLECTION: {
@@ -555,12 +589,19 @@ int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_repor
             sizeof(struct tendril_hid_report_info)
         );
     }
+    if (st == TENDRIL_OK) {
+        st = trim(
+            (void **)&rd->collections, p->cap_collections, rd->num_collections,
+            sizeof(struct tendril_hid_collection)
+        );
+    }
     if (st != TENDRIL_OK) {
         for (size_t f = 0; f < rd->num_fields; f++) {
             tendril_free(rd->fields[f].usages, rd->fields[f].num_usages * sizeof(uint32_t));
         }
         tendril_free(rd->fields, p->cap_fields * sizeof(struct tendril_hid_field));
         tendril_free(rd->reports, p->cap_reports * sizeof(struct tendril_hid_report_info));
+        tendril_free(rd->collections, p->cap_collections * sizeof(struct tendril_hid_collection));
         tendril_free(rd, sizeof(struct tendril_hid_report_desc));
         tendril_free(p, sizeof(struct parser));
         return st;

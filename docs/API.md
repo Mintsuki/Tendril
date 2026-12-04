@@ -177,7 +177,7 @@ General purpose memory, aligned for any object.
   fails with `TENDRIL_ERR_NO_MEMORY`, unless it can do without: enumeration
   leaves a device's strings out, and a transfer is bounced instead of mapped in
   many runs. It need not be zeroed.
-- Sizes range from a few bytes to 88 KiB, for the fields the HID parser finds
+- Sizes range from a few bytes to 96 KiB, for the fields the HID parser finds
   in the longest report descriptors it takes, and go beyond that only for a
   transfer whose buffer maps in thousands of runs, which needs a list of them.
 
@@ -988,7 +988,7 @@ The report descriptor parser also works on its own:
 
 | Function | Does |
 | -------- | ---- |
-| `int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_report_desc **out)` | Parses a report descriptor into `*out`. **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_MEMORY`, also past 1024 fields; or `TENDRIL_ERR_PROTOCOL` for a report over 64 KiB, a Report ID of 0 or above 255, or a descriptor that describes no report |
+| `int tendril_hid_parse(const uint8_t *desc, size_t size, struct tendril_hid_report_desc **out)` | Parses a report descriptor into `*out`. **Returns** `TENDRIL_OK`; `TENDRIL_ERR_NO_MEMORY`, also past 1024 fields or 1024 collections; or `TENDRIL_ERR_PROTOCOL` for a report over 64 KiB, a Report ID of 0 or above 255, or a descriptor that describes no report |
 | `void tendril_hid_free(struct tendril_hid_report_desc *rd)` | Frees what `tendril_hid_parse()` made |
 | `size_t tendril_hid_report_size(rd, int type, uint8_t id)` | The size in bytes of a report, without its report ID byte |
 | `uint32_t tendril_hid_extract(data, size, size_t bit_offset, size_t bit_size)`, `void tendril_hid_insert(data, size, bit_offset, bit_size, uint32_t value)` | Reads or writes a bit field of a report |

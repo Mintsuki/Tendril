@@ -112,6 +112,9 @@ struct tendril_hid_field {
     uint32_t unit;
     // Usage of the enclosing application collection.
     uint32_t application;
+    // The innermost collection enclosing the field, as an index into the
+    // descriptor's collections, or SIZE_MAX if there is none.
+    size_t collection;
     // The field's usages: usages[0] to usages[num_usages - 1] if num_usages is
     // not 0, else usage_min to usage_max. A variable field's element i has the
     // i-th, the last repeating, and an array field's value v selects the one
@@ -121,6 +124,16 @@ struct tendril_hid_field {
     uint32_t usage_max;
     uint32_t *usages;
     size_t num_usages;
+};
+
+struct tendril_hid_collection {
+    // HID 1.11 6.2.2.6: 0 for physical, 1 for application, 2 for logical, and
+    // so on.
+    uint8_t type;
+    uint32_t usage;
+    // The enclosing collection, as an index into the descriptor's collections,
+    // or SIZE_MAX if there is none.
+    size_t parent;
 };
 
 struct tendril_hid_report_info {
@@ -134,6 +147,9 @@ struct tendril_hid_report_desc {
     size_t num_fields;
     struct tendril_hid_report_info *reports;
     size_t num_reports;
+    // In the order they open in the descriptor.
+    struct tendril_hid_collection *collections;
+    size_t num_collections;
     // Reports start with a report ID byte.
     bool numbered;
 };
