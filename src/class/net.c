@@ -138,6 +138,7 @@
 
 #define CTRL_TIMEOUT_MS 5000
 #define TX_TIMEOUT_MS 5000
+#define MAX_WAITING_FRAMES 64
 #define ECM_RX_XFERS 8
 #define ECM_TX_XFERS 8
 #define NCM_RX_XFERS 2
@@ -2177,6 +2178,19 @@ static void tx_done(struct tendril_transfer *xfer) {
     frames_complete(net, &completed);
 }
 
+// How many frames wait for a transfer, up to MAX_WAITING_FRAMES.
+static size_t frames_waiting(struct tendril_net *net) {
+    struct tendril_list *it;
+    size_t count = 0;
+
+    LIST_FOR_EACH(it, &net->frames) {
+        if (++count == MAX_WAITING_FRAMES) {
+            break;
+        }
+    }
+    return count;
+}
+
 int tendril_net_send(
     struct tendril_net *net,
     const void *frame,
@@ -2191,6 +2205,11 @@ int tendril_net_send(
     }
     if (frame == NULL || len < ETH_HEADER_LEN || len > net->max_frame) {
         return TENDRIL_ERR_INVALID;
+    }
+    // A function that takes frames slower than they come, or none, would
+    // otherwise leave the queue to grow without limit.
+    if (frames_waiting(net) == MAX_WAITING_FRAMES) {
+        return TENDRIL_ERR_BUSY;
     }
     entry = tendril_zalloc(sizeof(struct net_frame));
     if (entry == NULL) {

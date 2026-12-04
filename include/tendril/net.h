@@ -74,7 +74,8 @@ void tendril_net_register(const struct tendril_net_callbacks *callbacks);
 // Queues a frame, which must stay valid until `done`; frames go out in order.
 // While the device is suspended, frames wait for it to resume. A frame the
 // adapter has not taken 5 seconds after it began going out fails with
-// TENDRIL_ERR_TIMEOUT.
+// TENDRIL_ERR_TIMEOUT. TENDRIL_ERR_BUSY while 64 frames already wait to go
+// out.
 int tendril_net_send(
     struct tendril_net *net,
     const void *frame,

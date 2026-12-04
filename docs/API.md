@@ -1057,7 +1057,8 @@ interface, and call management over it, are found the way it finds them.
   notification endpoint).
 - `int tendril_net_send(net, frame, len, done, ctx)` queues a frame.
   **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_INVALID`
-  (shorter than 14 bytes or longer than `tendril_net_max_frame()`), or
+  (shorter than 14 bytes or longer than `tendril_net_max_frame()`),
+  `TENDRIL_ERR_BUSY` (64 frames already wait to go out), or
   `TENDRIL_ERR_NO_MEMORY`. Frames go out in order; while the device is
   suspended, they wait for it to resume. A frame the adapter has not taken 5
   seconds after it began going out completes with `TENDRIL_ERR_TIMEOUT`. RNDIS
