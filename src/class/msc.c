@@ -313,8 +313,8 @@
 #define TYPE_NONE 0x1f
 
 // BEGIN SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
-// UAS information units and pipe usage IDs, as SerenityOS's Structures.h has
-// them.
+// UAS information units, task management functions, and pipe usage IDs, as
+// SerenityOS's Structures.h has them.
 #define IU_COMMAND 0x01
 #define IU_SENSE 0x03
 #define IU_RESPONSE 0x04
@@ -322,6 +322,7 @@
 #define IU_READ_READY 0x06
 #define IU_WRITE_READY 0x07
 #define TM_ABORT_TASK 0x01
+#define TM_LOGICAL_UNIT_RESET 0x08
 #define RC_TM_COMPLETE 0x00
 #define RC_TM_SUCCEEDED 0x08
 #define DT_PIPE_USAGE 0x24
@@ -1439,12 +1440,19 @@ struct tendril_msc {
     size_t num_tags;
     size_t next_tag;
     // Tags in use, including those of failed commands that wait for an ABORT
-    // TASK.
+    // TASK, and the command of each tag under way.
     uint64_t tag_busy;
     uint64_t abort_mask;
     uint16_t abort_lun[MAX_TAGS + 1];
+    struct msc_cmd *tag_cmds[MAX_TAGS + 1];
     size_t in_flight;
+    // A LOGICAL UNIT RESET is due for unit reset_lun, or the device is being
+    // reset, which holds new commands back.
+    bool lun_reset;
+    uint16_t reset_lun;
+    bool resetting;
     uint16_t tm_tag;
+    uint8_t tm_function;
     uint16_t tm_target;
     bool tm_busy;
     bool tm_ok;
@@ -2079,10 +2087,14 @@ static void uas_complete(struct tendril_msc *msc, struct msc_cmd *cmd) {
         st = TENDRIL_ERR_PROTOCOL;
     }
     msc->in_flight--;
+    msc->tag_cmds[tag] = NULL;
     if (st == TENDRIL_OK) {
         msc->tag_busy &= ~((uint64_t)1 << tag);
     } else if (st == TENDRIL_ERR_NO_DEVICE) {
         msc->stopped = true;
+        msc->tag_busy &= ~((uint64_t)1 << tag);
+    } else if (st == TENDRIL_ERR_RESET) {
+        // The reset of its unit, or of the device, ended the command.
         msc->tag_busy &= ~((uint64_t)1 << tag);
     } else {
         // The device may still hold the command; the tag waits for an ABORT
@@ -2234,6 +2246,7 @@ static void uas_submit(struct tendril_msc *msc, struct msc_cmd *cmd, size_t tag)
     cmd->failed = TENDRIL_OK;
     cmd->strays = 0;
     msc->in_flight++;
+    msc->tag_cmds[tag] = cmd;
 
     memset(iu, 0, sizeof(cmd->iu));
     // BEGIN SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
@@ -2283,6 +2296,9 @@ static size_t uas_alloc_tag(struct tendril_msc *msc) {
 static void uas_kick(struct tendril_msc *msc) {
     uas_tm_kick(msc);
     while (!list_empty(&msc->queue) && !msc->stopped) {
+        if (msc->lun_reset || msc->resetting) {
+            break;
+        }
         // Without streams the status pipe is shared, so commands go one at a
         // time.
         if (!msc->streams && (msc->in_flight != 0 || msc->tm_busy)) {
@@ -2298,18 +2314,76 @@ static void uas_kick(struct tendril_msc *msc) {
     }
 }
 
-static void uas_tm_finish(struct tendril_msc *msc) {
-    uint64_t bit = (uint64_t)1 << msc->tm_target;
+// A unit that keeps a task it was told to abort is reset, which ends its other
+// commands too: those under way are called off now.
+static void uas_lun_reset(struct tendril_msc *msc, uint16_t lun) {
+    LOG_WARN("MSC: UAS ABORT TASK failed, resetting logical unit %u", lun);
+    msc->lun_reset = true;
+    msc->reset_lun = lun;
+    for (size_t tag = 1; tag <= msc->num_tags; tag++) {
+        struct msc_cmd *cmd = msc->tag_cmds[tag];
+        if (cmd != NULL && cmd->lun == lun) {
+            uas_fail(cmd, TENDRIL_ERR_RESET);
+        }
+    }
+}
+
+// The device reset ended every task, those waiting for an ABORT TASK included;
+// a device the reset does not bring back is given up on.
+static void uas_reset_done(void *ctx, int st) {
+    struct tendril_msc *msc = ctx;
 
     msc->tm_busy = false;
-    if (msc->tm_ok) {
-        msc->abort_mask &= ~bit;
-        msc->tag_busy &= ~bit;
-    } else if (!msc->stopped) {
-        LOG_ERROR("MSC: UAS ABORT TASK failed, giving up on the device");
+    msc->resetting = false;
+    msc->lun_reset = false;
+    msc->tag_busy &= ~msc->abort_mask;
+    msc->abort_mask = 0;
+    if (st == TENDRIL_ERR_NO_DEVICE) {
+        msc->stopped = true;
+    } else if (st != TENDRIL_OK) {
+        LOG_ERROR(
+            "MSC: device reset failed (%s), giving up on the device",
+            tendril_status_str(st)
+        );
         msc->broken = true;
-        msc->abort_mask = 0;
         fail_queue(msc, TENDRIL_ERR_IO);
+    }
+    transport_kick(msc);
+}
+
+static void uas_tm_finish(struct tendril_msc *msc) {
+    msc->tm_busy = false;
+    if (msc->stopped) {
+        transport_kick(msc);
+        return;
+    }
+    if (msc->tm_function == TM_ABORT_TASK) {
+        uint64_t bit = (uint64_t)1 << msc->tm_target;
+        if (msc->tm_ok) {
+            msc->abort_mask &= ~bit;
+            msc->tag_busy &= ~bit;
+        } else {
+            uas_lun_reset(msc, msc->abort_lun[msc->tm_target]);
+        }
+    } else if (msc->tm_ok) {
+        // Every task of the unit is gone, those waiting for an ABORT TASK too.
+        msc->lun_reset = false;
+        for (size_t tag = 1; tag <= msc->num_tags; tag++) {
+            uint64_t bit = (uint64_t)1 << tag;
+            if ((msc->abort_mask & bit) != 0 && msc->abort_lun[tag] == msc->reset_lun) {
+                msc->abort_mask &= ~bit;
+                msc->tag_busy &= ~bit;
+            }
+        }
+    } else {
+        LOG_WARN("MSC: UAS LOGICAL UNIT RESET failed, resetting the device");
+        msc->tm_busy = true;
+        msc->resetting = true;
+        int st = tendril_device_reset(msc->dev, uas_reset_done, msc);
+        if (st != TENDRIL_OK) {
+            uas_reset_done(msc, st);
+        }
+        return;
     }
     transport_kick(msc);
 }
@@ -2321,6 +2395,10 @@ static void uas_tm_done(struct tendril_transfer *xfer) {
     msc->tm_pending--;
     if (st == TENDRIL_ERR_NO_DEVICE) {
         msc->stopped = true;
+    }
+    // A reset of the device under the function ended every task it was for.
+    if (st == TENDRIL_ERR_RESET) {
+        msc->tm_ok = true;
     }
     if (xfer == &msc->tm_status) {
         const uint8_t *iu = msc->tm_buf;
@@ -2346,19 +2424,33 @@ static void uas_tm_done(struct tendril_transfer *xfer) {
 }
 
 static void uas_tm_kick(struct tendril_msc *msc) {
-    if (msc->tm_busy || msc->abort_mask == 0 || msc->stopped || msc->broken) {
+    if (msc->tm_busy || (msc->abort_mask == 0 && !msc->lun_reset) || msc->stopped
+     || msc->broken) {
         return;
     }
     if (!msc->streams && msc->in_flight != 0) {
         return;
     }
-    size_t target = 0;
-    while ((msc->abort_mask & ((uint64_t)1 << target)) == 0) {
-        target++;
+    // A LOGICAL UNIT RESET due comes first, the ABORT TASKs of other units
+    // after it.
+    uint16_t lun;
+    if (msc->lun_reset) {
+        lun = msc->reset_lun;
+        msc->tm_function = TM_LOGICAL_UNIT_RESET;
+        msc->tm_target = 0;
+        LOG_DEBUG("MSC: resetting UAS logical unit %u", lun);
+    } else {
+        size_t target = 0;
+        while ((msc->abort_mask & ((uint64_t)1 << target)) == 0) {
+            target++;
+        }
+        lun = msc->abort_lun[target];
+        msc->tm_function = TM_ABORT_TASK;
+        msc->tm_target = (uint16_t)target;
+        LOG_DEBUG("MSC: aborting UAS tag %zu", target);
     }
     uint8_t *iu = msc->tm_iu;
 
-    msc->tm_target = (uint16_t)target;
     msc->tm_busy = true;
     msc->tm_ok = false;
     msc->tm_pending = 0;
@@ -2367,11 +2459,10 @@ static void uas_tm_kick(struct tendril_msc *msc) {
     // BEGIN SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
     iu[0] = IU_TASK_MGMT;
     put_be16(iu + 2, msc->tm_tag);
-    iu[4] = TM_ABORT_TASK;
-    put_be16(iu + 6, (uint16_t)target);
-    put_be16(iu + 8, msc->abort_lun[target]);
+    iu[4] = msc->tm_function;
+    put_be16(iu + 6, msc->tm_target);
+    put_be16(iu + 8, lun);
     // END SerenityOS Kernel/Devices/Storage/USB/UAS/Structures.h
-    LOG_DEBUG("MSC: aborting UAS tag %zu", target);
 
     struct tendril_transfer *xfer = &msc->tm_status;
     tendril_transfer_init(xfer, msc->status_ep);

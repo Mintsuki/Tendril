@@ -1251,8 +1251,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## SerenityOS: `Kernel/Devices/Storage/USB/UAS/Structures.h`
 
-Commit `7af126f893a9241482a6f22405055343c2800338`. UAS information unit layouts
-and pipe usage IDs (`src/class/msc.c`).
+Commit `7af126f893a9241482a6f22405055343c2800338`. UAS information unit
+layouts, task management functions, and pipe usage IDs (`src/class/msc.c`).
 
 ```text
 Copyright (c) 2024, Leon Albrecht <leon.a@serenityos.org>

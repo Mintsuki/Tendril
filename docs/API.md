@@ -405,7 +405,7 @@ are macros used with `int` too.
 | `TENDRIL_ERR_SUSPENDED` | The device is suspended |
 | `TENDRIL_ERR_NO_POWER` | The port cannot supply the current the configuration draws |
 | `TENDRIL_ERR_HALTED` | The endpoint halted: the transfer was queued behind one that halted it, or submitted before the halt was cleared (see [halts](#halts)) |
-| `TENDRIL_ERR_RESET` | The device was reset under the transfer (`tendril_device_reset()`) |
+| `TENDRIL_ERR_RESET` | The device was reset under the transfer (`tendril_device_reset()`), or a mass storage command's logical unit under the command |
 
 ## Controllers
 
@@ -1125,9 +1125,12 @@ counts, and a UAS device's those that REPORT LUNS lists, up to 16.
   to come back in their other mode.
 - A transport error is followed by reset recovery (Bulk-Only 1.0 section
   5.3.4), or CBI's command block reset (CBI 1.1 section 2.2), and the bulk
-  pipes' halts cleared. Where one of those requests fails, the device is reset
-  with `tendril_device_reset()`; a device it takes away is enumerated anew, and
-  one whose reset fails otherwise is given up on, its requests failing with
+  pipes' halts cleared, the device being reset with `tendril_device_reset()`
+  where one of those requests fails. Over UAS, a command that failed gets ABORT
+  TASK, and where that fails, its logical unit gets LOGICAL UNIT RESET, which
+  ends the unit's other commands too, the device being reset where that fails
+  as well. A device its reset takes away is enumerated anew, and one whose
+  reset fails otherwise is given up on, its requests failing with
   `TENDRIL_ERR_IO`.
 - `int tendril_msc_submit(lun, struct tendril_msc_request *req)` queues a
   request: `op` (`TENDRIL_MSC_READ`, `TENDRIL_MSC_WRITE`, or
