@@ -1728,6 +1728,9 @@ static void dev_step(struct tendril_device *dev) {
                 dev->bos = tendril_glue_alloc(actual);
                 if (dev->bos != NULL) {
                     memcpy(dev->bos, dev->buf, actual);
+                    // Keep wTotalLength consistent with what was read.
+                    struct tendril_bos_descriptor *bd = (void *)dev->bos;
+                    bd->total_length = tendril_le16((uint16_t)actual);
                     dev->bos_size = actual;
                 }
             }

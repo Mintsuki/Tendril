@@ -315,8 +315,8 @@ static void configurations(void) {
 }
 
 // A BOS read where bcdUSB is 2.01 or later: refused, cut short, of the wrong
-// type, too short by its own length, or refused whole; with strings left out
-// by a quirk.
+// type, too short by its own length, refused whole, or cut short whole, then
+// kept as read; with strings left out by a quirk.
 static void bos_reads(void) {
     struct tendril_hc *hc = add();
     if (hc == NULL) {
@@ -331,7 +331,7 @@ static void bos_reads(void) {
     static const uint8_t tiny[] = {
         5, TENDRIL_DT_BOS, 3, 0, 1
     };
-    for (size_t i = 0; i < 7; i++) {
+    for (size_t i = 0; i < 8; i++) {
         plain_init(TENDRIL_SPEED_HIGH);
         device_desc[2] = 0x01;
         memcpy(bos, bos_desc, sizeof(bos_desc));
@@ -364,12 +364,18 @@ static void bos_reads(void) {
                 reply(&plain, 0x0f00, 1, wrong, sizeof(wrong))->skip = 1;
                 break;
             }
+            case 7: {
+                reply(&plain, 0x0f00, 1, bos_desc, 8)->skip = 1;
+                break;
+            }
             default: {
                 break;
             }
         }
         struct tendril_device *dev = plug(hc);
-        CHECK(dev != NULL && (tendril_device_bos(dev) != NULL) == (i == 0));
+        const struct tendril_bos_descriptor *bd = dev != NULL ? tendril_device_bos(dev) : NULL;
+        CHECK(dev != NULL && (bd != NULL) == (i == 0 || i == 7));
+        CHECK(bd == NULL || tendril_le16(bd->total_length) == (i == 0 ? 12 : 8));
         CHECK(dev != NULL && tendril_device_product(dev) != NULL);
         unplug(hc);
     }
