@@ -885,6 +885,9 @@ static bool decode_string(
         if (c >= 0xd800 && c < 0xdc00 && i + 1 < units) {
             uint32_t lo = (uint32_t)buf[4 + i * 2]
                         | (uint32_t)buf[5 + i * 2] << 8;
+            if (swap) {
+                lo = ((lo & 0xff) << 8) | (lo >> 8);
+            }
             if (lo >= 0xdc00 && lo < 0xe000) {
                 c = 0x10000 + ((c - 0xd800) << 10) + (lo - 0xdc00);
                 i++;
