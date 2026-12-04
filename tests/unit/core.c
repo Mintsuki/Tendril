@@ -31,6 +31,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <tendril/spec.h>
 #include <tendril/tendril.h>
@@ -591,6 +592,39 @@ static void names(void) {
     }
 }
 
+// A hub with the loopback device behind it, plugged in, then out, with the
+// `n`th allocation failing.
+static void hub_story(size_t n) {
+    static struct model_hub hub;
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    model_hub_plug(&hub, 2, &loop.device);
+    glue_fail_alloc(n);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    fake_hc_settle(hc, 3000);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    fake_hc_settle(hc, 1000);
+    fake_hc_remove(hc);
+}
+
+static void allocation_failures(void) {
+    hub_story(0);
+    size_t total = glue_allocations();
+    CHECK(glue_outstanding() == 0 && total > 10);
+    for (size_t n = 1; n <= total; n++) {
+        glue_reset();
+        hub_story(n);
+        if (!CHECK(glue_outstanding() == 0)) {
+            printf("allocation %zu of %zu failing leaks\n", n, total);
+        }
+    }
+}
+
 static const struct check_case cases[] = {
     { "strings", strings },
     { "configurations", configurations },
@@ -608,7 +642,8 @@ static const struct check_case cases[] = {
     { "quirks", quirks },
     { "references", references },
     { "controller_failure", controller_failure },
-    { "names", names }
+    { "names", names },
+    { "allocation_failures", allocation_failures }
 };
 
 int main(int argc, char **argv) {

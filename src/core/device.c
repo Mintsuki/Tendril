@@ -691,11 +691,11 @@ static void get_descriptor(
     size_t length
 ) {
     dev->step = step;
-    dev->op_busy = true;
     if (!ensure_buf(dev, length)) {
         enum_fail(dev, TENDRIL_ERR_NO_MEMORY, "buffer allocation");
         return;
     }
+    dev->op_busy = true;
     int st = tendril_control_async(
         dev, &dev->xfer, TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE,
         TENDRIL_REQ_GET_DESCRIPTOR, (uint16_t)(type << 8 | index), langid,
