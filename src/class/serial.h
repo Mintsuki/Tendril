@@ -84,6 +84,11 @@ struct serial_op {
     void (*after)(struct tendril_serial *port, struct serial_op *op, size_t index, int status);
     void (*done)(void *ctx, int status);
     void *ctx;
+    // A change of the line, which puts the old one back where it fails, but
+    // where another change was asked for since, which sets the whole line.
+    bool sets_line;
+    uint32_t line_seq;
+    struct tendril_serial_config old_line;
 };
 
 struct serial_write {
@@ -122,7 +127,9 @@ struct tendril_serial {
     // Requests and writes wait while suspended; nothing is received.
     bool suspended;
     uint32_t status;
+    // The line as the operations queued leave it, and the changes asked for.
     struct tendril_serial_config config;
+    uint32_t line_seq;
     bool dtr;
     bool rts;
     bool in_break;

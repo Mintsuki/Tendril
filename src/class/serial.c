@@ -1738,6 +1738,9 @@ static void done_later(struct tendril_serial *port) {
 }
 
 static void op_finish(struct tendril_serial *port, struct serial_op *op) {
+    if (op->sets_line && op->status != TENDRIL_OK && op->line_seq == port->line_seq) {
+        port->config = op->old_line;
+    }
     if (port->in_call != 0) {
         list_add_tail(&port->done_ops, &op->node);
         done_later(port);
@@ -3067,9 +3070,13 @@ int tendril_serial_configure(
         // Leaving handshake mode, RTS goes back to what was asked for.
         cp_lines(port, op);
     }
+    op->sets_line = true;
+    op->old_line = old;
+    op->line_seq = ++port->line_seq;
     int st = op_queue_call(port, op);
     if (st != TENDRIL_OK) {
         port->config = old;
+        port->line_seq--;
     }
     return st;
 }

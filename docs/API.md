@@ -1259,7 +1259,9 @@ interface, and call management over it, are found the way it finds them.
   0250h), whose line control OpenBSD's `sys/dev/usb/uchcom.c` (BSD-2-Clause)
   leaves alone too, or a break on a CDC ACM device that does not support
   SendBreak), or `TENDRIL_ERR_NO_MEMORY`. A configuration is refused before
-  anything is sent, leaving the line as it was. A CDC ACM function that does
+  anything is sent, leaving the line as it was; one whose requests fail once
+  sent leaves the line the driver goes on from as it was, though the adapter
+  may have taken some of them. A CDC ACM function that does
   not list the line requests (bmCapabilities D1 of its Abstract Control
   Management descriptor clear) may stall them, as one that drives no real line
   does: such a stall counts as success. Writes go out in order, and their data
