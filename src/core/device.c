@@ -387,6 +387,7 @@ struct tendril_device *tendril_device_alloc(
     dev->active_config = SIZE_MAX;
     list_init(&dev->node);
     list_init(&dev->parked);
+    list_init(&dev->idle_calls);
     tendril_async_init(&dev->async, dev_async_work);
     tendril_timer_init(&dev->timer, dev_timer_work);
     tendril_timer_init(&dev->idle_timer, idle_work);
@@ -1951,6 +1952,8 @@ static void cancel_all(struct tendril_device *dev, int status, bool include_ep0)
     }
 }
 
+static void idle_release_calls(struct tendril_device *dev, int status);
+
 void tendril_device_disconnect(struct tendril_device *dev) {
     struct tendril_hc *hc = dev->hc;
 
@@ -1964,6 +1967,7 @@ void tendril_device_disconnect(struct tendril_device *dev) {
 
     hc_lock(hc);
     cancel_all(dev, TENDRIL_ERR_NO_DEVICE, true);
+    idle_release_calls(dev, TENDRIL_ERR_NO_DEVICE);
     tendril_timer_cancel(hc, &dev->idle_timer);
     bool waiting_timer = list_linked(&dev->timer.node)
                       || list_linked(&dev->timer.work.node);
@@ -2266,6 +2270,8 @@ struct dev_op {
     uint64_t deadline;
     int result;
     uint8_t buf[256];
+    // A call waiting for a device the idle policy suspended, in idle_calls.
+    struct tendril_list idle_node;
 };
 
 static void config_work(struct tendril_work *work);
@@ -2332,6 +2338,73 @@ static size_t pending_on_interface(struct tendril_interface *intf) {
         n += intf->endpoints[e].clearing ? 1 : 0;
     }
     return n;
+}
+
+// Calls waiting for a device the idle policy suspended, which go once it is
+// awake again, as transfers do.
+#define IDLE_SET_CONFIGURATION 0
+#define IDLE_SET_ALT 1
+#define IDLE_RESET 2
+
+static void idle_call_work(struct tendril_work *work) {
+    struct dev_op *op = CONTAINER_OF(work, struct dev_op, async.work);
+    struct tendril_device *dev = op->dev;
+    int st = dev->gone ? TENDRIL_ERR_NO_DEVICE : op->async.status;
+
+    if (st == TENDRIL_OK) {
+        switch (op->step) {
+            case IDLE_SET_CONFIGURATION: {
+                st = tendril_device_set_configuration(dev, op->value, op->done, op->ctx);
+                break;
+            }
+            case IDLE_SET_ALT: {
+                st = tendril_interface_set_alt(op->intf, op->value, op->done, op->ctx);
+                break;
+            }
+            default: {
+                st = tendril_device_reset(dev, op->done, op->ctx);
+                break;
+            }
+        }
+        // Under way, the call reports to `done` itself.
+        if (st == TENDRIL_OK) {
+            op->done = NULL;
+        }
+    }
+    op_finish(op, st);
+}
+
+// Queues a call for once the device is awake, and wakes it.
+static int idle_defer(
+    struct tendril_device *dev,
+    int kind,
+    struct tendril_interface *intf,
+    uint8_t value,
+    void (*done)(void *ctx, int status),
+    void *ctx
+) {
+    struct dev_op *op = op_alloc(dev, idle_call_work, done, ctx);
+    if (op == NULL) {
+        return TENDRIL_ERR_NO_MEMORY;
+    }
+    op->step = kind;
+    op->intf = intf;
+    op->value = value;
+    hc_lock(dev->hc);
+    list_add_tail(&dev->idle_calls, &op->idle_node);
+    hc_unlock(dev->hc);
+    tendril_device_idle_wake(dev);
+    return TENDRIL_OK;
+}
+
+// Lets the waiting calls go, or fail with `status`; lock held.
+static void idle_release_calls(struct tendril_device *dev, int status) {
+    while (!list_empty(&dev->idle_calls)) {
+        struct dev_op *op = CONTAINER_OF(dev->idle_calls.next, struct dev_op, idle_node);
+        list_del(&op->idle_node);
+        op->async.status = status;
+        tendril_queue_work(dev->hc, &op->async.work);
+    }
 }
 
 // Alternate settings
@@ -2558,6 +2631,9 @@ int tendril_interface_set_alt(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
+    if (dev->idle_suspend) {
+        return idle_defer(dev, IDLE_SET_ALT, intf, alt, done, ctx);
+    }
     if (dev->suspended) {
         return TENDRIL_ERR_SUSPENDED;
     }
@@ -2769,7 +2845,9 @@ int tendril_endpoint_alloc_streams(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    if (dev->suspended) {
+    // The streams are the controller's, which a device the idle policy
+    // suspended is given without waking it, its controller running.
+    if (dev->suspended && (!dev->idle_suspend || hc->suspended)) {
         return TENDRIL_ERR_SUSPENDED;
     }
     if (dev->config_busy || dev->pm_busy) {
@@ -3053,11 +3131,7 @@ int tendril_device_set_configuration(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    if (dev->suspended) {
-        return TENDRIL_ERR_SUSPENDED;
-    }
-    if (dev->step != STEP_RUNNING || dev->hub != NULL || dev->config_busy
-     || dev->pm_busy) {
+    if (dev->step != STEP_RUNNING || dev->hub != NULL) {
         return TENDRIL_ERR_BUSY;
     }
     // Checked now, as the change starts by tearing the current configuration
@@ -3068,6 +3142,15 @@ int tendril_device_set_configuration(
     }
     if (index != SIZE_MAX && !power_ok(dev, index)) {
         return TENDRIL_ERR_NO_POWER;
+    }
+    if (dev->idle_suspend) {
+        return idle_defer(dev, IDLE_SET_CONFIGURATION, NULL, value, done, ctx);
+    }
+    if (dev->suspended) {
+        return TENDRIL_ERR_SUSPENDED;
+    }
+    if (dev->config_busy || dev->pm_busy) {
+        return TENDRIL_ERR_BUSY;
     }
     struct dev_op *op = op_alloc(dev, config_work, done, ctx);
     if (op == NULL) {
@@ -3544,15 +3627,21 @@ int tendril_device_reset(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    if (dev->suspended) {
-        return TENDRIL_ERR_SUSPENDED;
-    }
-    if (dev->step != STEP_RUNNING || dev->config_busy || dev->pm_busy) {
-        return TENDRIL_ERR_BUSY;
-    }
     // A hub's reset would take the devices behind it away.
     if (is_hub(dev)) {
         return TENDRIL_ERR_UNSUPPORTED;
+    }
+    if (dev->step != STEP_RUNNING) {
+        return TENDRIL_ERR_BUSY;
+    }
+    if (dev->idle_suspend) {
+        return idle_defer(dev, IDLE_RESET, NULL, 0, done, ctx);
+    }
+    if (dev->suspended) {
+        return TENDRIL_ERR_SUSPENDED;
+    }
+    if (dev->config_busy || dev->pm_busy) {
+        return TENDRIL_ERR_BUSY;
     }
     struct dev_op *op = op_alloc(dev, reset_work, done, ctx);
     if (op == NULL) {
@@ -3730,10 +3819,11 @@ static void pm_step(struct dev_op *op) {
     switch (op->step) {
         case PM_SUSPEND_WAIT: {
             // The drivers' transfers drain; this operation counts too. A
-            // transfer submitted to a device the idle policy suspends calls
-            // the suspend off.
+            // transfer submitted to a device the idle policy suspends, or a
+            // call that waits for it, calls the suspend off.
             hc_lock(hc);
-            bool wanted = dev->idle_suspend && !list_empty(&dev->parked);
+            bool wanted = dev->idle_suspend
+                       && (!list_empty(&dev->parked) || !list_empty(&dev->idle_calls));
             bool busy = dev->pending > 1;
             bool waiting = !wanted && busy && tendril_now() < op->deadline;
             if (waiting) {
@@ -4105,6 +4195,7 @@ static void idle_work(struct tendril_work *work) {
         hc_lock(hc);
         dev->idle_suspend = false;
         tendril_transfers_unpark(dev);
+        idle_release_calls(dev, TENDRIL_OK);
         tendril_timer_arm(hc, &dev->idle_timer, period);
         hc_unlock(hc);
     }
@@ -4118,11 +4209,12 @@ void tendril_device_idle_wake(struct tendril_device *dev) {
         return;
     }
     dev_name(dev, name, sizeof(name));
-    LOG_DEBUG("%s: resuming for a transfer", name);
+    LOG_DEBUG("%s: resuming for a transfer or a call", name);
     int st = tendril_device_resume(dev, NULL, NULL);
     if (st != TENDRIL_OK) {
         hc_lock(hc);
         idle_fail_parked(dev, st);
+        idle_release_calls(dev, st);
         hc_unlock(hc);
     }
 }
@@ -4141,13 +4233,16 @@ static void idle_settle(struct tendril_device *dev, int status) {
         dev->idle_suspend = false;
         dev->last_active = tendril_now();
         tendril_transfers_unpark(dev);
+        idle_release_calls(dev, TENDRIL_OK);
         idle_arm(dev);
         hc_unlock(hc);
         return;
     }
-    bool wanted = dev->idle_suspend && !list_empty(&dev->parked);
+    bool wanted = dev->idle_suspend
+               && (!list_empty(&dev->parked) || !list_empty(&dev->idle_calls));
     if (wanted && status != TENDRIL_OK) {
         idle_fail_parked(dev, status);
+        idle_release_calls(dev, status);
     }
     hc_unlock(hc);
     if (wanted && status == TENDRIL_OK) {

@@ -487,10 +487,13 @@ struct tendril_device {
     struct tendril_list parked;
     // The idle policy: when the device last had a transfer, the timer that
     // looks at that, and whether the policy suspends it, or suspended it, the
-    // transfers submitted meanwhile waiting in `parked` for it to be awake.
+    // transfers submitted meanwhile waiting in `parked` for it to be awake,
+    // and the configuration changes, alternate settings, and resets asked for
+    // in `idle_calls`.
     uint64_t last_active;
     struct tendril_timer idle_timer;
     bool idle_suspend;
+    struct tendril_list idle_calls;
     // Power management: the link is suspended, or an operation is changing
     // that.
     bool suspended;

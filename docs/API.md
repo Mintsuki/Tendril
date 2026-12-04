@@ -829,8 +829,12 @@ transfer for `ms` milliseconds. The next transfer submitted to it, on any of
 its endpoints, resumes it, its suspended hubs first, and waits for the resume
 rather than failing with `TENDRIL_ERR_SUSPENDED`, then goes, or fails with the
 resume's error. One submitted while the device is being suspended calls the
-suspend off, or waits for it to finish and then for the resume. Other calls
-treat such a device as any suspended one, and `tendril_device_resume()`
+suspend off, or waits for it to finish and then for the resume.
+`tendril_device_set_configuration()`, `tendril_interface_set_alt()`, and
+`tendril_device_reset()` resume it and wait the same way, their errors from
+then on going to `done`, while `tendril_endpoint_alloc_streams()`, which
+changes only the controller's endpoints, goes ahead without resuming it. Other
+calls treat such a device as any suspended one, and `tendril_device_resume()`
 resumes it. Each controller takes a new value up at its next
 `tendril_hc_poll()`, its devices idle from then on, and it is not to be called
 while any controller's `tendril_hc_poll()` runs.

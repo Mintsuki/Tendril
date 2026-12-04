@@ -504,8 +504,9 @@ bool tendril_device_can_wake(struct tendril_device *dev);
 // interface of, and that is no hub, is suspended once it has had no transfer
 // for `ms` milliseconds, without remote wakeup, and resumed for the next
 // transfer submitted to it, which waits for the resume rather than failing
-// with TENDRIL_ERR_SUSPENDED. Each controller takes it up at its next
-// tendril_hc_poll(); not to be called while any runs.
+// with TENDRIL_ERR_SUSPENDED, as do tendril_device_set_configuration(),
+// tendril_interface_set_alt(), and tendril_device_reset(). Each controller
+// takes it up at its next tendril_hc_poll(); not to be called while any runs.
 void tendril_set_idle_suspend(uint32_t ms);
 
 // Interfaces
