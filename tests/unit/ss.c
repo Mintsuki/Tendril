@@ -367,6 +367,191 @@ static void streams(void) {
     fake_hc_remove(hc);
 }
 
+// Streams at their edges: a transfer submitted on a stream as the endpoint's
+// halt is cleared; endpoints of two devices; a device changing configuration;
+// one the idle policy suspended, given its streams, unless the controller
+// sleeps too; the controller failing, before the streams are asked for and as
+// a reset asks for them again, or refusing them then; and the controller
+// removed before it gives them.
+static struct tendril_endpoint *stream_eps[2];
+static int late_streams;
+
+static void streams_after_failure(struct tendril_transfer *xfer) {
+    size_t n = 4;
+    *(bool *)xfer->context = true;
+    late_streams = tendril_endpoint_alloc_streams(stream_eps, 2, &n, NULL, NULL);
+}
+
+static void transfer_flag(struct tendril_transfer *xfer) {
+    *(bool *)xfer->context = true;
+}
+
+static bool flag_set(void *ctx) {
+    return *(const bool *)ctx;
+}
+
+static struct tendril_hc *kill_hc;
+
+static int kill_on_configuration(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)data;
+    (void)length;
+    (void)actual;
+    if (setup->request == TENDRIL_REQ_SET_CONFIGURATION && setup->value != 0) {
+        model->intercept = NULL;
+        fake_hc_fail(kill_hc);
+    }
+    return MODEL_PASS;
+}
+
+static void stream_edges(void) {
+    struct tendril_hc *hc = start(NULL);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    struct op op = { false, 0 };
+    static uint8_t buf[64];
+    if (dev == NULL) {
+        fake_hc_remove(hc);
+        return;
+    }
+    stream_eps[0] = endpoint(dev, 0, 0);
+    stream_eps[1] = endpoint(dev, 0, 1);
+    size_t n = 8;
+    CHECK(finish(hc, &op, tendril_endpoint_alloc_streams(stream_eps, 2, &n, op_done, &op)) == 0);
+    bool done = false;
+    struct tendril_transfer xfer;
+    tendril_transfer_init(&xfer, stream_eps[0]);
+    xfer.buffer = buf;
+    xfer.length = sizeof(buf);
+    xfer.stream = 3;
+    xfer.callback = transfer_flag;
+    xfer.context = &done;
+    CHECK(tendril_endpoint_clear_halt(stream_eps[0], op_done, &op) == TENDRIL_OK);
+    CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+    CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, flag_set, &done, 1000) && xfer.status == TENDRIL_OK);
+    // Another device's endpoint.
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    fake_hc_plug(hc, 2, &loop.device);
+    CHECK(fake_hc_settle(hc, 5000));
+    struct tendril_device *other = tendril_hc_port_device(hc, 2);
+    struct tendril_interface *intf = NULL;
+    if (other != NULL) {
+        intf = tendril_device_find_interface(other, 0);
+    }
+    if (intf != NULL) {
+        CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == 0);
+        struct tendril_endpoint *mixed[] = { stream_eps[0], tendril_interface_endpoint(intf, 0) };
+        n = 4;
+        int st = tendril_endpoint_alloc_streams(mixed, 2, &n, op_done, &op);
+        CHECK(st == TENDRIL_ERR_UNSUPPORTED);
+    }
+    fake_hc_plug(hc, 2, NULL);
+    fake_hc_run(hc, 100);
+    // Changing configuration.
+    CHECK(tendril_device_set_configuration(dev, 1, op_done, &op) == TENDRIL_OK);
+    n = 4;
+    CHECK(tendril_endpoint_alloc_streams(stream_eps, 2, &n, op_done, &op) == TENDRIL_ERR_BUSY);
+    CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_OK);
+    stream_eps[0] = endpoint(dev, 0, 0);
+    stream_eps[1] = endpoint(dev, 0, 1);
+    // Suspended by the idle policy, then with the controller asleep too.
+    tendril_set_idle_suspend(20);
+    fake_hc_run(hc, 500);
+    CHECK(tendril_device_suspended(dev));
+    n = 4;
+    CHECK(finish(hc, &op, tendril_endpoint_alloc_streams(stream_eps, 2, &n, op_done, &op)) == 0);
+    CHECK(tendril_hc_suspend(hc, false) == TENDRIL_OK);
+    n = 4;
+    int st = tendril_endpoint_alloc_streams(stream_eps, 2, &n, op_done, &op);
+    CHECK(st == TENDRIL_ERR_SUSPENDED);
+    CHECK(tendril_hc_resume(hc) == TENDRIL_OK);
+    tendril_set_idle_suspend(0);
+    fake_hc_run(hc, 100);
+    CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) == TENDRIL_OK);
+    // The controller fails with a transfer outstanding, whose callback then
+    // asks for streams.
+    g.hold = true;
+    done = false;
+    tendril_transfer_init(&xfer, stream_eps[0]);
+    xfer.buffer = buf;
+    xfer.length = sizeof(buf);
+    xfer.stream = 3;
+    xfer.callback = streams_after_failure;
+    xfer.context = &done;
+    late_streams = TENDRIL_OK;
+    CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+    fake_hc_run(hc, 10);
+    fake_hc_fail(hc);
+    CHECK(fake_hc_run_until(hc, flag_set, &done, 1000) && late_streams == TENDRIL_ERR_NO_DEVICE);
+    g.hold = false;
+    CHECK(attached(hc));
+    // As a reset asks for them again: the controller fails, or refuses.
+    dev = tendril_hc_port_device(hc, 1);
+    for (size_t i = 0; dev != NULL && i < 2; i++) {
+        stream_eps[0] = endpoint(dev, 0, 0);
+        stream_eps[1] = endpoint(dev, 0, 1);
+        n = 4;
+        st = tendril_endpoint_alloc_streams(stream_eps, 2, &n, op_done, &op);
+        CHECK(finish(hc, &op, st) == TENDRIL_OK);
+        if (i == 0) {
+            kill_hc = hc;
+            g.device.intercept = kill_on_configuration;
+        } else {
+            fake_hc_fail_op(FAKE_HC_OP_ALLOC_STREAMS, 1, 1, TENDRIL_ERR_NO_MEMORY, false);
+        }
+        CHECK(finish(hc, &op, tendril_device_reset(dev, op_done, &op)) == TENDRIL_ERR_NO_DEVICE);
+        CHECK(g.device.intercept == NULL && attached(hc));
+        dev = tendril_hc_port_device(hc, 1);
+    }
+    // Removed before it gives them.
+    if (dev != NULL) {
+        stream_eps[0] = endpoint(dev, 0, 0);
+        stream_eps[1] = endpoint(dev, 0, 1);
+        n = 4;
+        op.done = false;
+        CHECK(tendril_endpoint_alloc_streams(stream_eps, 2, &n, op_done, &op) == TENDRIL_OK);
+    }
+    fake_hc_remove(hc);
+    CHECK(dev == NULL || (op.done && op.status == TENDRIL_ERR_NO_DEVICE));
+}
+
+// Endpoint companions too short to be ones: a SuperSpeed one, after the
+// interrupt endpoint, and a SuperSpeedPlus isochronous one, each followed by a
+// descriptor of no known kind. The endpoints are used without them.
+static void short_companions(void) {
+    ss_gadget_init(&g);
+    static const uint8_t short_ss[] = {
+        4, TENDRIL_DT_SS_ENDPOINT_COMPANION, 0, 0, 2, 0xff
+    };
+    static const uint8_t short_ssp[] = {
+        6, TENDRIL_DT_SSP_ISO_ENDPOINT_COMPANION, 0, 0, 0x00, 0x40, 2, 0xff
+    };
+    memcpy(&g.config[51], short_ss, sizeof(short_ss));
+    memcpy(&g.config[83], short_ssp, sizeof(short_ssp));
+    struct fake_hc_options options = { 0 };
+    options.superspeed = 1;
+    struct tendril_hc *hc = fake_hc_add_with(1, &options);
+    if (hc == NULL) {
+        CHECK(false);
+        return;
+    }
+    fake_hc_plug(hc, 1, &g.device);
+    CHECK(fake_hc_settle(hc, 5000));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        CHECK(endpoint(dev, 0, 2)->companion == NULL);
+        struct tendril_endpoint *iso = endpoint(dev, 0, 4);
+        CHECK(iso->companion != NULL && iso->ssp_companion == NULL);
+    }
+    CHECK(dev != NULL);
+    fake_hc_remove(hc);
+}
+
 // Streams the controller cannot give, by its quirks or for want of the
 // operation, and an endpoint that has none.
 static void no_streams(void) {
@@ -507,6 +692,86 @@ static void warm_resets(void) {
     fake_hc_remove(hc);
 }
 
+// A SuperSpeed port as the hook below shows it: while a reset is under way,
+// for `reset_reads` reads, with its link in `reset_link`, and disabled where
+// `reset_disabled` says; and for `resume_reads` reads after a resume starts,
+// with its link in `resume_link`.
+static struct tendril_hc *link_hc;
+static uint8_t reset_link;
+static bool reset_disabled;
+static size_t reset_reads;
+static uint8_t resume_link;
+static size_t resume_reads;
+
+static void link_hook(uint8_t port, struct tendril_port_status *st, void *ctx) {
+    (void)ctx;
+    int state = link_hc->root.ports[port - 1].state;
+    uint8_t link = 0;
+    bool shown = false;
+    if (state == PORT_RESET && reset_reads != 0) {
+        reset_reads--;
+        link = reset_link;
+        shown = true;
+        if (reset_disabled) {
+            st->status &= (uint16_t)~TENDRIL_PORT_STAT_ENABLE;
+        }
+    } else if (state == PORT_RESUMING && resume_reads != 0) {
+        resume_reads--;
+        link = resume_link;
+        shown = true;
+    }
+    if (shown) {
+        st->status = (uint16_t)((st->status & ~TENDRIL_SS_PORT_STAT_LINK_STATE_MASK)
+                              | link << TENDRIL_SS_PORT_STAT_LINK_STATE_SHIFT);
+    }
+}
+
+// Links that read U1 or U2 as a resume ends, and U3 still a while into it; a
+// port enabled before its link reaches U0; and a link that stays inactive, or
+// in compliance mode, as the port waits for it to be enabled, which a warm
+// reset brings back.
+static void link_edges(void) {
+    struct tendril_hc *hc = add(NULL);
+    if (hc == NULL) {
+        return;
+    }
+    link_hc = hc;
+    reset_reads = 0;
+    resume_reads = 0;
+    fake_hc_status_hook(link_hook, NULL);
+    reset_link = TENDRIL_SS_LINK_U1;
+    reset_disabled = false;
+    reset_reads = 1;
+    fake_hc_plug(hc, 1, &g.device);
+    CHECK(attached(hc) && reset_reads == 0);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    struct op op = { false, 0 };
+    static const uint8_t resume_links[] = {
+        TENDRIL_SS_LINK_U1, TENDRIL_SS_LINK_U2, TENDRIL_SS_LINK_U3
+    };
+    for (size_t i = 0; dev != NULL && i < sizeof(resume_links); i++) {
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op)) == 0);
+        resume_link = resume_links[i];
+        resume_reads = 1;
+        CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) == TENDRIL_OK);
+        CHECK(resume_reads == 0 && !tendril_device_suspended(dev));
+    }
+    static const uint8_t lost_links[] = {
+        TENDRIL_SS_LINK_INACTIVE, TENDRIL_SS_LINK_COMPLIANCE
+    };
+    for (size_t i = 0; i < sizeof(lost_links); i++) {
+        fake_hc_plug(hc, 1, NULL);
+        fake_hc_run(hc, 100);
+        reset_link = lost_links[i];
+        reset_disabled = true;
+        reset_reads = 4;
+        fake_hc_plug(hc, 1, &g.device);
+        CHECK(attached(hc) && reset_reads == 0 && fake_hc_port(1)->warm);
+    }
+    fake_hc_status_hook(NULL, NULL);
+    fake_hc_remove(hc);
+}
+
 // A link training with nothing reported connected yet holds the port up for as
 // long as Polling may last; a link configuration error is only reported.
 static void polling(void) {
@@ -567,7 +832,21 @@ static void ss_hub(void) {
         CHECK(finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op)) == TENDRIL_OK);
         CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) == TENDRIL_OK);
         CHECK(hub.ports[1].link == TENDRIL_SS_LINK_U0);
+        // Its functions armed for wakeup, so is the hub as it is suspended.
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, true, op_done, &op)) == TENDRIL_OK);
+        CHECK(dev->pm_functions && !dev->pm_wake);
+        CHECK(finish(hc, &op, tendril_device_suspend(h, true, op_done, &op)) == TENDRIL_OK);
+        CHECK(h->pm_functions);
+        CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) == TENDRIL_OK);
+        CHECK(!tendril_device_suspended(h));
     }
+    // A device given up on: its port has no indicator to turn amber.
+    model_hub_plug(&hub, 2, NULL);
+    fake_hc_run(hc, 500);
+    fake_hc_fail_op(FAKE_HC_OP_DEVICE_INIT, 1, 3, TENDRIL_ERR_IO, false);
+    model_hub_plug(&hub, 3, &g.device);
+    fake_hc_run(hc, 3000);
+    CHECK(glue_logged("giving up on the device") && hub.ports[2].indicator == 0);
     fake_hc_remove(hc);
 }
 
@@ -630,10 +909,13 @@ static void power(void) {
 static const struct check_case cases[] = {
     { "enumeration", enumeration },
     { "streams", streams },
+    { "stream_edges", stream_edges },
+    { "short_companions", short_companions },
     { "no_streams", no_streams },
     { "functions", functions },
     { "link_failures", link_failures },
     { "warm_resets", warm_resets },
+    { "link_edges", link_edges },
     { "polling", polling },
     { "given_up", given_up },
     { "ss_hub", ss_hub },
