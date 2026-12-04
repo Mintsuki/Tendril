@@ -277,13 +277,14 @@
 #define NDIS_PACKET_TYPE_PROMISCUOUS ((uint32_t)0x20)
 // END OpenBSD sys/dev/rndis.h
 
-// Device quirks (clean-room specification).
-#define QUIRK_NO_UNION ((uint32_t)1 << 0)
-#define QUIRK_CRC32 ((uint32_t)1 << 1)
+// The TENDRIL_NET_QUIRK_* of tendril/net.h, by shorter names; the devices that
+// take them come from the clean-room specification.
+#define QUIRK_NO_UNION TENDRIL_NET_QUIRK_NO_UNION
+#define QUIRK_CRC32 TENDRIL_NET_QUIRK_CRC32
 
 // BEGIN FreeBSD sys/dev/usb/usbdevs
 // Names as FreeBSD's sys/dev/usb/usbdevs (BSD-2-Clause) gives the IDs.
-static const struct tendril_id_quirk net_quirks[] = {
+static const struct tendril_quirk net_quirks[] = {
     { 0x0402, 0x5632, 0x0000, 0xffff, QUIRK_NO_UNION }, // ACERLABS M5632
     { 0x0bb2, 0x6098, 0x0000, 0xffff, QUIRK_NO_UNION }, // AMBIT NTL_250
     { 0x049f, 0x505a, 0x0000, 0xffff, QUIRK_NO_UNION }, // COMPAQ IPAQLINUX
@@ -1332,7 +1333,9 @@ static void setup_run(struct tendril_net *net) {
 static bool net_probe(struct tendril_interface *intf) {
     struct tendril_device *dev = intf->dev;
     const struct tendril_interface_descriptor *id = tendril_interface_descriptor(intf);
-    uint32_t quirks = tendril_id_quirks(net_quirks, ARRAY_SIZE(net_quirks), &dev->desc);
+    uint32_t quirks = tendril_quirks(
+        TENDRIL_QUIRKS_NET, net_quirks, ARRAY_SIZE(net_quirks), &dev->desc
+    );
     int kind = TENDRIL_NET_ECM;
     bool vendor_ncm = false;
     struct tendril_interface *data_intf;

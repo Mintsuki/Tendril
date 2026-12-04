@@ -57,8 +57,8 @@ SUCH DAMAGE.
 ## FreeBSD: `sys/dev/usb/quirk/usb_quirk.h`
 
 Commit `dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32`. Meaning of the quirk flags
-in those tables (`include/tendril/tendril.h`, `src/class/hid.c`,
-`src/class/msc.c`, `src/class/serial.c`).
+in those tables (`include/tendril/tendril.h`, `include/tendril/hid.h`,
+`include/tendril/msc.h`, `include/tendril/serial.h`).
 
 ```text
 Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
@@ -355,7 +355,7 @@ SUCH DAMAGE.
 ## FreeBSD: `sys/dev/usb/input/ukbd.c`
 
 Commit `dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32`. The Apple ISO keyboards
-whose keys it swaps (`src/class/hid.c`).
+whose keys it swaps (`include/tendril/hid.h`, `src/class/hid.c`).
 
 ```text
 Copyright (c) 1998 The NetBSD Foundation, Inc.

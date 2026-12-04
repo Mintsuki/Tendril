@@ -353,6 +353,45 @@ uint32_t tendril_hc_frame_number(struct tendril_hc *hc);
 #define TENDRIL_DEV_QUIRK_DYMO_EJECT ((uint32_t)1 << 8)
 // END FreeBSD sys/dev/usb/quirk/usb_quirk.h
 
+// Quirk tables, to which the embedder may add rows for devices the built-in
+// ones leave out, each taking quirks of its own: TENDRIL_DEV_QUIRK_*, and the
+// TENDRIL_HID_QUIRK_*, TENDRIL_MSC_QUIRK_*, TENDRIL_SERIAL_QUIRK_*, and
+// TENDRIL_NET_QUIRK_* of the class drivers' headers.
+#define TENDRIL_QUIRKS_DEVICE 0
+#define TENDRIL_QUIRKS_HID 1
+#define TENDRIL_QUIRKS_MSC 2
+#define TENDRIL_QUIRKS_SERIAL 3
+#define TENDRIL_QUIRKS_NET 4
+
+// Among a row's quirks: the row matches every product of its vendor rather
+// than its product alone.
+#define TENDRIL_QUIRK_EVERY_PRODUCT ((uint32_t)1 << 31)
+
+// A quirk table row: the devices of its IDs whose bcdDevice lies from bcd_min
+// to bcd_max take its quirks.
+struct tendril_quirk {
+    uint16_t vendor;
+    uint16_t product;
+    uint16_t bcd_min;
+    uint16_t bcd_max;
+    uint32_t quirks;
+};
+
+// Rows the embedder adds to a quirk table, which it keeps valid, with the list
+// itself, for as long as the library runs.
+struct tendril_quirk_list {
+    const struct tendril_quirk *rows;
+    size_t count;
+    struct tendril_quirk_list *next;
+};
+
+// Adds rows to quirk table `table`, for the devices enumerated, and the
+// interfaces probed, from then on, their quirks joining those of the built-in
+// rows that match. Adding the same list again does nothing. Not while any
+// controller's tendril_hc_poll() runs. TENDRIL_ERR_INVALID for an unknown
+// table.
+int tendril_quirks_add(int table, struct tendril_quirk_list *list);
+
 struct tendril_hc *tendril_device_hc(struct tendril_device *dev);
 struct tendril_device *tendril_device_parent(struct tendril_device *dev);
 // Port on the parent hub, or on the root hub, counting from 1.

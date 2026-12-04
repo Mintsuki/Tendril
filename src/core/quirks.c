@@ -187,7 +187,7 @@ static const struct hc_quirk hc_quirks[] = {
 // BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.c, sys/dev/usb/usbdevs
 // From FreeBSD's sys/dev/usb/quirk/usb_quirk.c (BSD-2-Clause), naming the IDs
 // as its sys/dev/usb/usbdevs (BSD-2-Clause) does.
-static const struct tendril_id_quirk device_quirks[] = {
+static const struct tendril_quirk device_quirks[] = {
     // INSIDEOUT EDGEPORT4
     { 0x1608, 0x0001, 0x0094, 0x0094, TENDRIL_DEV_QUIRK_SWAP_UNICODE },
     // LOGITECH UN53B
@@ -238,8 +238,27 @@ uint32_t tendril_hc_quirk_lookup(struct tendril_hc *hc) {
     return tendril_pci_hc_quirks(hc->config.type, hc->pci_vendor, hc->pci_device);
 }
 
-uint32_t tendril_id_quirks(
-    const struct tendril_id_quirk *table,
+// The rows the embedder added to each quirk table.
+static struct tendril_quirk_list *added_quirks[TENDRIL_QUIRKS_NET + 1];
+
+int tendril_quirks_add(int table, struct tendril_quirk_list *list) {
+    if (table < TENDRIL_QUIRKS_DEVICE || table > TENDRIL_QUIRKS_NET) {
+        return TENDRIL_ERR_INVALID;
+    }
+    struct tendril_quirk_list **p = &added_quirks[table];
+    while (*p != NULL) {
+        if (*p == list) {
+            return TENDRIL_OK;
+        }
+        p = &(*p)->next;
+    }
+    list->next = NULL;
+    *p = list;
+    return TENDRIL_OK;
+}
+
+static uint32_t rows_quirks(
+    const struct tendril_quirk *rows,
     size_t count,
     const struct tendril_device_descriptor *desc
 ) {
@@ -248,16 +267,29 @@ uint32_t tendril_id_quirks(
     uint16_t bcd = tendril_le16(desc->bcd_device);
     uint32_t quirks = 0;
     for (size_t i = 0; i < count; i++) {
-        const struct tendril_id_quirk *q = &table[i];
-        bool every_product = (q->quirks & ID_EVERY_PRODUCT) != 0;
+        const struct tendril_quirk *q = &rows[i];
+        bool every_product = (q->quirks & TENDRIL_QUIRK_EVERY_PRODUCT) != 0;
         if (q->vendor == vendor && (every_product || q->product == product) && bcd >= q->bcd_min
          && bcd <= q->bcd_max) {
-            quirks |= q->quirks & ~ID_EVERY_PRODUCT;
+            quirks |= q->quirks & ~TENDRIL_QUIRK_EVERY_PRODUCT;
         }
     }
     return quirks;
 }
 
+uint32_t tendril_quirks(
+    int table,
+    const struct tendril_quirk *rows,
+    size_t count,
+    const struct tendril_device_descriptor *desc
+) {
+    uint32_t quirks = rows_quirks(rows, count, desc);
+    for (struct tendril_quirk_list *l = added_quirks[table]; l != NULL; l = l->next) {
+        quirks |= rows_quirks(l->rows, l->count, desc);
+    }
+    return quirks;
+}
+
 uint32_t tendril_device_quirk_lookup(const struct tendril_device_descriptor *desc) {
-    return tendril_id_quirks(device_quirks, ARRAY_SIZE(device_quirks), desc);
+    return tendril_quirks(TENDRIL_QUIRKS_DEVICE, device_quirks, ARRAY_SIZE(device_quirks), desc);
 }

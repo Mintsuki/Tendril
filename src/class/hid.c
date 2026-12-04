@@ -25,31 +25,6 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-/* Parts of this file are derived from FreeBSD's sys/dev/usb/quirk/usb_quirk.h
- * (commit dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32):
- *
- * Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- * 1. Redistributions of source code must retain the above copyright notice,
- *    this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the documentation
- *    and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR ANY
- * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
- * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
- * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-
 /* Parts of this file are derived from FreeBSD's sys/dev/usb/input/ukbd.c,
  * sys/dev/hid/hkbd.c, and sys/dev/usb/usb_hid.c (commit
  * dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32):
@@ -197,21 +172,17 @@
 #define GD_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_GENERIC_DESKTOP, id)
 #define BUTTON_USAGE(id) TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_BUTTON, id)
 
-// BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.h, sys/dev/usb/input/ukbd.c
-// HID quirks: FreeBSD's UQ_HID_IGNORE, UQ_KBD_BOOTPROTO, and UQ_MS_VENDOR_BTN
-// (sys/dev/usb/quirk/usb_quirk.h, BSD-2-Clause), and the Apple ISO keyboards
-// whose two keys its sys/dev/usb/input/ukbd.c (BSD-2-Clause) swaps back.
-#define HQ_IGNORE ((uint32_t)1 << 0)
-#define HQ_BOOT_PROTOCOL ((uint32_t)1 << 1)
-#define HQ_VENDOR_BUTTONS ((uint32_t)1 << 2)
-#define HQ_APPLE_SWAP ((uint32_t)1 << 3)
-// END FreeBSD sys/dev/usb/quirk/usb_quirk.h, sys/dev/usb/input/ukbd.c
+// The TENDRIL_HID_QUIRK_* of tendril/hid.h, by shorter names.
+#define HQ_IGNORE TENDRIL_HID_QUIRK_IGNORE
+#define HQ_BOOT_PROTOCOL TENDRIL_HID_QUIRK_BOOT_PROTOCOL
+#define HQ_VENDOR_BUTTONS TENDRIL_HID_QUIRK_VENDOR_BUTTONS
+#define HQ_APPLE_SWAP TENDRIL_HID_QUIRK_APPLE_SWAP
 
 // BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.c, sys/dev/usb/input/ukbd.c, sys/dev/usb/usbdevs
 // From FreeBSD's sys/dev/usb/quirk/usb_quirk.c and, for HQ_APPLE_SWAP, the
 // ukbd_apple_iso_models[] of its sys/dev/usb/input/ukbd.c (both BSD-2-Clause),
 // naming the IDs as its sys/dev/usb/usbdevs (BSD-2-Clause) does.
-static const struct tendril_id_quirk hid_quirks[] = {
+static const struct tendril_quirk hid_quirks[] = {
     { 0x0b05, 0x1726, 0x0000, 0xffff, HQ_IGNORE }, // ASUS LCM
     { 0x046d, 0xc22d, 0x0000, 0xffff, HQ_BOOT_PROTOCOL }, // LOGITECH G510S
     { 0x051d, 0x0002, 0x0000, 0xffff, HQ_IGNORE }, // APC UPS
@@ -1804,7 +1775,9 @@ static bool hid_probe(struct tendril_interface *intf) {
     if (id->interface_class != TENDRIL_CLASS_HID) {
         return false;
     }
-    uint32_t quirks = tendril_id_quirks(hid_quirks, ARRAY_SIZE(hid_quirks), &intf->dev->desc);
+    uint32_t quirks = tendril_quirks(
+        TENDRIL_QUIRKS_HID, hid_quirks, ARRAY_SIZE(hid_quirks), &intf->dev->desc
+    );
     if ((quirks & HQ_IGNORE) != 0) {
         return false;
     }

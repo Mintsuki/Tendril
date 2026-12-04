@@ -73,31 +73,6 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-/* Parts of this file are derived from FreeBSD's sys/dev/usb/quirk/usb_quirk.h
- * (commit dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32):
- *
- * Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- * 1. Redistributions of source code must retain the above copyright notice,
- *    this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the documentation
- *    and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR ANY
- * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
- * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
- * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- */
-
 /* Parts of this file are derived from FreeBSD's sys/dev/usb/serial/umodem.c
  * (commit dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32):
  *
@@ -373,13 +348,11 @@
 #define ACM_DATA_MULTIPLEXED 0x0002
 #define ANY 0xffff
 
-// BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.h, sys/dev/usb/serial/umodem.c
-// FreeBSD's UQ_ASSUME_CM_OVER_DATA and UQ_IGNORE_CDC_CM
-// (sys/dev/usb/quirk/usb_quirk.h, BSD-2-Clause), handled as its
-// sys/dev/usb/serial/umodem.c (BSD-2-Clause) does.
-#define SQ_ASSUME_CM_OVER_DATA ((uint32_t)1 << 0)
-#define SQ_IGNORE_CDC_CM ((uint32_t)1 << 1)
-// END FreeBSD sys/dev/usb/quirk/usb_quirk.h, sys/dev/usb/serial/umodem.c
+// The TENDRIL_SERIAL_QUIRK_* of tendril/serial.h, by shorter names, which
+// FreeBSD's sys/dev/usb/serial/umodem.c (BSD-2-Clause) handles as this file
+// does.
+#define SQ_ASSUME_CM_OVER_DATA TENDRIL_SERIAL_QUIRK_ASSUME_CM_OVER_DATA
+#define SQ_IGNORE_CDC_CM TENDRIL_SERIAL_QUIRK_IGNORE_CDC_CM
 
 // CH34x
 // BEGIN FreeBSD sys/dev/usb/serial/uchcom.c
@@ -1577,7 +1550,7 @@ static const struct serial_id serial_ids[] = {
 // BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.c, sys/dev/usb/usbdevs
 // From FreeBSD's sys/dev/usb/quirk/usb_quirk.c (BSD-2-Clause), naming the IDs
 // as its sys/dev/usb/usbdevs (BSD-2-Clause) does.
-static const struct tendril_id_quirk serial_quirks[] = {
+static const struct tendril_quirk serial_quirks[] = {
     // METRICOM RICOCHET_GS
     { 0x0870, 0x0001, 0x0100, 0x0100, SQ_ASSUME_CM_OVER_DATA },
     // SANYO SCP4900
@@ -2744,7 +2717,9 @@ static bool serial_probe(struct tendril_interface *intf) {
         // END FreeBSD sys/dev/usb/serial/uftdi.c
     } else if (acm_match(dev, id)) {
         kind = TENDRIL_SERIAL_ACM;
-        quirks = tendril_id_quirks(serial_quirks, ARRAY_SIZE(serial_quirks), &dev->desc);
+        quirks = tendril_quirks(
+            TENDRIL_QUIRKS_SERIAL, serial_quirks, ARRAY_SIZE(serial_quirks), &dev->desc
+        );
         data = acm_data_interface(intf, quirks);
         if (data == NULL
          || (data != intf && !tendril_interface_claim(data, &serial_driver))) {

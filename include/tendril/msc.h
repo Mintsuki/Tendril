@@ -25,6 +25,31 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+/* Parts of this file are derived from FreeBSD's sys/dev/usb/quirk/usb_quirk.h
+ * (commit dcc5adb27e3b00f003c2256a9e9aa2fcc20c4d32):
+ *
+ * Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ * 1. Redistributions of source code must retain the above copyright notice,
+ *    this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the documentation
+ *    and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 #ifndef TENDRIL_MSC_H
 #define TENDRIL_MSC_H 1
 
@@ -43,6 +68,32 @@ extern "C" {
 
 // Mass storage: Bulk-Only 1.0, CBI 1.1, and UAS (UASP 1.0) transports,
 // carrying SCSI-family commands.
+
+// BEGIN FreeBSD sys/dev/usb/quirk/usb_quirk.h
+// Quirks of the TENDRIL_QUIRKS_MSC table: FreeBSD's UQ_MSC_* quirks
+// (sys/dev/usb/quirk/usb_quirk.h, BSD-2-Clause), meaning the same as there.
+#define TENDRIL_MSC_QUIRK_NO_GETMAXLUN ((uint32_t)1 << 0)
+#define TENDRIL_MSC_QUIRK_NO_TEST_UNIT_READY ((uint32_t)1 << 1)
+#define TENDRIL_MSC_QUIRK_NO_SYNC_CACHE ((uint32_t)1 << 2)
+#define TENDRIL_MSC_QUIRK_NO_INQUIRY ((uint32_t)1 << 3)
+#define TENDRIL_MSC_QUIRK_NO_START_STOP ((uint32_t)1 << 4)
+#define TENDRIL_MSC_QUIRK_IGNORE_RESIDUE ((uint32_t)1 << 5)
+#define TENDRIL_MSC_QUIRK_WRONG_CSW_SIGNATURE ((uint32_t)1 << 6)
+#define TENDRIL_MSC_QUIRK_READ_CAP_OFF_BY_ONE ((uint32_t)1 << 7)
+#define TENDRIL_MSC_QUIRK_PAD_TO_12 ((uint32_t)1 << 8)
+#define TENDRIL_MSC_QUIRK_SHUTTLE_INIT ((uint32_t)1 << 9)
+#define TENDRIL_MSC_QUIRK_ALT_IFACE_1 ((uint32_t)1 << 10)
+#define TENDRIL_MSC_QUIRK_WIRE_BBB ((uint32_t)1 << 11)
+#define TENDRIL_MSC_QUIRK_WIRE_CB ((uint32_t)1 << 12)
+#define TENDRIL_MSC_QUIRK_WIRE_CBI ((uint32_t)1 << 13)
+#define TENDRIL_MSC_QUIRK_CMD_SCSI ((uint32_t)1 << 14)
+#define TENDRIL_MSC_QUIRK_CMD_ATAPI ((uint32_t)1 << 15)
+#define TENDRIL_MSC_QUIRK_CMD_UFI ((uint32_t)1 << 16)
+#define TENDRIL_MSC_QUIRK_CMD_RBC ((uint32_t)1 << 17)
+#define TENDRIL_MSC_QUIRK_IGNORE ((uint32_t)1 << 18)
+#define TENDRIL_MSC_QUIRK_NO_RS_CLEAR_UA ((uint32_t)1 << 19)
+#define TENDRIL_MSC_QUIRK_SCSI_EJECT ((uint32_t)1 << 20)
+// END FreeBSD sys/dev/usb/quirk/usb_quirk.h
 
 struct tendril_msc_lun;
 

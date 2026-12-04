@@ -84,6 +84,11 @@ int tendril_net_send(
     void *ctx
 );
 
+// Quirks of the TENDRIL_QUIRKS_NET table: one interface carries both control
+// and data, speaking ECM, and frames end with a CRC-32.
+#define TENDRIL_NET_QUIRK_NO_UNION ((uint32_t)1 << 0)
+#define TENDRIL_NET_QUIRK_CRC32 ((uint32_t)1 << 1)
+
 // Packet filter bits, as in CDC ECM.
 #define TENDRIL_NET_FILTER_PROMISCUOUS ((uint32_t)1 << 0)
 #define TENDRIL_NET_FILTER_ALL_MULTICAST ((uint32_t)1 << 1)

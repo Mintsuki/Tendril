@@ -754,22 +754,12 @@ bool tendril_suspend_interfaces(struct tendril_device *dev, int *status);
 void tendril_resume_interfaces(struct tendril_device *dev);
 // Whether a driver is still setting up an interface it claimed, lock held.
 bool tendril_interfaces_busy(struct tendril_device *dev);
-// Among a quirk table row's quirks, a bit that no table's own take: the row
-// matches every product of the vendor, whatever its product, while every other
-// row matches the product it gives, FFFFh included.
-#define ID_EVERY_PRODUCT ((uint32_t)1 << 31)
-
-// A quirk table row.
-struct tendril_id_quirk {
-    uint16_t vendor;
-    uint16_t product;
-    uint16_t bcd_min;
-    uint16_t bcd_max;
-    uint32_t quirks;
-};
-
-uint32_t tendril_id_quirks(
-    const struct tendril_id_quirk *table,
+// The quirks of quirk table `table` that a device takes: those of the rows
+// given, the table's built-in ones, and of the rows the embedder added, that
+// match it.
+uint32_t tendril_quirks(
+    int table,
+    const struct tendril_quirk *rows,
     size_t count,
     const struct tendril_device_descriptor *desc
 );

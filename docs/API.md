@@ -630,6 +630,49 @@ select), `TENDRIL_DEV_QUIRK_BUS_POWERED` (the device draws its power from the
 bus, whatever its descriptors say), and `TENDRIL_DEV_QUIRK_DYMO_EJECT` (the
 label printer is switched to its other mode and left unconfigured).
 
+#### `int tendril_quirks_add(int table, struct tendril_quirk_list *list)`
+
+Adds rows to a quirk table, for devices the built-in ones leave out.
+
+- `table`: `TENDRIL_QUIRKS_DEVICE` (the `TENDRIL_DEV_QUIRK_*` above),
+  `TENDRIL_QUIRKS_HID`, `TENDRIL_QUIRKS_MSC`, `TENDRIL_QUIRKS_SERIAL`, or
+  `TENDRIL_QUIRKS_NET` (the quirks of the class drivers' headers, below).
+- `list`: `rows`, `count` of them, each a `struct tendril_quirk` of a vendor
+  and product ID, a `bcdDevice` range from `bcd_min` to `bcd_max`, and the
+  `quirks` a device it matches takes, joining those of every other row that
+  matches it, built in or added. `TENDRIL_QUIRK_EVERY_PRODUCT` among them makes
+  the row match every product of its vendor. The list and its rows stay valid
+  for as long as the library runs; adding the same list again does nothing.
+- **Returns** `TENDRIL_OK`, or `TENDRIL_ERR_INVALID` for an unknown table.
+- It applies to the devices enumerated, and the interfaces probed, from then
+  on, and is not to be called while any controller's `tendril_hc_poll()` runs.
+
+The class drivers' quirks, those of FreeBSD's
+`sys/dev/usb/quirk/usb_quirk.h` (BSD-2-Clause) meaning the same as there:
+
+- `tendril/hid.h`: `TENDRIL_HID_QUIRK_IGNORE` (UQ_HID_IGNORE: no driver takes
+  the interface), `TENDRIL_HID_QUIRK_BOOT_PROTOCOL` (UQ_KBD_BOOTPROTO: the
+  keyboard is driven in its boot protocol), `TENDRIL_HID_QUIRK_VENDOR_BUTTONS`
+  (UQ_MS_VENDOR_BTN: a mouse's buttons are also on its first vendor-defined
+  page), and `TENDRIL_HID_QUIRK_APPLE_SWAP` (an Apple ISO keyboard, whose two
+  keys FreeBSD's `sys/dev/usb/input/ukbd.c` swaps back).
+- `tendril/msc.h`: the `TENDRIL_MSC_QUIRK_*` for FreeBSD's `UQ_MSC_*`: the
+  transport (`WIRE_BBB`, `WIRE_CB`, `WIRE_CBI`) and command set (`CMD_SCSI`,
+  `CMD_ATAPI`, `CMD_UFI`, `CMD_RBC`) to use; requests the device fails, and
+  which are left out (`NO_GETMAXLUN`, `NO_TEST_UNIT_READY`, `NO_SYNC_CACHE`,
+  `NO_INQUIRY`, `NO_START_STOP`); its flaws (`IGNORE_RESIDUE`,
+  `WRONG_CSW_SIGNATURE`, `READ_CAP_OFF_BY_ONE`, `NO_RS_CLEAR_UA`), and what
+  it needs (`PAD_TO_12` for commands of 12 bytes, `SHUTTLE_INIT`,
+  `ALT_IFACE_1` for alternate setting 1, `SCSI_EJECT` to leave its CD-ROM
+  mode); and `IGNORE`, for no driver at all.
+- `tendril/serial.h`: `TENDRIL_SERIAL_QUIRK_ASSUME_CM_OVER_DATA`
+  (UQ_ASSUME_CM_OVER_DATA: call management goes over the data interface,
+  whatever the function says) and `TENDRIL_SERIAL_QUIRK_IGNORE_CDC_CM`
+  (UQ_IGNORE_CDC_CM: its Call Management descriptor is left unread).
+- `tendril/net.h`: `TENDRIL_NET_QUIRK_NO_UNION` (one interface carries both
+  control and data, speaking ECM) and `TENDRIL_NET_QUIRK_CRC32` (frames end
+  with a CRC-32).
+
 Enumeration follows FreeBSD's `sys/dev/usb/usb_device.c` and `usb_hub.c`
 (BSD-2-Clause) in what it leaves alone:
 
