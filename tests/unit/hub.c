@@ -24,15 +24,22 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
 
-// Hubs: remote wakeup through them, suspending them, and hubs that go wrong.
+// Hubs: remote wakeup through them, suspending them, changes of the hub as a
+// whole, translators, indicators, and hubs that go wrong.
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/check.h>
 #include <host/fake_hc.h>
+#include <host/glue.h>
 #include <host/model.h>
 #include <host/model_loop.h>
+
+#include "../../src/core.h"
 
 struct op {
     bool done;
@@ -157,12 +164,495 @@ static void unplug_mid_repower(void) {
     fake_hc_remove(hc);
 }
 
+// Requests answered by rule (see model_rule); the rule for a hub's class
+// requests of the hub as a whole, and of a port.
+static struct model_rule *rule(
+    struct model_device *model,
+    uint8_t type,
+    uint8_t request,
+    int index,
+    size_t count,
+    int status
+) {
+    for (size_t i = 0; i < MODEL_RULES; i++) {
+        struct model_rule *r = &model_rules[i];
+        if (r->count == 0) {
+            memset(r, 0, sizeof(struct model_rule));
+            r->model = model;
+            r->type = type;
+            r->request = request;
+            r->value = -1;
+            r->index = index;
+            r->count = count;
+            r->status = status;
+            model->intercept = model_rules_intercept;
+            return r;
+        }
+    }
+    CHECK(false);
+    return &model_rules[0];
+}
+
+#define HUB_IN (TENDRIL_DIR_IN | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_DEVICE)
+#define HUB_OUT (TENDRIL_DIR_OUT | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_DEVICE)
+#define PORT_IN (TENDRIL_DIR_IN | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_OTHER)
+#define PORT_OUT (TENDRIL_DIR_OUT | TENDRIL_TYPE_CLASS | TENDRIL_RECIP_OTHER)
+#define STD_IN (TENDRIL_DIR_IN | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE)
+#define STD_OUT_INTERFACE (TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_INTERFACE)
+
+static void unplug(struct tendril_hc *hc) {
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    model_rules_clear();
+}
+
+// Changes of the hub as a whole: its local power, and an over-current that
+// takes every port's power until it is over; status reads the hub refuses,
+// cuts short, or that show no change, and changes that come while one is read.
+static void hub_changes(void) {
+    struct tendril_hc *hc = start();
+    if (hc == NULL || child(hc) == NULL) {
+        CHECK(false);
+        return;
+    }
+    model_hub_status_change(&hub, 0, 1);
+    fake_hc_run(hc, 100);
+    CHECK(hub.hub_change == 0);
+    for (size_t i = 0; i < hub.num_ports; i++) {
+        hub.ports[i].powered = false;
+        hub.ports[i].enabled = false;
+    }
+    model_hub_status_change(&hub, 2, 3);
+    fake_hc_run(hc, 500);
+    CHECK(hub.hub_change == 0 && child(hc) == NULL && glue_logged("over-current"));
+    model_hub_status_change(&hub, 0, 2);
+    fake_hc_run(hc, 3000);
+    CHECK(fake_hc_settle(hc, 10000) && child(hc) != NULL);
+    rule(&hub.device, HUB_IN, TENDRIL_HUB_REQ_GET_STATUS, -1, 1, TENDRIL_ERR_STALL);
+    static const uint8_t two[] = { 0, 0 };
+    struct model_rule *r = rule(&hub.device, HUB_IN, TENDRIL_HUB_REQ_GET_STATUS, -1, 1, 0);
+    r->reply = two;
+    r->reply_size = sizeof(two);
+    static const uint8_t none[] = { 0, 0, 0, 0 };
+    r = rule(&hub.device, HUB_IN, TENDRIL_HUB_REQ_GET_STATUS, -1, 1, 0);
+    r->reply = none;
+    r->reply_size = sizeof(none);
+    // The status endpoint is polled every 256 ms.
+    model_hub_status_change(&hub, 0, 1);
+    fake_hc_run(hc, 2000);
+    CHECK(hub.hub_change == 0);
+    r = rule(&hub.device, HUB_IN, TENDRIL_HUB_REQ_GET_STATUS, -1, SIZE_MAX, MODEL_PENDING);
+    model_hub_status_change(&hub, 0, 1);
+    fake_hc_run(hc, 1000);
+    r->count = 0;
+    fake_hc_run(hc, 1000);
+    CHECK(hub.hub_change == 0);
+    fake_hc_remove(hc);
+}
+
+// A status endpoint that keeps failing: its halt cleared each time, which may
+// fail too, and a warning after a while; then the controller failing under it.
+static size_t status_failures;
+static struct model_ops failing_ops;
+
+static int failing_status(
+    struct model_device *model,
+    uint8_t address,
+    uint16_t stream,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    if (status_failures != 0) {
+        status_failures--;
+        return TENDRIL_ERR_IO;
+    }
+    return model_hub_ops.transfer(model, address, stream, data, length, actual);
+}
+
+static void status_errors(void) {
+    struct tendril_hc *hc = start();
+    if (hc == NULL) {
+        return;
+    }
+    failing_ops = model_hub_ops;
+    failing_ops.transfer = failing_status;
+    hub.device.ops = &failing_ops;
+    status_failures = 12;
+    model_hub_plug(&hub, 3, &loop.device);
+    fake_hc_run(hc, 5000);
+    CHECK(glue_logged("status endpoint keeps failing") && status_failures == 0);
+    status_failures = 1;
+    glue_fail_alloc(1);
+    fake_hc_run(hc, 1000);
+    CHECK(status_failures == 0);
+    fake_hc_fail(hc);
+    fake_hc_run(hc, 100);
+    CHECK(fake_hc_settle(hc, 10000));
+    fake_hc_remove(hc);
+}
+
+// A hub whose interface has no status endpoint is used without it, and one
+// whose status endpoint the controller refuses is warned of.
+static void status_endpoint(void) {
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    hub.config[2] = 18;
+    hub.config[13] = 0;
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    CHECK(fake_hc_settle(hc, 10000) && tendril_hc_port_device(hc, 1) != NULL);
+    unplug(hc);
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    // The submission after the last port's power is the status endpoint's.
+    struct model_rule *r = rule(&hub.device, PORT_OUT, TENDRIL_HUB_REQ_SET_FEATURE, 2, 1, 0);
+    fake_hc_plug(hc, 1, &hub.device);
+    while (r->seen == 0) {
+        (void)tendril_hc_poll(hc);
+    }
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 1, 1, TENDRIL_ERR_IO, false);
+    fake_hc_run(hc, 1000);
+    CHECK(glue_logged("cannot poll the status endpoint"));
+    fake_hc_remove(hc);
+}
+
+// Hub descriptors refused: too short, of the wrong kind, of no ports, or not
+// read at all.
+static void descriptors(void) {
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    static const uint8_t bad_length[] = { 5, TENDRIL_DT_HUB, 2, 0, 0, 50, 100, 0, 0xff };
+    for (size_t i = 0; i < 5; i++) {
+        model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+        switch (i) {
+            case 0: {
+                hub.hub_desc[0] = 6;
+                break;
+            }
+            case 1: {
+                struct model_rule *r = rule(
+                    &hub.device, HUB_IN, TENDRIL_HUB_REQ_GET_DESCRIPTOR, -1, SIZE_MAX, 0
+                );
+                r->reply = bad_length;
+                r->reply_size = sizeof(bad_length);
+                break;
+            }
+            case 2: {
+                hub.hub_desc[1] = TENDRIL_DT_SS_HUB;
+                break;
+            }
+            case 3: {
+                hub.hub_desc[2] = 0;
+                break;
+            }
+            default: {
+                rule(
+                    &hub.device, HUB_IN, TENDRIL_HUB_REQ_GET_DESCRIPTOR, -1, SIZE_MAX,
+                    TENDRIL_ERR_STALL
+                );
+                break;
+            }
+        }
+        fake_hc_plug(hc, 1, &hub.device);
+        fake_hc_run(hc, 2000);
+        CHECK(glue_logged("reading the hub descriptor failed"));
+        unplug(hc);
+    }
+    fake_hc_remove(hc);
+}
+
+// A full-speed hub, its children behind no translator, and behind it, under a
+// high-speed hub, a full-speed device served by the high-speed hub's.
+static struct model_hub upper;
+
+static void full_speed_hub(void) {
+    model_hub_init(&upper, 2, TENDRIL_SPEED_HIGH);
+    model_hub_init(&hub, 2, TENDRIL_SPEED_FULL);
+    model_loop_init(&loop, TENDRIL_SPEED_FULL);
+    model_hub_plug(&upper, 1, &hub.device);
+    model_hub_plug(&hub, 2, &loop.device);
+    // The device's first descriptor read fails, so that the translator above
+    // has its buffer cleared before the device is enumerated again.
+    rule(&loop.device, STD_IN, TENDRIL_REQ_GET_DESCRIPTOR, -1, 1, TENDRIL_ERR_STALL);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &upper.device);
+    CHECK(fake_hc_settle(hc, 20000));
+    struct tendril_device *u = tendril_hc_port_device(hc, 1);
+    struct tendril_device *h = u != NULL ? tendril_device_child(u, 1) : NULL;
+    struct tendril_device *dev = h != NULL ? tendril_device_child(h, 2) : NULL;
+    CHECK(dev != NULL && dev->tt_hub == u && h->tt_hub == u && h->hub->think_time == 0);
+    CHECK(upper.tt_request == TENDRIL_HUB_REQ_CLEAR_TT_BUFFER);
+    fake_hc_remove(hc);
+}
+
+// A hub with a TT for each port, the alternate setting that enables them
+// refused or not there; TT requests then name the port.
+static const uint8_t mtt_config[] = {
+    9, TENDRIL_DT_CONFIGURATION, 41, 0, 1, 1, 0, 0xe0, 0,
+    9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HUB, 0, 1, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 2, 0, 12,
+    9, TENDRIL_DT_INTERFACE, 0, 1, 1, TENDRIL_CLASS_HUB, 0, 2, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 2, 0, 12
+};
+
+static void mtt_hub(int variant) {
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    hub.device_desc[6] = 2;
+    hub.configs[0] = mtt_config;
+    model_loop_init(&loop, TENDRIL_SPEED_FULL);
+    model_hub_plug(&hub, 2, &loop.device);
+    rule(&loop.device, STD_IN, TENDRIL_REQ_GET_DESCRIPTOR, -1, 1, TENDRIL_ERR_STALL);
+    if (variant == 1) {
+        rule(
+            &hub.device, STD_OUT_INTERFACE, TENDRIL_REQ_SET_INTERFACE, -1, SIZE_MAX,
+            TENDRIL_ERR_STALL
+        );
+    }
+    if (variant == 2) {
+        hub.configs[0] = hub.config;
+    }
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    CHECK(fake_hc_settle(hc, 20000));
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    CHECK(h != NULL && h->hub->multi_tt == (variant == 0));
+    CHECK(hub.tt_requests != 0 && hub.tt_index == (variant == 0 ? 2 : 1));
+    if (variant == 1) {
+        CHECK(glue_logged("cannot enable multiple TTs"));
+    }
+    fake_hc_remove(hc);
+}
+
+static void multi_tt(void) {
+    mtt_hub(0);
+    model_rules_clear();
+    mtt_hub(1);
+    model_rules_clear();
+    mtt_hub(2);
+}
+
+// The controller's part of a hub's setup: left out, refused, or failing later.
+static void controller_setup(void) {
+    for (size_t i = 0; i < 3; i++) {
+        struct fake_hc_options options = { 0 };
+        if (i == 0) {
+            options.omit = (uint32_t)1 << FAKE_HC_OP_HUB_UPDATE;
+        }
+        model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+        struct tendril_hc *hc = fake_hc_add_with(1, &options);
+        if (hc == NULL) {
+            return;
+        }
+        if (i != 0) {
+            fake_hc_fail_op(FAKE_HC_OP_HUB_UPDATE, 1, 1, TENDRIL_ERR_NO_MEMORY, i == 2);
+        }
+        fake_hc_plug(hc, 1, &hub.device);
+        CHECK(fake_hc_settle(hc, 10000));
+        CHECK(i == 0 || glue_logged("controller hub setup failed"));
+        fake_hc_remove(hc);
+    }
+}
+
+// Ports the hub refuses to power, and status reads it refuses or cuts short,
+// as a port changes, resets, suspends, and resumes; a low-speed device.
+static bool fail_resetting;
+static bool fail_suspended;
+static bool fail_resumed;
+
+static int port_trouble(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    struct model_hub_port *p = &hub.ports[1];
+    (void)model;
+    (void)data;
+    (void)length;
+    (void)actual;
+    if (setup->request_type != PORT_IN || setup->request != TENDRIL_HUB_REQ_GET_STATUS
+     || setup->index != 2) {
+        return MODEL_PASS;
+    }
+    if (fail_resetting && (p->resetting || (p->change & TENDRIL_PORT_STAT_C_RESET) != 0)) {
+        fail_resetting = false;
+        return TENDRIL_ERR_STALL;
+    }
+    if (fail_suspended && p->suspended) {
+        fail_suspended = false;
+        return TENDRIL_ERR_STALL;
+    }
+    if (fail_resumed && (p->change & TENDRIL_PORT_STAT_C_SUSPEND) != 0) {
+        fail_resumed = false;
+        return TENDRIL_ERR_STALL;
+    }
+    return MODEL_PASS;
+}
+
+static void port_trouble_case(void) {
+    model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
+    model_loop_init(&loop, TENDRIL_SPEED_LOW);
+    rule(&hub.device, PORT_OUT, TENDRIL_HUB_REQ_SET_FEATURE, 1, 1, TENDRIL_ERR_STALL);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    CHECK(fake_hc_settle(hc, 10000) && glue_logged("powering port 1 failed"));
+    model_rules_clear();
+    static const uint8_t two[] = { 0, 0 };
+    rule(&hub.device, PORT_IN, TENDRIL_HUB_REQ_GET_STATUS, 2, 1, TENDRIL_ERR_STALL);
+    struct model_rule *r = rule(&hub.device, PORT_IN, TENDRIL_HUB_REQ_GET_STATUS, 2, 1, 0);
+    r->reply = two;
+    r->reply_size = sizeof(two);
+    hub.device.intercept = model_rules_intercept;
+    model_hub_plug(&hub, 2, &loop.device);
+    fake_hc_run(hc, 1000);
+    CHECK(glue_logged("status read failed: stalled"));
+    CHECK(glue_logged("status read failed: protocol error"));
+    model_rules_clear();
+    hub.device.intercept = port_trouble;
+    model_hub_plug(&hub, 2, NULL);
+    fake_hc_run(hc, 600);
+    fail_resetting = true;
+    model_hub_plug(&hub, 2, &loop.device);
+    fake_hc_run(hc, 600);
+    CHECK(fake_hc_settle(hc, 10000));
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    struct tendril_device *dev = h != NULL ? tendril_device_child(h, 2) : NULL;
+    CHECK(dev != NULL && tendril_device_speed(dev) == TENDRIL_SPEED_LOW && !fail_resetting);
+    if (dev != NULL) {
+        struct op op = { false, 0 };
+        fail_suspended = true;
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op)) != TENDRIL_OK);
+        op.done = false;
+        CHECK(finish(hc, &op, tendril_device_suspend(dev, false, op_done, &op)) == TENDRIL_OK);
+        fail_resumed = true;
+        op.done = false;
+        CHECK(finish(hc, &op, tendril_device_resume(dev, op_done, &op)) != TENDRIL_OK);
+    }
+    fake_hc_remove(hc);
+}
+
+// A hub with port indicators shows amber on a port whose device was given up
+// on, and its own colour again once the device goes.
+static void indicators(void) {
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    hub.hub_desc[3] |= 0x80;
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    rule(&loop.device, STD_IN, TENDRIL_REQ_GET_DESCRIPTOR, -1, SIZE_MAX, TENDRIL_ERR_STALL);
+    model_hub_plug(&hub, 1, &loop.device);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    fake_hc_run(hc, 5000);
+    CHECK(hub.ports[0].indicator == 1);
+    model_hub_plug(&hub, 1, NULL);
+    fake_hc_run(hc, 500);
+    CHECK(hub.ports[0].indicator == 0);
+    // A device the port keeps disabling is given up on the same way.
+    model_rules_clear();
+    loop.device.intercept = NULL;
+    model_hub_plug(&hub, 1, &loop.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    for (size_t i = 0; i < 10 && !glue_logged("port error, giving up"); i++) {
+        hub.ports[0].enabled = false;
+        hub.ports[0].change |= TENDRIL_PORT_STAT_C_ENABLE;
+        fake_hc_run(hc, 600);
+        CHECK(fake_hc_settle(hc, 10000));
+    }
+    CHECK(glue_logged("port error, giving up") && hub.ports[0].indicator == 1);
+    fake_hc_remove(hc);
+}
+
+// Translators: the whole TT reset only for its only slow device, the device's
+// buffer cleared otherwise; a TT request the hub refuses, and one still under
+// way as the hub goes.
+static struct model_loop slow;
+
+static void translators(void) {
+    model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
+    model_loop_init(&loop, TENDRIL_SPEED_FULL);
+    model_loop_init(&slow, TENDRIL_SPEED_FULL);
+    model_hub_plug(&hub, 1, &loop.device);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    struct model_rule *r = rule(
+        &hub.device, PORT_OUT, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, -1, 1, TENDRIL_ERR_STALL
+    );
+    rule(&slow.device, STD_IN, TENDRIL_REQ_GET_DESCRIPTOR, -1, 1, TENDRIL_ERR_STALL);
+    // The hub reports a change at its status endpoint's next poll.
+    model_hub_plug(&hub, 3, &slow.device);
+    fake_hc_run(hc, 600);
+    CHECK(fake_hc_settle(hc, 10000));
+    CHECK(r->seen == 1);
+    // Held as the hub goes.
+    fake_hc_absent_silent(true);
+    model_rules_clear();
+    rule(&hub.device, PORT_OUT, TENDRIL_HUB_REQ_RESET_TT, -1, SIZE_MAX, MODEL_PENDING);
+    rule(&hub.device, PORT_OUT, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, -1, SIZE_MAX, MODEL_PENDING);
+    rule(&slow.device, STD_IN, TENDRIL_REQ_GET_DESCRIPTOR, -1, 1, TENDRIL_ERR_STALL);
+    model_hub_plug(&hub, 3, NULL);
+    fake_hc_run(hc, 200);
+    model_hub_plug(&hub, 3, &slow.device);
+    fake_hc_run(hc, 1000);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 500);
+    CHECK(tendril_hc_port_device(hc, 1) == NULL);
+    fake_hc_remove(hc);
+}
+
+// The hub goes while its descriptor is read.
+static void gone_in_setup(void) {
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    rule(&hub.device, HUB_IN, TENDRIL_HUB_REQ_GET_DESCRIPTOR, -1, SIZE_MAX, MODEL_PENDING);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_absent_silent(true);
+    fake_hc_plug(hc, 1, &hub.device);
+    fake_hc_run(hc, 1000);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 1000);
+    CHECK(tendril_hc_port_device(hc, 1) == NULL);
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "wake_through_hub", wake_through_hub },
     { "suspend_hub", suspend_hub },
     { "too_many_ports", too_many_ports },
     { "unplug_mid_status", unplug_mid_status },
-    { "unplug_mid_repower", unplug_mid_repower }
+    { "unplug_mid_repower", unplug_mid_repower },
+    { "hub_changes", hub_changes },
+    { "status_errors", status_errors },
+    { "status_endpoint", status_endpoint },
+    { "descriptors", descriptors },
+    { "full_speed_hub", full_speed_hub },
+    { "multi_tt", multi_tt },
+    { "controller_setup", controller_setup },
+    { "port_trouble", port_trouble_case },
+    { "indicators", indicators },
+    { "translators", translators },
+    { "gone_in_setup", gone_in_setup }
 };
 
 int main(int argc, char **argv) {
