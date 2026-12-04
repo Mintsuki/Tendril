@@ -946,7 +946,7 @@ functions, and their asynchronous calls follow the [conventions](#conventions).
   byte, which is `id`; input reports with an ID the report descriptor does not
   define are dropped), `key(hid, key, pressed, modifiers)` with keyboard usage
   IDs, and `pointer(hid, event)` with relative motion, absolute position,
-  wheel, pan, and buttons.
+  the steps of relative wheels (`wheel` and `pan`), and buttons.
 - As FreeBSD's `sys/dev/hid/hkbd.c` and `hms.c` (BSD-2-Clause) do, a boot
   keyboard or mouse whose report descriptor cannot be read or parsed uses the
   boot protocol; so do the keyboards FreeBSD's quirk tables list, and the

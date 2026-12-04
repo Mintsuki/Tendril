@@ -587,14 +587,20 @@ static void process_pointer(
                     have = true;
                     break;
                 }
+                // HID 1.11 6.2.2.5: an absolute wheel gives a position rather
+                // than a change, which is all a scroll takes.
                 case GD_USAGE(0x38): {
-                    ev.wheel += v;
-                    have = true;
+                    if (relative) {
+                        ev.wheel += v;
+                        have = true;
+                    }
                     break;
                 }
                 case TENDRIL_HID_USAGE(TENDRIL_HID_PAGE_CONSUMER, 0x238): {
-                    ev.pan += v;
-                    have = true;
+                    if (relative) {
+                        ev.pan += v;
+                        have = true;
+                    }
                     break;
                 }
                 default: {

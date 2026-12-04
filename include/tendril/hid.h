@@ -190,6 +190,7 @@ struct tendril_hid;
 struct tendril_hid_pointer_event {
     int32_t dx;
     int32_t dy;
+    // Steps of relative wheels: Wheel, and AC Pan.
     int32_t wheel;
     int32_t pan;
     // Bit n is button n + 1.
