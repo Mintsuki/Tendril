@@ -3502,10 +3502,16 @@ static void reset_step(struct dev_op *op) {
             return;
         }
         case RST_SET_ADDRESS: {
-            if (st != TENDRIL_OK) {
+            // BEGIN FreeBSD sys/dev/usb/usb_device.c
+            // As at enumeration, after FreeBSD's sys/dev/usb/usb_device.c
+            // (BSD-2-Clause, usb_alloc_device), a failure is carried on past,
+            // as some devices take the address before the status stage, which
+            // reading the descriptor at the new address shows.
+            if (st == TENDRIL_ERR_NO_DEVICE) {
                 reset_lost(op, "SET_ADDRESS failed", st);
                 return;
             }
+            // END FreeBSD sys/dev/usb/usb_device.c
             reset_settle(op);
             return;
         }
