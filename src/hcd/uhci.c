@@ -101,6 +101,8 @@
 
 #include "../core.h"
 
+#ifndef TENDRIL_NO_UHCI
+
 #define REG_USBCMD 0x00
 #define REG_USBSTS 0x02
 #define REG_USBINTR 0x04
@@ -1882,3 +1884,5 @@ const struct tendril_hcd_ops tendril_uhci_ops = {
     .submit = uhci_submit,
     .cancel = uhci_cancel
 };
+
+#endif

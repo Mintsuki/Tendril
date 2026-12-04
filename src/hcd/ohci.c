@@ -98,6 +98,8 @@
 
 #include "../core.h"
 
+#ifndef TENDRIL_NO_OHCI
+
 #define REG_REVISION 0x00
 #define REG_CONTROL 0x04
 #define REG_COMMAND_STATUS 0x08
@@ -2041,3 +2043,5 @@ const struct tendril_hcd_ops tendril_ohci_ops = {
     .submit = ohci_submit,
     .cancel = ohci_cancel
 };
+
+#endif

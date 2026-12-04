@@ -92,6 +92,8 @@
 
 #include "../core.h"
 
+#ifndef TENDRIL_NO_XHCI
+
 #define CAP_CAPLENGTH 0x00
 #define CAP_HCSPARAMS1 0x04
 #define CAP_HCSPARAMS2 0x08
@@ -3488,3 +3490,5 @@ const struct tendril_hcd_ops tendril_xhci_ops = {
     .submit = xhci_submit,
     .cancel = xhci_cancel
 };
+
+#endif

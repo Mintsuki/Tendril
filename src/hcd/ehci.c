@@ -179,6 +179,8 @@
 
 #include "../core.h"
 
+#ifndef TENDRIL_NO_EHCI
+
 #define CAP_LENGTH 0x00
 #define CAP_HCSPARAMS 0x04
 #define CAP_HCCPARAMS 0x08
@@ -2661,3 +2663,5 @@ const struct tendril_hcd_ops tendril_ehci_ops = {
     .submit = ehci_submit,
     .cancel = ehci_cancel
 };
+
+#endif

@@ -37,6 +37,8 @@
 
 #include "../core.h"
 
+#ifndef TENDRIL_NO_EHCI
+
 void tendril_ehci_chipset_fixes(void *ctx) {
     // Type 0 header (PCI Local Bus Specification Revision 3.0, 6.2.1).
     uint16_t vendor = tendril_glue_pci_read16(ctx, 0x00);
@@ -72,3 +74,5 @@ void tendril_ehci_chipset_fixes(void *ctx) {
         }
     }
 }
+
+#endif
