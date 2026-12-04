@@ -54,6 +54,8 @@ the devices present at boot are all up.
   threading, and power management.
 - [docs/SPECIFICATIONS.md](docs/SPECIFICATIONS.md): the specifications the code
   follows.
+- [docs/TESTING.md](docs/TESTING.md): the tests, which run the core and the
+  class drivers on the host under sanitisers and fuzzers.
 - [3RDPARTY.md](3RDPARTY.md): the code and data Tendril draws on from other
   projects, with their notices.
 

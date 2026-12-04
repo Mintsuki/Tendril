@@ -1,0 +1,86 @@
+# Testing Tendril
+
+The tests in `tests/` build the core and the class drivers for the host, with
+a fake controller standing in for the xHCI driver and models of devices
+behind its root ports, and run them under AddressSanitizer,
+UndefinedBehaviorSanitizer, and MemorySanitizer, with GCC and Clang, as unit
+tests and as fuzzers. The controller drivers themselves are left out, as no
+host has their hardware.
+
+## Running them
+
+The tests need GCC, Clang with its sanitisers and libFuzzer, and, for
+coverage, `llvm-profdata` and `llvm-cov`. From `tests/`:
+
+```sh
+make check        # every unit test under each sanitiser build
+make fuzz         # every fuzzer for FUZZ_SECONDS seconds (60 by default)
+make replay       # the fuzzers' corpora and seeds under the sanitisers
+make coverage     # line coverage of src/, in build/cov/
+make clean
+```
+
+`make check` builds three variants of everything, each in a directory of its
+own under `build/`: `asan-clang` and `asan-gcc`, with AddressSanitizer and
+UndefinedBehaviorSanitizer, and `msan`, with MemorySanitizer. Any finding
+stops the test that made it. `VARIANT=<name>` with `units`, `run-units`,
+`fuzzers`, or `replayers` builds or runs one variant, also `cov` and `fuzz`,
+the builds `make coverage` and `make fuzz` use.
+
+A unit test runs its cases one after another, or those named on its command
+line, as `build/asan-clang/bin/core suspend halt`. Two environment variables
+help with one that fails: `TENDRIL_TEST_LOG=<level>` prints the library's log
+up to that level (4 for everything), and `TENDRIL_TEST_TRACE=1` prints every
+transfer the fake controller completes, with what came back, and every port
+operation.
+
+The fuzzers keep what they find in `build/corpus/` and write the inputs that
+crash in `build/`, as libFuzzer names them; `build/asan-clang/replay/<fuzzer>
+<file>` replays one without libFuzzer.
+
+## What runs
+
+- The glue (`host/glue.c`) tracks every allocation and checks its size and kind
+  when it is freed, fills new memory with a pattern rather than zeroes, and
+  checks that the lock is never taken twice. Its clock is fake: it moves on by
+  a microsecond each time the library reads it, and the fake controller moves
+  it on to whatever is due next when nothing else happens. A test can have the
+  `n`th allocation fail.
+- The fake controller (`host/fake_hc.c`) gives each transfer to the model
+  behind its port, through the models of any hubs on the way, serves
+  interrupt endpoints once an interval, and resets, suspends, and powers its
+  root ports as the core asks. It can fail as a controller does on a host
+  system error.
+- The models (`host/model*.c`) answer the standard requests from their
+  descriptors and leave the rest to each model, such as a hub, a HID device,
+  a loopback device for the core's own interface, or the stream that the
+  fuzzers fill.
+- Each test case starts from a clean glue and fails where it leaves an
+  allocation behind.
+
+## Fuzzing
+
+`fuzz_hid_parse` hands its input to the HID report descriptor parser and to
+the functions that read fields through the result. `fuzz_device` makes a
+device of its input, plugs it into a root port with every class driver
+registered, runs it for three seconds of fake time, and unplugs it: the input
+starts with the device's speed, its device descriptor, and its configuration
+descriptor, and the rest answers, one at a time, every request and transfer
+that the standard handling leaves to the device. Each driver that attaches to
+it is put through its asynchronous calls, and when the controller is removed,
+everything must have been given back.
+
+The seeds come from the models: `make seeds` runs each through the same
+three seconds with its answers recorded in the stream's format, so that each
+seed takes its device as far as the model does. A seed that a stream replays
+differently from its model is reported as it is written.
+
+## Writing tests
+
+A unit test is a `.c` file in `tests/unit/` with a table of cases and a
+`main()` that hands it to `check_main()`; the makefile finds it by itself.
+`CHECK(condition)` records a failure and goes on. A case adds the fake
+controller, plugs models into its ports, and runs it with `fake_hc_run()`,
+`fake_hc_run_until()`, or `fake_hc_settle()`, which moves the fake clock as
+far as it needs to and no further. A fuzzer is a `fuzz_*.c` file in
+`tests/fuzz/` that defines `LLVMFuzzerTestOneInput()`.

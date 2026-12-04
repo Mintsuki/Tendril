@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//
+// Copyright (C) 2026 Mintsuki and contributors.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice,
+//    this list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+// Writes seed inputs for the fuzzers into the directories given. Each device
+// seed is recorded from a model run as the device fuzzer runs the stream, so
+// its answers come in the order the core asks for them.
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <tendril/tendril.h>
+#include <host/exercise.h>
+#include <host/glue.h>
+#include <host/model.h>
+#include <host/model_hid.h>
+#include <host/model_stream.h>
+
+#define ROOM 65536
+
+static uint8_t tape_data[ROOM];
+static uint8_t replay_data[ROOM];
+static uint8_t seed[ROOM];
+static struct model_stream stream;
+
+static bool write_file(const char *dir, const char *name, const uint8_t *data, size_t size) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) {
+        fprintf(stderr, "seeds: cannot open %s\n", path);
+        return false;
+    }
+    bool ok = fwrite(data, 1, size, f) == size;
+    ok &= fclose(f) == 0;
+    if (!ok) {
+        fprintf(stderr, "seeds: cannot write %s\n", path);
+    }
+    return ok;
+}
+
+// Records `model`, writes the seed, and replays it through the stream, which
+// must give the same answers.
+static bool record(const char *dir, const char *name, struct model_device *model) {
+    struct model_tape tape = { tape_data, sizeof(tape_data), 0, false, false, 0 };
+    glue_reset();
+    exercise_register();
+    model->tape = &tape;
+    exercise_device(model);
+    model->tape = NULL;
+    size_t head = model_stream_head(seed, ROOM, model->speed, model->device, model->configs[0]);
+    if (tape.full || head == 0 || head + tape.size > ROOM) {
+        fprintf(stderr, "seeds: %s does not fit\n", name);
+        return false;
+    }
+    memcpy(seed + head, tape.data, tape.size);
+    if (!write_file(dir, name, seed, head + tape.size)) {
+        return false;
+    }
+    struct model_tape replay = { replay_data, sizeof(replay_data), 0, false, false, 0 };
+    glue_reset();
+    model_stream_init(&stream, seed, head + tape.size);
+    stream.device.tape = &replay;
+    exercise_device(&stream.device);
+    size_t same = 0;
+    while (same < tape.size && same < replay.size && tape.data[same] == replay.data[same]) {
+        same++;
+    }
+    if (same != tape.size || replay.size != tape.size) {
+        fprintf(
+            stderr, "seeds: %s replays the same for %zu of %zu bytes\n",
+            name, same, tape.size
+        );
+    }
+    return true;
+}
+
+static bool hid_seeds(const char *dir) {
+    static struct model_hid hid;
+    bool ok = true;
+    model_hid_init(
+        &hid, model_hid_keyboard_desc, model_hid_keyboard_desc_size, 1, TENDRIL_SPEED_FULL
+    );
+    static const uint8_t keys[][8] = { { 0, 0, 4, 5 }, { 2, 0, 4 }, { 0 } };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        model_hid_report(&hid, keys[i], sizeof(keys[0]));
+    }
+    ok &= record(dir, "hid-keyboard", &hid.device);
+    model_hid_init(&hid, model_hid_mouse_desc, model_hid_mouse_desc_size, 2, TENDRIL_SPEED_LOW);
+    static const uint8_t moves[][4] = { { 1, 5, 0xfb, 1 }, { 0, 0x80, 0x7f, 0xff } };
+    for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
+        model_hid_report(&hid, moves[i], sizeof(moves[0]));
+    }
+    ok &= record(dir, "hid-mouse", &hid.device);
+    // Five contacts to a report, eight in all, then all lifted.
+    static uint8_t desc[1024];
+    size_t size = model_hid_touch_desc(desc, sizeof(desc), 5, 10);
+    model_hid_init(&hid, desc, size, 0, TENDRIL_SPEED_FULL);
+    uint8_t report[32];
+    for (size_t frame = 0; frame < 2; frame++) {
+        memset(report, 0, sizeof(report));
+        report[0] = 1;
+        for (size_t i = 0; i < 5; i++) {
+            report[1 + 6 * i] = frame == 0 ? 1 : 0;
+            report[2 + 6 * i] = (uint8_t)(10 + i);
+            report[3 + 6 * i] = (uint8_t)(i * 40);
+            report[5 + 6 * i] = (uint8_t)(i * 30);
+        }
+        report[31] = frame == 0 ? 8 : 5;
+        model_hid_report(&hid, report, sizeof(report));
+        report[31] = 0;
+        model_hid_report(&hid, report, sizeof(report));
+    }
+    ok &= record(dir, "hid-touch", &hid.device);
+    return ok;
+}
+
+static bool hub_seed(const char *dir) {
+    static struct model_hub hub;
+    static struct model_hid kbd;
+    model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
+    model_hid_init(
+        &kbd, model_hid_keyboard_desc, model_hid_keyboard_desc_size, 1, TENDRIL_SPEED_FULL
+    );
+    model_hub_plug(&hub, 2, &kbd.device);
+    return record(dir, "hub", &hub.device);
+}
+
+static bool parse_seeds(const char *dir) {
+    bool ok = write_file(dir, "keyboard", model_hid_keyboard_desc, model_hid_keyboard_desc_size);
+    ok &= write_file(dir, "mouse", model_hid_mouse_desc, model_hid_mouse_desc_size);
+    static const struct {
+        const char *name;
+        size_t fingers;
+        uint8_t max_count;
+    } touch[] = {
+        { "touch-20", 20, 40 },
+        { "touch-hybrid", 5, 40 },
+        { "touch-serial", 1, 0 }
+    };
+    static uint8_t desc[2048];
+    for (size_t i = 0; i < sizeof(touch) / sizeof(touch[0]); i++) {
+        size_t size = model_hid_touch_desc(
+            desc, sizeof(desc), touch[i].fingers, touch[i].max_count
+        );
+        ok &= write_file(dir, touch[i].name, desc, size);
+    }
+    return ok;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        fprintf(stderr, "usage: seeds fuzz_device-dir fuzz_hid_parse-dir\n");
+        return 2;
+    }
+    bool ok = hid_seeds(argv[1]);
+    ok &= hub_seed(argv[1]);
+    ok &= parse_seeds(argv[2]);
+    return ok ? 0 : 1;
+}

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//
+// Copyright (C) 2026 Mintsuki and contributors.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice,
+//    this list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+// Devices for the fake controller: descriptors and the standard requests, with
+// the rest left to each model's operations, and hubs.
+
+#ifndef HOST__MODEL_H
+#define HOST__MODEL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Answers a transfer with nothing yet, as a device that NAKs does.
+#define MODEL_PENDING (-10000)
+
+// A setup packet, in CPU byte order.
+struct model_setup {
+    uint8_t request_type;
+    uint8_t request;
+    uint16_t value;
+    uint16_t index;
+    uint16_t length;
+};
+
+struct model_device;
+
+struct model_ops {
+    // A control request the standard handling leaves: the OUT data in `data`,
+    // or room there for `length` IN bytes, how many given in *actual.
+    int (*control)(
+        struct model_device *model,
+        const struct model_setup *setup,
+        uint8_t *data,
+        size_t length,
+        size_t *actual
+    );
+    // A transfer on another endpoint, `address` with its direction bit, the
+    // same way.
+    int (*transfer)(
+        struct model_device *model,
+        uint8_t address,
+        uint16_t stream,
+        uint8_t *data,
+        size_t length,
+        size_t *actual
+    );
+    // The device's port reset it.
+    void (*reset)(struct model_device *model);
+};
+
+// A tape of answers, as model_stream reads them: each starts with a byte whose
+// low 3 bits pick it. A data answer gives its length, in 2 bytes where bit 3
+// is set and in 1 byte otherwise, then its bytes, which only IN transfers
+// carry. A pending one with bit 3 set is a run, and its next byte is how many
+// more asks it answers.
+#define MODEL_TAPE_DATA 0
+#define MODEL_TAPE_STALL 5
+#define MODEL_TAPE_IO 6
+#define MODEL_TAPE_PENDING 7
+#define MODEL_TAPE_LONG 8
+
+struct model_tape {
+    uint8_t *data;
+    size_t room;
+    size_t size;
+    bool full;
+    // Where the count of the pending run that the last answer joined is.
+    bool in_run;
+    size_t run;
+};
+
+struct model_hub;
+
+struct model_device {
+    const struct model_ops *ops;
+    void *ctx;
+    int speed;
+    // The device descriptor, the configurations with their subordinate
+    // descriptors, string n at strings[n - 1], and an optional BOS.
+    const uint8_t *device;
+    const uint8_t *const *configs;
+    size_t num_configs;
+    const char *const *strings;
+    size_t num_strings;
+    const uint8_t *bos;
+    // Kept by the standard requests: the address, the configuration value, the
+    // interfaces' alternate settings, and the halted endpoints, bit n for OUT
+    // endpoint n and bit n + 16 for IN.
+    uint8_t address;
+    uint8_t configuration;
+    uint8_t alts[32];
+    uint32_t halted;
+    bool remote_wakeup;
+    // Set for hub models.
+    struct model_hub *hub;
+    size_t requests;
+    // Set to record every answer a stream would give in the model's place.
+    struct model_tape *tape;
+};
+
+// The total length of a configuration descriptor.
+size_t model_config_length(const uint8_t *config);
+
+// A control transfer to the device; a status, or MODEL_PENDING.
+int model_control(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+);
+// A transfer on another endpoint; a halted one stalls until cleared.
+int model_transfer(
+    struct model_device *model,
+    uint8_t address,
+    uint16_t stream,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+);
+void model_reset(struct model_device *model);
+// The bit of endpoint `address` in `halted`.
+uint32_t model_halt_bit(uint8_t address);
+
+#define MODEL_HUB_PORTS 15
+
+struct model_hub_port {
+    struct model_device *child;
+    bool powered;
+    bool enabled;
+    bool suspended;
+    bool resetting;
+    bool over_current;
+    uint64_t reset_end;
+    uint16_t change;
+};
+
+struct model_hub {
+    struct model_device device;
+    size_t num_ports;
+    struct model_hub_port ports[MODEL_HUB_PORTS];
+    uint8_t device_desc[18];
+    uint8_t config[25];
+    uint8_t hub_desc[12];
+    const uint8_t *configs[1];
+    // Requests left unanswered: SET_FEATURE(PORT_POWER), and GET_STATUS of a
+    // port.
+    bool hold_power;
+    bool hold_status;
+};
+
+// A USB 2.0 hub of `num_ports` ports, self-powered, its ports switched one by
+// one.
+void model_hub_init(struct model_hub *hub, size_t num_ports, int speed);
+// Plugs `child` into `port`, from 1, or unplugs what is there with NULL.
+void model_hub_plug(struct model_hub *hub, size_t port, struct model_device *child);
+struct model_device *model_hub_child(struct model_hub *hub, size_t port);
+// Raises or ends an over-current on `port`.
+void model_hub_over_current(struct model_hub *hub, size_t port, bool on);
+bool model_hub_suspended(struct model_hub *hub, size_t port);
+// The device on `port` signals a remote wakeup; false where it is not
+// suspended or was not allowed to.
+bool model_hub_wake(struct model_hub *hub, size_t port);
+
+#endif

@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//
+// Copyright (C) 2026 Mintsuki and contributors.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice,
+//    this list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <tendril/glue.h>
+#include <tendril/tendril.h>
+#include <host/glue.h>
+
+// Allocations, by address: their sizes and kinds, checked when freed.
+struct entry {
+    uintptr_t address;
+    size_t size;
+    bool dma;
+    bool used;
+    bool gone;
+};
+
+static struct entry *table;
+static size_t table_size;
+static size_t table_used;
+static size_t outstanding;
+
+static uint64_t now;
+static size_t fail_in;
+static size_t attempts;
+static size_t split;
+static int lock_depth;
+
+#define LOG_RING 64
+#define LOG_LEN 200
+
+static char ring[LOG_RING][LOG_LEN];
+static size_t ring_next;
+static size_t warnings;
+static int log_level;
+static bool log_level_read;
+
+static void die(const char *what, uintptr_t address, size_t size) {
+    fprintf(stderr, "glue: %s (%#lx, %zu bytes)\n", what, (unsigned long)address, size);
+    abort();
+}
+
+static size_t slot_of(uintptr_t address) {
+    return (size_t)((address >> 4) * (uint64_t)0x9e3779b97f4a7c15 >> 7) & (table_size - 1);
+}
+
+static void table_grow(void);
+
+static void table_add(uintptr_t address, size_t size, bool dma) {
+    if ((table_used + 1) * 2 > table_size) {
+        table_grow();
+    }
+    size_t i = slot_of(address);
+    while (table[i].used && !table[i].gone) {
+        i = (i + 1) & (table_size - 1);
+    }
+    if (!table[i].used) {
+        table_used++;
+    }
+    table[i] = (struct entry){ address, size, dma, true, false };
+    outstanding++;
+}
+
+static void table_grow(void) {
+    struct entry *old = table;
+    size_t old_size = table_size;
+    table_size = table_size == 0 ? 1024 : table_size * 2;
+    table = calloc(table_size, sizeof(struct entry));
+    if (table == NULL) {
+        die("out of host memory", 0, 0);
+    }
+    table_used = 0;
+    outstanding = 0;
+    for (size_t i = 0; i < old_size; i++) {
+        if (old[i].used && !old[i].gone) {
+            table_add(old[i].address, old[i].size, old[i].dma);
+        }
+    }
+    free(old);
+}
+
+static void table_remove(uintptr_t address, size_t size, bool dma) {
+    if (table_size == 0) {
+        die("free of memory never allocated", address, size);
+    }
+    size_t i = slot_of(address);
+    while (table[i].used) {
+        if (!table[i].gone && table[i].address == address) {
+            if (table[i].size != size) {
+                fprintf(stderr, "glue: allocated as %zu bytes\n", table[i].size);
+                die("free with the wrong size", address, size);
+            }
+            if (table[i].dma != dma) {
+                die("free with the wrong function", address, size);
+            }
+            table[i].gone = true;
+            outstanding--;
+            return;
+        }
+        i = (i + 1) & (table_size - 1);
+    }
+    die("free of memory never allocated", address, size);
+}
+
+void glue_reset(void) {
+    free(table);
+    table = NULL;
+    table_size = 0;
+    table_used = 0;
+    outstanding = 0;
+    now = 0;
+    fail_in = 0;
+    attempts = 0;
+    split = 0;
+    lock_depth = 0;
+    ring_next = 0;
+    warnings = 0;
+    memset(ring, 0, sizeof(ring));
+    if (!log_level_read) {
+        const char *env = getenv("TENDRIL_TEST_LOG");
+        log_level = env != NULL ? atoi(env) : -1;
+        log_level_read = true;
+    }
+    tendril_set_log_level(log_level > TENDRIL_LOG_INFO ? log_level : TENDRIL_LOG_INFO);
+}
+
+uint64_t glue_now(void) {
+    now += 1000;
+    return now;
+}
+
+uint64_t glue_time(void) {
+    return now;
+}
+
+void glue_set_now(uint64_t ns) {
+    now = ns;
+}
+
+size_t glue_outstanding(void) {
+    return outstanding;
+}
+
+void glue_fail_alloc(size_t n) {
+    fail_in = n;
+}
+
+void glue_map_split(size_t bytes) {
+    split = bytes;
+}
+
+size_t glue_warnings(void) {
+    return warnings;
+}
+
+bool glue_logged(const char *text) {
+    for (size_t i = 0; i < LOG_RING; i++) {
+        if (strstr(ring[i], text) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// MemorySanitizer builds leave new memory as it is, to report reads of it
+// themselves.
+#ifdef GLUE_NO_POISON
+#   define POISON false
+#else
+#   define POISON true
+#endif
+
+// Neither kind of memory need be zeroed (docs/API.md), so code that takes it
+// for zeroed reads this instead.
+static void poison(void *p, size_t size) {
+    if (POISON) {
+        memset(p, 0xa5, size);
+    }
+}
+
+static bool failing(void) {
+    attempts++;
+    if (fail_in == 0) {
+        return false;
+    }
+    return --fail_in == 0;
+}
+
+size_t glue_allocations(void) {
+    return attempts;
+}
+
+void *tendril_glue_alloc(size_t size) {
+    if (size == 0) {
+        die("allocation of 0 bytes", 0, 0);
+    }
+    if (failing()) {
+        return NULL;
+    }
+    void *p = malloc(size);
+    if (p == NULL) {
+        die("out of host memory", 0, size);
+    }
+    poison(p, size);
+    table_add((uintptr_t)p, size, false);
+    return p;
+}
+
+void tendril_glue_free(void *ptr, size_t size) {
+    if (ptr == NULL) {
+        return;
+    }
+    table_remove((uintptr_t)ptr, size, false);
+    free(ptr);
+}
+
+void *tendril_glue_dma_alloc(void *ctx, size_t size, size_t align, bool dma32, uint64_t *dma) {
+    (void)ctx;
+    (void)dma32;
+    if (size == 0 || align == 0 || (align & (align - 1)) != 0) {
+        die("DMA allocation of no size or a bad alignment", align, size);
+    }
+    if (failing()) {
+        return NULL;
+    }
+    size_t a = align < sizeof(void *) ? sizeof(void *) : align;
+    void *p = aligned_alloc(a, (size + a - 1) / a * a);
+    if (p == NULL) {
+        die("out of host memory", 0, size);
+    }
+    poison(p, size);
+    table_add((uintptr_t)p, size, true);
+    *dma = (uint64_t)(uintptr_t)p;
+    return p;
+}
+
+void tendril_glue_dma_free(void *ctx, void *ptr, size_t size) {
+    (void)ctx;
+    if (ptr == NULL) {
+        return;
+    }
+    table_remove((uintptr_t)ptr, size, true);
+    free(ptr);
+}
+
+size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t *dma) {
+    (void)ctx;
+    (void)dir;
+    *dma = (uint64_t)(uintptr_t)ptr;
+    if (split != 0) {
+        size_t room = split - (size_t)((uintptr_t)ptr % split);
+        return room < size ? room : size;
+    }
+    return size;
+}
+
+void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t dma) {
+    (void)ctx;
+    (void)dir;
+    if (dma != (uint64_t)(uintptr_t)ptr) {
+        die("unmap of an address the mapping did not give", (uintptr_t)ptr, size);
+    }
+}
+
+void tendril_glue_dma_barrier(void) {}
+
+uint8_t tendril_glue_read8(void *ctx, uint32_t offset) {
+    (void)ctx;
+    (void)offset;
+    return 0;
+}
+
+uint16_t tendril_glue_read16(void *ctx, uint32_t offset) {
+    (void)ctx;
+    (void)offset;
+    return 0;
+}
+
+uint32_t tendril_glue_read32(void *ctx, uint32_t offset) {
+    (void)ctx;
+    (void)offset;
+    return 0;
+}
+
+void tendril_glue_write8(void *ctx, uint32_t offset, uint8_t value) {
+    (void)ctx;
+    (void)offset;
+    (void)value;
+}
+
+void tendril_glue_write16(void *ctx, uint32_t offset, uint16_t value) {
+    (void)ctx;
+    (void)offset;
+    (void)value;
+}
+
+void tendril_glue_write32(void *ctx, uint32_t offset, uint32_t value) {
+    (void)ctx;
+    (void)offset;
+    (void)value;
+}
+
+uint8_t tendril_glue_pci_read8(void *ctx, uint16_t offset) {
+    (void)ctx;
+    (void)offset;
+    return 0;
+}
+
+uint16_t tendril_glue_pci_read16(void *ctx, uint16_t offset) {
+    (void)ctx;
+    (void)offset;
+    return 0;
+}
+
+uint32_t tendril_glue_pci_read32(void *ctx, uint16_t offset) {
+    (void)ctx;
+    (void)offset;
+    return 0;
+}
+
+void tendril_glue_pci_write8(void *ctx, uint16_t offset, uint8_t value) {
+    (void)ctx;
+    (void)offset;
+    (void)value;
+}
+
+void tendril_glue_pci_write16(void *ctx, uint16_t offset, uint16_t value) {
+    (void)ctx;
+    (void)offset;
+    (void)value;
+}
+
+void tendril_glue_pci_write32(void *ctx, uint16_t offset, uint32_t value) {
+    (void)ctx;
+    (void)offset;
+    (void)value;
+}
+
+bool tendril_glue_pci_find_read8(
+    void *ctx,
+    uint16_t vendor,
+    uint16_t device,
+    uint16_t offset,
+    uint8_t *value
+) {
+    (void)ctx;
+    (void)vendor;
+    (void)device;
+    (void)offset;
+    (void)value;
+    return false;
+}
+
+uint64_t tendril_glue_time_ns(void) {
+    return glue_now();
+}
+
+void tendril_glue_lock(void *ctx) {
+    (void)ctx;
+    // The embedder's lock may be a spinlock, which taken twice never returns.
+    if (lock_depth != 0) {
+        die("lock taken while held", 0, 0);
+    }
+    lock_depth++;
+}
+
+void tendril_glue_unlock(void *ctx) {
+    (void)ctx;
+    if (lock_depth != 1) {
+        die("unlock of a lock not held", 0, 0);
+    }
+    lock_depth--;
+}
+
+void tendril_glue_log(int level, const char *message) {
+    if (level <= TENDRIL_LOG_WARN) {
+        warnings++;
+    }
+    snprintf(ring[ring_next], LOG_LEN, "%s", message);
+    ring_next = (ring_next + 1) % LOG_RING;
+    if (level <= log_level) {
+        fprintf(
+            stderr, "[%llu.%06llu] %d %s\n",
+            (unsigned long long)(now / 1000000000), (unsigned long long)(now / 1000 % 1000000),
+            level, message
+        );
+    }
+}
