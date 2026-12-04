@@ -277,12 +277,28 @@ static void disable_fails(void) {
     if (add()) {
         model_loop_init(&loop, TENDRIL_SPEED_HIGH);
         CHECK(store(plug(1, &loop.device)));
-        emu_xhci_cmd_fail(&emu, EMU_XHCI_DISABLE_SLOT, 0, EMU_XHCI_CC_SLOT_NOT_ENABLED);
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_DISABLE_SLOT, 0, EMU_XHCI_CC_PARAMETER);
         emu_xhci_plug(&emu, 1, NULL);
         emu_xhci_run(&emu, 100);
         CHECK(glue_logged("left enabled"));
         model_loop_init(&loop2, TENDRIL_SPEED_SUPER);
         CHECK(store(plug(3, &loop2.device)));
+    }
+    done(0);
+}
+
+// A device unplugged whose slot the controller lost, and finds not enabled
+// (xHCI 1.2, 4.6.4): its memory goes with it.
+static void disable_not_enabled(void) {
+    emu_xhci_init(&emu, 2, 2);
+    if (add()) {
+        size_t before = glue_outstanding();
+        model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+        CHECK(store(plug(1, &loop.device)));
+        emu.slots[emu_xhci_slot(&emu, &loop.device)].enabled = false;
+        emu_xhci_plug(&emu, 1, NULL);
+        emu_xhci_run(&emu, 100);
+        CHECK(!glue_logged("left enabled") && glue_outstanding() == before);
     }
     done(0);
 }
@@ -998,6 +1014,7 @@ static const struct check_case cases[] = {
     { "configure_fails", configure_fails },
     { "hub_fails", hub_fails },
     { "disable_fails", disable_fails },
+    { "disable_not_enabled", disable_not_enabled },
     { "disable_slot_dies", disable_slot_dies },
     { "recovery_fails", recovery_fails },
     { "cmd_abort", cmd_abort },

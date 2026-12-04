@@ -242,6 +242,7 @@
 #define CC_RESOURCE 7
 #define CC_BANDWIDTH 8
 #define CC_NO_SLOTS 9
+#define CC_SLOT_NOT_ENABLED 11
 #define CC_SHORT_PACKET 13
 #define CC_RING_UNDERRUN 14
 #define CC_RING_OVERRUN 15
@@ -3254,7 +3255,9 @@ static void disable_slot_done(
     (void)ev;
     x->devs[xd->slot] = NULL;
     dev->hcd = NULL;
-    if (code == CC_SUCCESS) {
+    // A slot found not enabled has no contexts or rings of the controller's
+    // either (xHCI 1.2, 4.6.4).
+    if (code == CC_SUCCESS || code == CC_SLOT_NOT_ENABLED) {
         x->dcbaa[xd->slot] = 0;
         dev_free_mem(hc, xd);
     } else {
