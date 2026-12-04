@@ -10,7 +10,8 @@ functions.
   PCI quirks of EHCI and xHCI controllers.
 - Hubs: USB 2.0 hubs, transaction translators included, and SuperSpeed hubs.
 - Class drivers:
-  - HID: keyboards, pointing devices, and raw reports (`tendril/hid.h`).
+  - HID: keyboards, pointing devices, consumer controls, system controls,
+    digitisers, and raw reports (`tendril/hid.h`).
   - Mass storage: Bulk-Only, CBI, and UAS (`tendril/msc.h`).
   - Serial ports: CDC ACM, FTDI, PL2303, CH34x, and CP210x
     (`tendril/serial.h`).
