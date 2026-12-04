@@ -1986,7 +1986,8 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
         op->status = TENDRIL_ERR_UNSUPPORTED;
         return;
     }
-    // An older chip keeps the line control it starts with.
+    // An older chip takes its line control elsewhere, which this driver does
+    // not set.
     bool lcr_set = port->chip == CH_343 || port->ch_version >= CH_VERSION_30;
     if (!lcr_set
      && (c->data_bits != 8 || c->parity != TENDRIL_SERIAL_PARITY_NONE
