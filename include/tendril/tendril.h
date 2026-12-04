@@ -270,7 +270,9 @@ bool tendril_pci_hc_type(uint32_t class_code, int *type);
 uint32_t tendril_pci_hc_quirks(int type, uint16_t vendor, uint16_t device);
 
 // Takes the controller over from firmware, resets and starts it. Enumeration
-// then proceeds as tendril_hc_poll() is called.
+// then proceeds as tendril_hc_poll() is called. An EHCI controller is added
+// before its companions, or at least before they are polled, as they would
+// enumerate its high-speed devices at full speed until it is.
 int tendril_hc_add(const struct tendril_hc_config *config, struct tendril_hc **out);
 
 // Halts the controller, and resets it unless it is a UHCI controller, then

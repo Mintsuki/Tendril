@@ -457,6 +457,12 @@ Takes a controller over from firmware, resets it, and starts it.
   100 for UHCI and OHCI, but up to a second a step for a slow controller, and
   up to 5 seconds while firmware hands an EHCI or xHCI controller over.
   Devices are enumerated afterwards, by `tendril_hc_poll()`.
+- Add an EHCI controller before its companion UHCI or OHCI controllers, or at
+  least before they are first polled, though PCI order puts them first (EHCI
+  1.0 section 4.2: their function numbers are lower). Until the EHCI
+  controller is added, the ports are routed to the companions, which enumerate
+  high-speed devices there at full speed; those then disconnect, and come back
+  on the EHCI controller, their drivers seeing them twice.
 
 #### `void tendril_hc_remove(struct tendril_hc *hc)`
 
