@@ -416,10 +416,11 @@ const struct tendril_config_descriptor *tendril_device_config_descriptor(
 );
 // The active configuration, or NULL if unconfigured.
 const struct tendril_config_descriptor *tendril_device_active_config(struct tendril_device *dev);
-// Why enumeration left a device unconfigured: TENDRIL_ERR_NO_POWER where the
-// port cannot power the configuration it would take, TENDRIL_ERR_UNSUPPORTED
-// where it has none usable, or the error SET_CONFIGURATION failed with;
-// TENDRIL_OK where it is configured, or was left unconfigured on purpose.
+// Why enumeration left a device unconfigured, or a hub unused:
+// TENDRIL_ERR_NO_POWER where its port cannot power it, or a bus-powered hub
+// sits behind another; TENDRIL_ERR_UNSUPPORTED where no configuration is
+// usable, or a hub sits behind five others; else the error SET_CONFIGURATION
+// failed with. TENDRIL_OK where it is configured, or left so on purpose.
 int tendril_device_config_status(struct tendril_device *dev);
 const struct tendril_bos_descriptor *tendril_device_bos(struct tendril_device *dev);
 // UTF-8 strings read at enumeration, or NULL.

@@ -1454,9 +1454,11 @@ static void configured_continue(struct tendril_device *dev) {
         const char *why = NULL;
         if (dev->depth > MAX_HUB_DEPTH) {
             why = "too deep";
+            dev->config_status = TENDRIL_ERR_UNSUPPORTED;
         } else if (!dev->self_powered && parent != NULL
                 && !parent->self_powered) {
             why = "bus-powered behind a bus-powered hub";
+            dev->config_status = TENDRIL_ERR_NO_POWER;
         }
         if (why != NULL) {
             dev_name(dev, name, sizeof(name));

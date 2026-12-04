@@ -630,7 +630,7 @@ is held.
 | `struct tendril_interface *tendril_device_find_interface(dev, uint8_t number)` | The interface with `bInterfaceNumber` `number`, or NULL |
 | `bool tendril_device_suspended(dev)` | Whether it is suspended |
 | `bool tendril_device_can_wake(dev)` | Whether its active configuration supports remote wakeup |
-| `int tendril_device_config_status(dev)` | Why enumeration left a device unconfigured: `TENDRIL_ERR_NO_POWER` where the port cannot power the configuration it would take (see below), `TENDRIL_ERR_UNSUPPORTED` where it has none usable, or the error SET_CONFIGURATION failed with; `TENDRIL_OK` where it is configured, or was left unconfigured on purpose |
+| `int tendril_device_config_status(dev)` | Why enumeration left a device unconfigured, or a hub unused: `TENDRIL_ERR_NO_POWER` where its port cannot power it (see below), or a bus-powered hub sits behind another; `TENDRIL_ERR_UNSUPPORTED` where no configuration is usable, or a hub sits behind five others; else the error SET_CONFIGURATION failed with. `TENDRIL_OK` where it is configured, or left so on purpose |
 
 The device quirks, from FreeBSD's `sys/dev/usb/quirk/usb_quirk.h`
 (BSD-2-Clause) and meaning the same as there: `TENDRIL_DEV_QUIRK_NO_STRINGS`
