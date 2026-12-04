@@ -3995,8 +3995,11 @@ static void idle_work(struct tendril_work *work) {
     LOG_DEBUG("%s: idle, suspending", name);
     int st = tendril_device_suspend(dev, false, NULL, NULL);
     if (st != TENDRIL_OK) {
+        // Transfers submitted meanwhile, which wait for the device to be
+        // awake, go now.
         hc_lock(hc);
         dev->idle_suspend = false;
+        tendril_transfers_unpark(dev);
         tendril_timer_arm(hc, &dev->idle_timer, period);
         hc_unlock(hc);
     }
