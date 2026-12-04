@@ -95,13 +95,15 @@ struct tendril_serial_config {
     uint8_t data_bits;
     uint8_t parity;
     uint8_t stop_bits;
-    // RTS/CTS flow control, where the adapter can do it.
+    // RTS/CTS flow control, which CDC ACM and CH34x adapters cannot do.
     bool rtscts;
 };
 
 // Line settings, modem control lines, and break. Each completes through
 // `done`; those still queued fail with TENDRIL_ERR_NO_DEVICE if the port goes
-// away.
+// away. tendril_serial_configure() refuses a setting the adapter cannot make
+// with TENDRIL_ERR_UNSUPPORTED, and a rate out of its reach with
+// TENDRIL_ERR_INVALID, before sending anything.
 int tendril_serial_configure(
     struct tendril_serial *port,
     const struct tendril_serial_config *config,

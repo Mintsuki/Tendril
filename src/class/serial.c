@@ -1852,6 +1852,12 @@ static int op_queue_call(struct tendril_serial *port, struct serial_op *op) {
 
 static void acm_line(struct tendril_serial *port, struct serial_op *op) {
     const struct tendril_serial_config *c = &port->config;
+
+    // No request of CDC PSTN 1.2 sets flow control.
+    if (c->rtscts) {
+        op->status = TENDRIL_ERR_UNSUPPORTED;
+        return;
+    }
     uint8_t coding[7];
     put_le32(coding, c->baud);
     coding[4] = c->stop_bits;
@@ -1909,11 +1915,15 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
     uint8_t divisor;
     uint32_t max = port->chip == CH_343 ? 6000000 : 2000000;
 
-    if (c->baud == 0 || c->baud > max
-     || c->parity > TENDRIL_SERIAL_PARITY_EVEN) {
-        op->status = c->baud == 0 || c->baud > max
-                   ? TENDRIL_ERR_INVALID
-                   : TENDRIL_ERR_UNSUPPORTED;
+    if (c->baud == 0 || c->baud > max) {
+        op->status = TENDRIL_ERR_INVALID;
+        return;
+    }
+    // The line control register has odd and even parity and one or two stop
+    // bits, and nothing sets flow control.
+    if (c->parity > TENDRIL_SERIAL_PARITY_EVEN || c->stop_bits == TENDRIL_SERIAL_STOP_1_5
+     || c->rtscts) {
+        op->status = TENDRIL_ERR_UNSUPPORTED;
         return;
     }
     // The prescaler choice of FreeBSD's uchcom.c; the factor counts up to 256

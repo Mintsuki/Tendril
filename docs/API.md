@@ -1020,10 +1020,13 @@ management over it, are found the way it finds them.
   `tendril_serial_set_break(port, on, done, ctx)`, and
   `tendril_serial_write(port, data, len, done, ctx)`. **Return** `TENDRIL_OK`,
   `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_INVALID` (a configuration the driver
-  rejects, or a write without data), `TENDRIL_ERR_UNSUPPORTED` (a setting the
-  chip cannot make, or a break on a CDC ACM device that does not support
-  SendBreak), or `TENDRIL_ERR_NO_MEMORY`. Writes go out in order, and their
-  data must stay valid until `done`.
+  rejects, such as a rate out of the adapter's reach, or a write without
+  data), `TENDRIL_ERR_UNSUPPORTED` (a setting the adapter cannot make: RTS/CTS
+  flow control on a CDC ACM or CH34x adapter, mark or space parity or 1.5 stop
+  bits on a CH34x one, or a break on a CDC ACM device that does not support
+  SendBreak), or `TENDRIL_ERR_NO_MEMORY`. A configuration is refused before
+  anything is sent, leaving the line as it was. Writes go out in order, and
+  their data must stay valid until `done`.
 - `tendril_serial_configure_sync()` and `tendril_serial_write_sync()` are the
   synchronous forms.
 
