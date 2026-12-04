@@ -1925,6 +1925,9 @@ static bool close_endpoint(
     }
     qh->closing = true;
     qh->close = close;
+    if (close != NULL) {
+        close->remaining++;
+    }
     if (hc->dead) {
         if (qh->linked) {
             unlink_qh_hw(hc, qh);
@@ -1933,9 +1936,6 @@ static bool close_endpoint(
         list_add_tail(&ehci_of(hc)->unlinking, &qh->unlink_node);
         finish_unlink(hc, qh);
         return false;
-    }
-    if (close != NULL) {
-        close->remaining++;
     }
     start_unlink(hc, qh);
     return true;
