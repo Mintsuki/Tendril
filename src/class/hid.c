@@ -392,10 +392,11 @@ struct digitiser {
     uint32_t held_buttons[MAX_DIGITISERS];
     size_t num_held;
     // The contact whose position pointer events give, by its application and
-    // identifier.
+    // identifier, and when its application last gave it.
     bool following;
     uint32_t follow_application;
     uint32_t follow_id;
+    uint64_t follow_time;
 };
 
 struct tendril_hid {
@@ -1117,8 +1118,12 @@ static void digitiser_pointer(
     uint32_t buttons
 ) {
     struct digitiser *dig = hid->dig;
+    uint64_t now = tendril_now();
+    // Another application's contact keeps the pointer for as long as it stays.
+    bool other = dig->following && dig->follow_application != application
+              && now - dig->follow_time < CONTACT_GONE_MS * NS_PER_MS;
     const struct tendril_hid_contact *pick = NULL;
-    for (size_t i = 0; i < count; i++) {
+    for (size_t i = 0; i < count && !other; i++) {
         const struct tendril_hid_contact *c = &contacts[i];
         uint32_t need = TENDRIL_HID_CONTACT_IN_RANGE | TENDRIL_HID_CONTACT_CONFIDENT
                       | TENDRIL_HID_CONTACT_POSITION;
@@ -1133,7 +1138,9 @@ static void digitiser_pointer(
             pick = c;
         }
     }
-    dig->following = pick != NULL;
+    if (!other) {
+        dig->following = pick != NULL;
+    }
 
     struct tendril_hid_pointer_event ev = hid->pointer;
     ev.dx = 0;
@@ -1144,6 +1151,7 @@ static void digitiser_pointer(
     if (pick != NULL) {
         dig->follow_application = application;
         dig->follow_id = pick->id;
+        dig->follow_time = now;
         ev.absolute = true;
         ev.x = pick->x;
         ev.y = pick->y;

@@ -1194,7 +1194,8 @@ static void pointer_following(void) {
     unplug(hc);
 }
 
-// Without a digitiser callback, a pen and a touch screen both point.
+// Without a digitiser callback, a pen and a touch screen both point, the
+// contact that has the pointer keeping it for as long as it stays.
 static void two_digitisers(void) {
     static const uint8_t desc[] = {
         USAGE_PAGE(0x0d), USAGE(2), COLLECTION(APPLICATION), REPORT_ID(1), PEN, END_COLLECTION,
@@ -1210,7 +1211,13 @@ static void two_digitisers(void) {
     send(hc, &m, pen_down, sizeof(pen_down));
     CHECK(seen.pointers == 1 && seen.pointer.absolute && seen.pointer.x == 100);
     send(hc, &m, finger, sizeof(finger));
-    CHECK(seen.pointers == 2 && seen.pointer.absolute);
+    CHECK(seen.pointers == 2 && !seen.pointer.absolute && seen.pointer.x == 100);
+    // The pen, no longer reported, is taken as gone in time.
+    fake_hc_run(hc, 300);
+    send(hc, &m, finger, sizeof(finger));
+    CHECK(seen.pointers == 3 && seen.pointer.absolute && seen.pointer.x == 500);
+    send(hc, &m, pen_down, sizeof(pen_down));
+    CHECK(seen.pointers == 4 && !seen.pointer.absolute && seen.pointer.x == 500);
     unplug(hc);
 }
 
