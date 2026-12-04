@@ -275,6 +275,27 @@ static void cancel_on_dead(void) {
     }
 }
 
+// The end of a port's resume writes PORTSC with Suspend at zero, as a one
+// would ask for a suspend (EHCI 1.0, 2.3.9).
+static void resume_suspend_bit(void) {
+    simple_device(&devs[0], TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = start_device(&devs[0]);
+    struct tendril_device *d = hc != NULL ? tendril_hc_port_device(hc, 1) : NULL;
+    if (d == NULL) {
+        return;
+    }
+    emu.strict_suspend = true;
+    struct op op = { false, -1 };
+    CHECK(tendril_device_suspend(d, false, op_done, &op) == TENDRIL_OK);
+    CHECK(emu_ehci_run_until(&emu, hc, op_finished, &op, 1000) && op.status == TENDRIL_OK);
+    op.done = false;
+    CHECK(tendril_device_resume(d, op_done, &op) == TENDRIL_OK);
+    CHECK(emu_ehci_run_until(&emu, hc, op_finished, &op, 1000) && op.status == TENDRIL_OK);
+    CHECK(emu.suspend_rewrites == 0);
+    CHECK((emu_ehci_portsc(&emu, 1) & EMU_EHCI_SUSPEND) == 0);
+    emu_ehci_remove(&emu, hc);
+}
+
 static const struct check_case cases[] = {
     { "remove_with_device", remove_with_device },
     { "restart_with_device", restart_with_device },
@@ -282,7 +303,8 @@ static const struct check_case cases[] = {
     { "control_after_stall", control_after_stall },
     { "iso_descs_no_memory", iso_descs_no_memory },
     { "endpoints_past_32", endpoints_past_32 },
-    { "cancel_on_dead", cancel_on_dead }
+    { "cancel_on_dead", cancel_on_dead },
+    { "resume_suspend_bit", resume_suspend_bit }
 };
 
 int main(int argc, char **argv) {

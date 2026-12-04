@@ -2078,8 +2078,9 @@ static uint32_t advance_resume(struct tendril_hc *hc, uint8_t port, uint32_t sc)
     if (e->resuming[i]
      && tendril_now() - e->resume_start[i] >= RESUME_SIGNAL_MS * NS_PER_MS) {
         // The controller then clears Suspend, and has the port back within 2
-        // ms.
-        op_write(hc, OP_PORTSC(port), sc & ~(PORT_RWC | PORT_FPR));
+        // ms; a one written to Suspend would ask for another suspend (EHCI
+        // 1.0, 2.3.9).
+        op_write(hc, OP_PORTSC(port), sc & ~(PORT_RWC | PORT_FPR | PORT_SUSPEND));
         tendril_hc_wait32(hc, e->op + OP_PORTSC(port), PORT_FPR, 0, 2000);
         e->resuming[i] = false;
         e->resume_changed[i] = true;
