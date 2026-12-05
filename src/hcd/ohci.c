@@ -313,7 +313,6 @@ struct ohci_ed {
     struct ohci_close *close;
     // An endpoint reset waiting for the controller to let go of HeadP.
     struct tendril_async *reset;
-    bool linked;
     bool waiting;
     bool closing;
     // Isochronous streaming: the frame after the last one scheduled.
@@ -599,7 +598,6 @@ static void link_ed(struct tendril_hc *hc, struct ohci_ed *ed) {
     head->sw_next = ed;
     dma_barrier();
     head->next = le((uint32_t)ed->dma);
-    ed->linked = true;
 }
 
 static void unlink_ed(struct ohci_ed *ed) {
@@ -609,7 +607,6 @@ static void unlink_ed(struct ohci_ed *ed) {
     ed->sw_next->sw_prev = prev;
     ed->sw_next = ed;
     ed->sw_prev = ed;
-    ed->linked = false;
     dma_barrier();
 }
 
@@ -637,9 +634,6 @@ static void set_list_enables(struct tendril_hc *hc) {
 // skipped one may be mid-transaction.
 static void wait_frames(struct tendril_hc *hc, struct ohci_ed *ed) {
     struct ohci *o = ohci_of(hc);
-    if (ed->waiting) {
-        return;
-    }
     ed->waiting = true;
     ed->wait_frame = current_frame(hc);
     list_add_tail(&o->waiting, &ed->wait_node);
@@ -1261,7 +1255,7 @@ static void sweep_ed(struct tendril_hc *hc, struct ohci_ed *ed) {
 // Descriptors waiting on frames
 
 static void close_done(struct tendril_hc *hc, struct ohci_close *close) {
-    if (close != NULL && --close->remaining == 0) {
+    if (--close->remaining == 0) {
         tendril_async_complete(hc, close->async, close->status);
         tendril_free(close, sizeof(struct ohci_close));
     }
@@ -1360,7 +1354,7 @@ static void process_waiting(struct tendril_hc *hc) {
     if (!hc->dead && (control || bulk)) {
         set_list_enables(hc);
     }
-    if (!list_empty(&o->waiting) && !hc->dead) {
+    if (!list_empty(&o->waiting)) {
         tendril_timer_arm(hc, &o->timer, NS_PER_MS);
     }
 }
@@ -1379,7 +1373,7 @@ static void ohci_timer(struct tendril_work *work) {
 
 static int ohci_submit(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     struct ohci_ed *ed = xfer->endpoint->hcd;
-    if (ed == NULL || ed->closing) {
+    if (ed == NULL) {
         return TENDRIL_ERR_INVALID;
     }
     if (ed->kind == KIND_ISO) {
@@ -1485,19 +1479,15 @@ static void close_endpoint(
     }
     ed->closing = true;
     ed->close = close;
-    if (close != NULL) {
-        close->remaining++;
-    }
-    if (ed->linked) {
-        ed->flags = le(le(ed->flags) | ED_SKIP);
-        unlink_ed(ed);
-        if (!hc->dead && ed->kind == KIND_CONTROL) {
-            o->control_removals++;
-            set_list_enables(hc);
-        } else if (!hc->dead && ed->kind == KIND_BULK) {
-            o->bulk_removals++;
-            set_list_enables(hc);
-        }
+    close->remaining++;
+    ed->flags = le(le(ed->flags) | ED_SKIP);
+    unlink_ed(ed);
+    if (!hc->dead && ed->kind == KIND_CONTROL) {
+        o->control_removals++;
+        set_list_enables(hc);
+    } else if (!hc->dead && ed->kind == KIND_BULK) {
+        o->bulk_removals++;
+        set_list_enables(hc);
     }
     if (hc->dead) {
         if (ed->waiting) {
@@ -1598,7 +1588,7 @@ static int ohci_endpoint_reset(
     // OHCI 1.0a, 5.2.7.1.3: HeadP is the controller's while the descriptor is
     // on its list, neither halted nor skipped, so the carry goes back to DATA0
     // only once a skipped descriptor's frame has passed.
-    if (ed->linked && !hc->dead && (le(ed->head) & ED_HALTED) == 0) {
+    if (!hc->dead && (le(ed->head) & ED_HALTED) == 0) {
         ed->reset = async;
         if (!ed->waiting) {
             ed->flags = le(le(ed->flags) | ED_SKIP);
