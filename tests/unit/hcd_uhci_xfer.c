@@ -1327,6 +1327,34 @@ static void controller_dies(void) {
     stop();
 }
 
+// The controller stops without a word, its registers reading as they did, with
+// an isochronous transfer under way, then again with a cancel waiting for
+// frames to pass: the frame number standing still gives it away each time, and
+// it is started again.
+static void silent_stop(void) {
+    static struct iso a;
+    setup();
+    iso_gadget(TENDRIL_SPEED_FULL);
+    if (start_loop() && CHECK(plug(2, &gadget.device))) {
+        struct tendril_endpoint *iso_in = endpoint(interface(2, 0, 0), 0x81);
+        CHECK(iso_submit(&a, iso_in, got, 4, 192, frame_now() + 20) == TENDRIL_OK);
+        emu_uhci_run(&emu, 5);
+        emu_uhci_freeze(&emu);
+        CHECK(wait_xfer(&a.xfer) == TENDRIL_ERR_NO_DEVICE);
+        CHECK(glue_logged("frame number stopped") && emu.global_resets == 2);
+        CHECK(settle() && device(1) != NULL && device(2) != NULL);
+        struct tendril_interface *intf = interface(1, 0, 1);
+        struct tendril_transfer x;
+        CHECK(submit(&x, endpoint(intf, 0x81), got, 64, 0) == TENDRIL_OK);
+        emu_uhci_run(&emu, 5);
+        emu_uhci_freeze(&emu);
+        tendril_transfer_cancel(&x);
+        CHECK(wait_xfer(&x) == TENDRIL_ERR_CANCELLED && emu.global_resets == 3);
+        CHECK(settle() && device(1) != NULL && device(2) != NULL);
+    }
+    stop();
+}
+
 // Opens or closes `ep` on device 1, directly.
 static bool configure(struct tendril_endpoint *ep, bool open) {
     struct tendril_hc *hc = emu.hc;
@@ -1412,6 +1440,7 @@ static const struct check_case cases[] = {
     { "endpoint_allocations", endpoint_allocations },
     { "free_allocations", free_allocations },
     { "controller_dies", controller_dies },
+    { "silent_stop", silent_stop },
     { "closing_endpoints", closing_endpoints }
 };
 

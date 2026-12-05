@@ -193,6 +193,9 @@
 // USB 2.0 7.1.7.7: TDRSMDN, the resume signalling software times.
 #define RESUME_SIGNAL_MS 20
 #define ISO_LEAD_FRAMES 4
+// How long the frame number may stand still while something waits for frames
+// to pass, a hundred frames, before the controller is taken to have stopped.
+#define FRAME_STALL_MS 100
 
 struct uhci_td {
     uint32_t link;
@@ -271,6 +274,11 @@ struct uhci {
     struct tendril_list waiting;
     // Isochronous transfers in flight.
     struct tendril_list iso_active;
+    // While either list holds something, the frame number last seen, and when
+    // it was first seen.
+    bool watching;
+    uint32_t stall_frame;
+    uint64_t stall_since;
     uint16_t intr;
     uint64_t port_check;
     struct tendril_timer timer;
@@ -1605,6 +1613,26 @@ static void controller_died(struct tendril_hc *hc, const char *why) {
     fail_everything(hc);
 }
 
+// A frame number that stands still while queue heads or isochronous transfers
+// wait on frames is a controller that stopped, as on an error it never raised,
+// and that would finish none of them. The count starts over in system sleep,
+// where the frames stand still.
+static bool frames_stopped(struct tendril_hc *hc) {
+    struct uhci *u = uhci_of(hc);
+    if (hc->suspended || (list_empty(&u->waiting) && list_empty(&u->iso_active))) {
+        u->watching = false;
+        return false;
+    }
+    uint32_t frame = current_frame(hc);
+    if (!u->watching || frame != u->stall_frame) {
+        u->watching = true;
+        u->stall_frame = frame;
+        u->stall_since = tendril_now();
+        return false;
+    }
+    return tendril_now() - u->stall_since >= FRAME_STALL_MS * NS_PER_MS;
+}
+
 static void uhci_poll(struct tendril_hc *hc) {
     struct uhci *u = uhci_of(hc);
     uint16_t sts = reg_read16(hc, REG_USBSTS);
@@ -1629,6 +1657,10 @@ static void uhci_poll(struct tendril_hc *hc) {
     // nothing, and the frames that queues wait on never pass.
     if ((sts & STS_HALTED) != 0 && !hc->suspended) {
         controller_died(hc, "controller halted");
+        return;
+    }
+    if (frames_stopped(hc)) {
+        controller_died(hc, "frame number stopped");
         return;
     }
     scan_all(hc);
@@ -1868,6 +1900,8 @@ static int uhci_resume(struct tendril_hc *hc) {
     if (!tendril_hc_wait16(hc, REG_USBSTS, STS_HALTED, 0, 10000)) {
         return TENDRIL_ERR_IO;
     }
+    // The frames stood still while it slept.
+    u->watching = false;
     // Resume signalling that the suspend left under way is timed again.
     tendril_timer_arm(hc, &u->port_timer, RESUME_SIGNAL_MS * NS_PER_MS);
     return TENDRIL_OK;
