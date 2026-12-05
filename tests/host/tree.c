@@ -52,6 +52,7 @@
 #define TREE_XFERS 8
 #define TREE_XFER_MAX 4096
 #define TREE_LOOK_DEVICES 16
+#define TREE_HELD 4
 
 // Operations, a byte each, then their arguments.
 #define OP_END 0
@@ -80,7 +81,10 @@
 #define OP_IDLE 23
 #define OP_LOOK 24
 #define OP_CLOCK 25
-#define OPS 26
+#define OP_REGISTER 26
+#define OP_HOLD 27
+#define OP_SYNC 28
+#define OPS 29
 
 // What a plugged device takes the speed of, by the byte that gives it.
 static const int speeds[] = {
@@ -119,6 +123,12 @@ struct tree {
     bool slept;
     bool shifted;
     bool cancels_hang;
+    // References kept to devices, released once the controller is removed.
+    struct tendril_device *held[TREE_HELD];
+    size_t num_held;
+    // What the watching driver was told.
+    size_t added;
+    size_t removed;
 };
 
 static struct tree t;
@@ -613,11 +623,208 @@ static void submit(void) {
     }
 }
 
+// A transfer cancelled, or submitted again while still under way, which is
+// refused, as is one without an endpoint.
 static void cancel(void) {
     uint8_t which = take();
     struct xfer *h = xfers[which % TREE_XFERS];
+    if ((which & 0x80) != 0) {
+        struct tendril_transfer none;
+        tendril_transfer_init(&none, NULL);
+        if (tendril_transfer_submit(&none) != TENDRIL_ERR_INVALID) {
+            broken("a transfer without an endpoint was taken");
+        }
+        if (h != NULL && tendril_transfer_submit(&h->xfer) != TENDRIL_ERR_BUSY) {
+            broken("a transfer under way was taken again");
+        }
+        return;
+    }
     if (h != NULL) {
         tendril_transfer_cancel(&h->xfer);
+    }
+}
+
+// A control transfer of the synchronous kind, which polls the controller until
+// it ends, its timeout ending it at the latest: not where cancels are lost,
+// which it would wait on for ever.
+static void sync_control(void) {
+    struct tendril_device *dev = pick(take());
+    uint8_t setup[5];
+    for (size_t i = 0; i < sizeof(setup); i++) {
+        setup[i] = take();
+    }
+    uint8_t length = take();
+    uint32_t timeout_ms = ((uint32_t)take() % 64 + 1) * 8;
+    if (dev == NULL || t.cancels_hang) {
+        return;
+    }
+    uint8_t data[UINT8_MAX];
+    size_t actual = 0;
+    uint16_t value = (uint16_t)(setup[2] | setup[3] << 8);
+    fake_hc_poll_step(1);
+    int st = tendril_control(
+        dev, setup[0], setup[1], value, setup[4], data, length, &actual, timeout_ms
+    );
+    fake_hc_poll_step(0);
+    check_status(st, "a synchronous control transfer");
+    if (actual > length) {
+        broken("a synchronous transfer moved more than it asked for");
+    }
+}
+
+// Drivers the tape registers
+
+#define TREE_DRIVERS 3
+
+static bool tape_says(void) {
+    return (take_as(1) & 1) != 0;
+}
+
+static bool driver_probe(struct tendril_interface *intf) {
+    (void)intf;
+    return tape_says();
+}
+
+static void driver_disconnect(struct tendril_interface *intf) {
+    (void)intf;
+}
+
+static bool driver_suspend(struct tendril_interface *intf) {
+    (void)intf;
+    return tape_says();
+}
+
+static void driver_resume(struct tendril_interface *intf) {
+    (void)intf;
+}
+
+static bool driver_reset(struct tendril_interface *intf) {
+    (void)intf;
+    return tape_says();
+}
+
+static void watch_added(struct tendril_device *dev) {
+    (void)dev;
+    t.added++;
+}
+
+static void watch_removed(struct tendril_device *dev) {
+    (void)dev;
+    t.removed++;
+}
+
+static void watch_woke(struct tendril_device *dev) {
+    (void)dev;
+    if (t.added == t.removed) {
+        broken("a device woke that the watching driver was not told of");
+    }
+}
+
+static void watch_port_failed(
+    struct tendril_hc *hc,
+    struct tendril_device *hub,
+    uint8_t port,
+    int status
+) {
+    (void)hub;
+    (void)port;
+    if (hc != t.hc) {
+        broken("a port failed on another controller");
+    }
+    check_status(status, "a port's failure");
+}
+
+// Registered as an embedder may with devices present: one with every hook,
+// which answers as the tape says; one with a probe alone, whose devices can be
+// neither suspended nor reset; and one that only watches devices come and go.
+// Each is taken off the list of drivers once the controller is removed, so
+// that every tape starts with the same drivers.
+static struct tendril_driver drivers[TREE_DRIVERS] = {
+    {
+        .name = "tree", .probe = driver_probe, .disconnect = driver_disconnect,
+        .suspend = driver_suspend, .resume = driver_resume, .reset = driver_reset
+    },
+    {
+        .name = "tree-bare", .probe = driver_probe, .disconnect = driver_disconnect
+    },
+    {
+        .name = "tree-watcher", .device_added = watch_added, .device_removed = watch_removed,
+        .device_woke = watch_woke, .port_failed = watch_port_failed
+    }
+};
+
+static void register_driver(void) {
+    tendril_driver_register(&drivers[take() % TREE_DRIVERS]);
+}
+
+// With no device left that a driver could be bound to.
+static void unregister_drivers(void) {
+    struct tendril_driver **p = &tendril_drivers;
+    while (*p != NULL) {
+        bool ours = false;
+        for (size_t i = 0; i < TREE_DRIVERS; i++) {
+            ours = ours || *p == &drivers[i];
+        }
+        if (ours) {
+            *p = (*p)->next;
+        } else {
+            p = &(*p)->next;
+        }
+    }
+}
+
+// Devices kept past their going, as an embedder may keep them
+
+static void call_on(struct tendril_device *dev, uint8_t what) {
+    struct call *c = call_new();
+    int st;
+    switch (what % 6) {
+        case 0: {
+            st = tendril_device_suspend(dev, (what & 0x80) != 0, call_done, c);
+            break;
+        }
+        case 1: {
+            st = tendril_device_resume(dev, call_done, c);
+            break;
+        }
+        case 2: {
+            st = tendril_device_reset(dev, call_done, c);
+            break;
+        }
+        case 3: {
+            st = tendril_device_set_configuration(dev, (uint8_t)(what >> 6), call_done, c);
+            break;
+        }
+        case 4: {
+            struct tendril_interface *intf = pick_interface(dev, (uint8_t)(what >> 4));
+            if (intf == NULL) {
+                call_end(c);
+                return;
+            }
+            st = tendril_interface_set_alt(intf, (uint8_t)(what >> 7), call_done, c);
+            break;
+        }
+        default: {
+            c->text_size = sizeof(c->text);
+            uint8_t index = what >> 4;
+            st = tendril_device_read_string(dev, index, c->text, c->text_size, call_done, c);
+            break;
+        }
+    }
+    call_started(c, st, "a call on a device kept");
+}
+
+static void hold(void) {
+    uint8_t which = take();
+    uint8_t what = take();
+    if ((which & 0x80) == 0) {
+        struct tendril_device *dev = pick(which);
+        if (dev != NULL && t.num_held < TREE_HELD) {
+            tendril_device_ref(dev);
+            t.held[t.num_held++] = dev;
+        }
+    } else if (t.num_held != 0) {
+        call_on(t.held[which % t.num_held], what);
     }
 }
 
@@ -788,9 +995,17 @@ static void sleep_wake(void) {
     // These poll until done, as the fake clock moves on a microsecond at a
     // time, which a device that keeps the core waiting makes too long.
     fake_hc_poll_step(1);
+    // A resume of a controller not suspended, and a second suspend, are
+    // refused.
+    if (tendril_hc_resume(t.hc) != TENDRIL_ERR_INVALID) {
+        broken("a controller not suspended was resumed");
+    }
     int st = tendril_hc_suspend(t.hc, remote);
     check_status(st, "a system suspend");
     if (st == TENDRIL_OK) {
+        if (tendril_hc_suspend(t.hc, remote) != TENDRIL_ERR_INVALID) {
+            broken("a suspended controller was suspended again");
+        }
         check_status(tendril_hc_resume(t.hc), "a system resume");
     }
     fake_hc_poll_step(0);
@@ -830,7 +1045,7 @@ static void glue(void) {
 static void fake(void) {
     uint8_t kind = take();
     uint8_t value = take();
-    switch (kind % 5) {
+    switch (kind % 6) {
         case 0: {
             fake_hc_absent_silent((value & 1) != 0);
             break;
@@ -848,8 +1063,17 @@ static void fake(void) {
             fake_hc_cancel_hangs(t.cancels_hang);
             break;
         }
-        default: {
+        case 4: {
             fake_hc_overreport(value % 4);
+            break;
+        }
+        default: {
+            // The SuperSpeed root port's link goes to the state the hardware
+            // says, as a link that fails does.
+            struct fake_hc_port *p = fake_hc_port(2);
+            p->link = value & 0x0f;
+            p->change |= TENDRIL_PORT_STAT_C_LINK_STATE;
+            fake_hc_changed(t.hc, 2);
             break;
         }
     }
@@ -960,6 +1184,18 @@ static void step(uint8_t op) {
             tendril_set_idle_suspend((uint32_t)take() * 8);
             break;
         }
+        case OP_REGISTER: {
+            register_driver();
+            break;
+        }
+        case OP_HOLD: {
+            hold();
+            break;
+        }
+        case OP_SYNC: {
+            sync_control();
+            break;
+        }
         case OP_CLOCK: {
             // The clock jumps ahead, by up to about 108 minutes, as across the
             // host's own sleep.
@@ -1030,7 +1266,16 @@ static bool run_tree(void) {
     fake_hc_run(t.hc, 1000);
     fake_hc_remove(t.hc);
     t.hc = NULL;
+    // The last device kept takes the controller with it.
+    for (size_t i = 0; i < t.num_held; i++) {
+        tendril_device_unref(t.held[i]);
+    }
+    unregister_drivers();
     bool ok = true;
+    if (t.added != t.removed) {
+        fprintf(stderr, "tree: %zu devices added, %zu removed\n", t.added, t.removed);
+        ok = false;
+    }
     if (glue_outstanding() != 0) {
         fprintf(stderr, "tree: %zu allocations left\n", glue_outstanding());
         ok = false;
@@ -1125,11 +1370,15 @@ static const uint8_t seed_bos[] = {
 
 // The controller's options: none.
 #define PLAIN 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+// The SuperSpeed root port's link going inactive, and the time it is given.
+#define LINK_FAILS TENDRIL_SS_LINK_INACTIVE, OP_RUN, 125
+#define TREE_HUBS 6
 // Into a root port, or port `port` of the device plugged in `slot`th.
 #define ROOT 0x00
 #define BEHIND(slot, port) (0x80 | ((port) - 1) << 3 | (slot))
 
 static struct model_hub seed_hub;
+static struct model_hub seed_hubs[TREE_HUBS];
 static struct model_hub seed_ss_hub;
 static struct model_hid seed_keyboard;
 static struct model_loop seed_loops[4];
@@ -1146,6 +1395,18 @@ static const uint8_t stream_config[] = {
 };
 
 static const uint8_t *const stream_configs[] = { stream_config };
+
+// A SuperSpeedPlus configuration with an isochronous endpoint whose bytes per
+// interval are in its SuperSpeedPlus companion.
+static const uint8_t ssp_config[] = {
+    9, TENDRIL_DT_CONFIGURATION, 39, 0, 1, 1, 0, 0x80, 50,
+    9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_VENDOR, 0, 0, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 0x00, 0x04, 1,
+    6, TENDRIL_DT_SS_ENDPOINT_COMPANION, 15, 0x80, 0, 0,
+    8, TENDRIL_DT_SSP_ISO_ENDPOINT_COMPANION, 0, 0, 0x00, 0x00, 0x01, 0x00
+};
+
+static const uint8_t *const ssp_configs[] = { ssp_config };
 
 // The label printer that a request on its HID interface switches to its other
 // mode, which takes any output.
@@ -1317,5 +1578,93 @@ bool tree_seeds(
     model_loop_init(&seed_loops[3], TENDRIL_SPEED_HIGH);
     struct model_device *fault_models[] = { &seed_loops[3].device };
     ok &= seed(write, ctx, "faults", fault_script, sizeof(fault_script), fault_models, 1);
+
+    // Drivers registered with a device present: one that takes it, suspended,
+    // reset, and woken, and one that watches; then, on a controller of their
+    // own, one that can neither suspend nor reset what it takes.
+    static const uint8_t late_script[] = {
+        PLAIN,
+        OP_PLUG, ROOT, OP_RUN, 250, OP_REGISTER, 0, OP_RUN, 50, OP_REGISTER, 2, OP_RUN, 50,
+        OP_SUSPEND, 0, 1, OP_RUN, 50, OP_WAKE, 0, OP_RUN, 100, OP_RESET, 0, OP_RUN, 250,
+        OP_UNPLUG, 0, OP_RUN, 100, OP_END
+    };
+    model_loop_init(&seed_loops[0], TENDRIL_SPEED_HIGH);
+    struct model_device *late_models[] = { &seed_loops[0].device };
+    ok &= seed(write, ctx, "late-drivers", late_script, sizeof(late_script), late_models, 1);
+    static const uint8_t bare_script[] = {
+        PLAIN,
+        OP_PLUG, ROOT, OP_RUN, 250, OP_REGISTER, 1, OP_RUN, 50, OP_SUSPEND, 0, 0, OP_RUN, 50,
+        OP_RESET, 0, OP_RUN, 250, OP_END
+    };
+    model_loop_init(&seed_loops[0], TENDRIL_SPEED_HIGH);
+    ok &= seed(write, ctx, "bare-driver", bare_script, sizeof(bare_script), late_models, 1);
+
+    // A hub and the device behind it kept past their unplugging, and called
+    // on; a controller resumed though not suspended, and suspended twice;
+    // transfers submitted twice, and without an endpoint; and a synchronous
+    // request.
+    static const uint8_t kept_script[] = {
+        PLAIN,
+        OP_PLUG, ROOT, OP_RUN, 250, OP_PLUG, BEHIND(0, 1), OP_RUN, 250, OP_HOLD, 0, 0,
+        OP_HOLD, 1, 0, OP_SUBMIT, 1, 0x10, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        OP_CANCEL, 0x80, OP_SYNC, 1, 0x80, TENDRIL_REQ_GET_DESCRIPTOR, 0, 1, 0, 18, 10,
+        OP_SLEEP, 0, OP_UNPLUG, 0, OP_RUN, 100,
+        OP_HOLD, 0x80, 0, OP_HOLD, 0x81, 1, OP_HOLD, 0x81, 2, OP_HOLD, 0x81, 3,
+        OP_HOLD, 0x81, 4, OP_HOLD, 0x81, 5, OP_RUN, 50, OP_END
+    };
+    model_hub_init(&seed_hub, 4, TENDRIL_SPEED_HIGH);
+    model_loop_init(&seed_loops[0], TENDRIL_SPEED_HIGH);
+    struct model_device *kept_models[] = { &seed_hub.device, &seed_loops[0].device };
+    ok &= seed(write, ctx, "kept", kept_script, sizeof(kept_script), kept_models, 2);
+
+    // The controller failing to set a device's endpoints up as it is
+    // enumerated, at once and later.
+    static const uint8_t setup_script[] = {
+        PLAIN,
+        OP_FAIL_OP, FAKE_HC_OP_CONFIGURE, 1, 0, OP_PLUG, ROOT, OP_RUN, 125, OP_UNPLUG, 0,
+        OP_RUN, 50, OP_FAIL_OP, 0x80 | FAKE_HC_OP_CONFIGURE, 1, 0, OP_PLUG, ROOT, OP_RUN, 125,
+        OP_END
+    };
+    model_loop_init(&seed_loops[0], TENDRIL_SPEED_HIGH);
+    model_loop_init(&seed_loops[1], TENDRIL_SPEED_HIGH);
+    struct model_device *setup_models[] = { &seed_loops[0].device, &seed_loops[1].device };
+    ok &= seed(write, ctx, "setup-failures", setup_script, sizeof(setup_script), setup_models, 2);
+
+    // A SuperSpeed link that fails, then keeps failing, long after, until its
+    // device is given up on, which a driver watches.
+    static const uint8_t link_script[] = {
+        PLAIN,
+        OP_REGISTER, 2, OP_PLUG, ROOT, OP_RUN, 200, OP_FAKE, 5, LINK_FAILS, OP_CLOCK, 80,
+        OP_FAKE, 5, LINK_FAILS, OP_FAKE, 5, LINK_FAILS, OP_FAKE, 5, LINK_FAILS,
+        OP_FAKE, 5, LINK_FAILS, OP_FAKE, 5, LINK_FAILS, OP_FAKE, 5, LINK_FAILS, OP_END
+    };
+    model_loop_init(&seed_loops[2], TENDRIL_SPEED_SUPER);
+    struct model_device *link_models[] = { &seed_loops[2].device };
+    ok &= seed(write, ctx, "link-failures", link_script, sizeof(link_script), link_models, 1);
+
+    // Hubs six deep, the last of which is too deep to be used.
+    static const uint8_t deep_script[] = {
+        PLAIN,
+        OP_PLUG, ROOT, OP_RUN, 125, OP_PLUG, BEHIND(0, 1), OP_RUN, 125,
+        OP_PLUG, BEHIND(1, 1), OP_RUN, 125, OP_PLUG, BEHIND(2, 1), OP_RUN, 125,
+        OP_PLUG, BEHIND(3, 1), OP_RUN, 125, OP_PLUG, BEHIND(4, 1), OP_RUN, 250, OP_END
+    };
+    struct model_device *deep_models[TREE_HUBS];
+    for (size_t i = 0; i < TREE_HUBS; i++) {
+        model_hub_init(&seed_hubs[i], 4, TENDRIL_SPEED_HIGH);
+        deep_models[i] = &seed_hubs[i].device;
+    }
+    ok &= seed(write, ctx, "deep", deep_script, sizeof(deep_script), deep_models, TREE_HUBS);
+
+    // A SuperSpeedPlus device whose isochronous endpoint gives its bytes per
+    // interval in its own companion.
+    model_loop_init(&seed_loops[0], TENDRIL_SPEED_SUPER_PLUS);
+    seed_loops[0].device_desc[3] = 0x03;
+    seed_loops[0].device_desc[7] = 9;
+    seed_loops[0].device_desc[17] = 1;
+    seed_loops[0].device.configs = ssp_configs;
+    seed_loops[0].device.num_configs = 1;
+    static const uint8_t ssp_script[] = { PLAIN, OP_PLUG, ROOT, OP_RUN, 250, OP_END };
+    ok &= seed(write, ctx, "ssp-isochronous", ssp_script, sizeof(ssp_script), late_models, 1);
     return ok;
 }

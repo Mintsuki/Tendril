@@ -169,12 +169,14 @@ its PCI IDs among them, then operations that plug devices into the root ports
 and into the ports of devices plugged before, unplug them, and put them
 through every call of the core with arguments the tape gives, and that fail
 allocations, DMA mappings, the controller's operations, and the controller
-itself, or move the clock ahead. Every device is a stream that answers every
-request, the standard ones included, from the same tape, and a stream that
-the core takes for a hub answers which of its ports pass transfers on to the
-devices plugged into them. What the calls report, and what the accessors give
-back, is checked as it comes, and at the end everything must have been given
-back and every call must have reported once.
+itself, move the clock ahead, register drivers with devices present, keep
+devices past their unplugging, or wait on a synchronous request. Every device
+is a stream that answers every request, the standard ones included, from the
+same tape, and a stream that the core takes for a hub answers which of its
+ports pass transfers on to the devices plugged into them. What the calls
+report, and what the accessors give back, is checked as it comes, and at the
+end everything must have been given back and every call must have reported
+once.
 
 The seeds come from the models: `make seeds` runs each through the same three
 seconds with its answers recorded in the stream's format, so that each seed
