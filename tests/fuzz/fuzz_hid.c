@@ -158,13 +158,15 @@ static int directive_answer(
     }
     struct directive *d = &q->items[q->head];
     switch (d->kind) {
-        case HID_INPUTS_ANSWER_STALL: {
-            directive_pop(q);
-            return TENDRIL_ERR_STALL;
-        }
+        case HID_INPUTS_ANSWER_STALL:
         case HID_INPUTS_ANSWER_IO: {
-            directive_pop(q);
-            return TENDRIL_ERR_IO;
+            int status = d->kind == HID_INPUTS_ANSWER_STALL ? TENDRIL_ERR_STALL : TENDRIL_ERR_IO;
+            if (d->count == 0) {
+                directive_pop(q);
+            } else {
+                d->count--;
+            }
+            return status;
         }
         case HID_INPUTS_ANSWER_STATUS: {
             int status = 1 + d->count % MAX_STATUS;
@@ -206,6 +208,29 @@ static int control_hook(
     (void)hid;
     bool in = (setup->request_type & TENDRIL_DIR_IN) != 0;
     return directive_answer(&control_answers, in, data, length, actual);
+}
+
+// Clears of a halt the device leaves unanswered for that many more asks.
+static size_t clear_holds;
+
+static int intercept(
+    struct model_device *device,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)device;
+    (void)data;
+    (void)length;
+    (void)actual;
+    bool clear = setup->request_type == (TENDRIL_DIR_OUT | TENDRIL_RECIP_ENDPOINT)
+              && setup->request == TENDRIL_REQ_CLEAR_FEATURE;
+    if (!clear || clear_holds == 0) {
+        return MODEL_PASS;
+    }
+    clear_holds--;
+    return MODEL_PENDING;
 }
 
 static int transfer_hook(
@@ -764,6 +789,10 @@ static void run_op(void) {
             fake_hc_run(hc, 50);
             break;
         }
+        case HID_INPUTS_OP_HOLD_CLEAR: {
+            clear_holds = next();
+            break;
+        }
         default: {
             model.stall_get_report = (next() & 1) != 0;
             model.feature_size = next();
@@ -865,6 +894,7 @@ static void setup(void) {
     model_hid_init(&model, desc, desc_len, protocol, speed);
     model.control_hook = control_hook;
     model.transfer_hook = transfer_hook;
+    model.device.intercept = intercept;
     model.feature_size = next();
     for (size_t i = 0; i < model.feature_size; i++) {
         model.feature[i] = next();
@@ -975,6 +1005,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     num_lives = 0;
     outstanding = 0;
     num_actions = 0;
+    clear_holds = 0;
     plugged = false;
     in_call = false;
     setup();

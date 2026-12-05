@@ -107,6 +107,8 @@
 // - FEATURE: GET_REPORT stalls with bit 0 of its first byte, and else gives
 //   the feature report of the length its second byte gives and the bytes
 //   after.
+// - HOLD_CLEAR: the device leaves the clears of a halt unanswered for as many
+//   asks as its byte.
 #define HID_INPUTS_OP_REPORT 0
 #define HID_INPUTS_OP_RUN 1
 #define HID_INPUTS_OP_CONTROL_ANSWER 2
@@ -127,12 +129,14 @@
 #define HID_INPUTS_OP_SLEEP 17
 #define HID_INPUTS_OP_HC_FAIL 18
 #define HID_INPUTS_OP_FEATURE 19
-#define HID_INPUTS_OPS 20
+#define HID_INPUTS_OP_HOLD_CLEAR 20
+#define HID_INPUTS_OPS 21
 
 // Answers: a byte that picks one, a byte of its count or status, and for DATA
 // a length byte, of up to HID_INPUTS_ANSWER_DATA_MAX, and the data, which an
 // IN request gets and an OUT one takes whole. PENDING leaves the request
-// unanswered for as many asks as its count, then to the device.
+// unanswered for as many asks as its count, then to the device, and STALL and
+// IO answer as many more after the first.
 #define HID_INPUTS_ANSWER_PASS 0
 #define HID_INPUTS_ANSWER_STALL 1
 #define HID_INPUTS_ANSWER_IO 2
