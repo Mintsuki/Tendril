@@ -38,6 +38,9 @@
 #include <host/glue.h>
 #include <host/model_loop.h>
 
+// The bus addresses the glue gives each case (see glue_iommu()).
+#define IOMMU GLUE_IOMMU_LOW
+
 #define NEVER (-1)
 
 static struct emu_ohci emu;
@@ -533,5 +536,6 @@ static const struct check_case cases[] = {
 };
 
 int main(int argc, char **argv) {
-    return check_main(argc, argv, cases, sizeof(cases) / sizeof(struct check_case));
+    size_t count = sizeof(cases) / sizeof(struct check_case);
+    return check_main_iommu(argc, argv, cases, count, IOMMU);
 }

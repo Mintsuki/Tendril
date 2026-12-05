@@ -37,7 +37,11 @@
 #include <tendril/tendril.h>
 #include <host/check.h>
 #include <host/emu_ehci.h>
+#include <host/glue.h>
 #include <host/model.h>
+
+// The bus addresses the glue gives each case (see glue_iommu()).
+#define IOMMU GLUE_IOMMU_MIXED
 
 #define VENDOR (TENDRIL_TYPE_VENDOR | TENDRIL_RECIP_DEVICE)
 #define VENDOR_IN (TENDRIL_DIR_IN | VENDOR)
@@ -272,5 +276,6 @@ static const struct check_case cases[] = {
 };
 
 int main(int argc, char **argv) {
-    return check_main(argc, argv, cases, sizeof(cases) / sizeof(struct check_case));
+    size_t count = sizeof(cases) / sizeof(struct check_case);
+    return check_main_iommu(argc, argv, cases, count, IOMMU);
 }

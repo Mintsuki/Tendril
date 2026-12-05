@@ -40,6 +40,9 @@
 #include <host/model.h>
 #include <host/model_loop.h>
 
+// The bus addresses the glue gives each case (see glue_iommu()).
+#define IOMMU GLUE_IOMMU_MIXED
+
 #define NEVER (-1)
 #define MS ((uint64_t)1000000)
 
@@ -843,13 +846,16 @@ static void stray_events(void) {
         emu_xhci_run(&emu, 100);
         CHECK(glue_logged("unknown command") && glue_logged("host controller event 5"));
         // A success for the first TRB of a TD of several, which only its last
-        // reports.
+        // reports: its buffer is mapped in two runs, which the TD takes a TRB
+        // each for.
         static uint8_t far[3 * 65536];
         uintptr_t base = ((uintptr_t)far + 65535) & ~(uintptr_t)65535;
         struct tendril_transfer xfer;
         prepare(&xfer, in, (uint8_t *)(base + 65536 - 100), 600);
         xfer.timeout_ms = 0;
+        glue_map_split(65536);
         CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        glue_map_split(0);
         emu_xhci_run(&emu, 5);
         uint64_t first = emu.slots[slot].eps[3].ring.deq;
         emu_xhci_post(&emu, first, ok, xfer_ev | (uint32_t)3 << 16 | (uint32_t)slot << 24);
@@ -1043,6 +1049,7 @@ static void gone_at_start(void) {
 static void each_failure(bool (*scenario)(size_t n)) {
     for (size_t n = 1; n < 10000; n++) {
         glue_reset();
+        glue_iommu(IOMMU);
         bool reached = scenario(n);
         glue_fail_alloc(0);
         if (hc != NULL) {
@@ -1296,5 +1303,6 @@ static const struct check_case cases[] = {
 };
 
 int main(int argc, char **argv) {
-    return check_main(argc, argv, cases, sizeof(cases) / sizeof(struct check_case));
+    size_t count = sizeof(cases) / sizeof(struct check_case);
+    return check_main_iommu(argc, argv, cases, count, IOMMU);
 }

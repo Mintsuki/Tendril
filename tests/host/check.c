@@ -56,6 +56,16 @@ static bool wanted(int argc, char **argv, const char *name) {
 }
 
 int check_main(int argc, char **argv, const struct check_case *cases, size_t count) {
+    return check_main_iommu(argc, argv, cases, count, GLUE_IOMMU_OFF);
+}
+
+int check_main_iommu(
+    int argc,
+    char **argv,
+    const struct check_case *cases,
+    size_t count,
+    int iommu
+) {
     size_t failed = 0;
     size_t ran = 0;
     for (size_t i = 0; i < count; i++) {
@@ -64,6 +74,7 @@ int check_main(int argc, char **argv, const struct check_case *cases, size_t cou
         }
         failures = 0;
         glue_reset();
+        glue_iommu(iommu);
         model_rules_clear();
         cases[i].run();
         // Whatever the case allocated through the glue is given back.

@@ -41,6 +41,9 @@
 #include <host/model.h>
 #include <host/model_loop.h>
 
+// The bus addresses the glue gives each case (see glue_iommu()).
+#define IOMMU GLUE_IOMMU_MIXED
+
 // An operation that never finished.
 #define NEVER (-1)
 
@@ -228,6 +231,9 @@ static void bulk_super(void) {
 
 // Buffers that take several TRBs: split mappings, and a 64 KiB boundary.
 static void bulk_segments(void) {
+    // The TDs' TRBs fall where the buffer's host address puts its 64 KiB
+    // boundaries.
+    glue_iommu(GLUE_IOMMU_OFF);
     struct tendril_interface *intf = loop_setup(TENDRIL_SPEED_HIGH);
     if (intf != NULL) {
         struct tendril_endpoint *out = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT);
@@ -258,6 +264,9 @@ static void bulk_segments(void) {
 // TRB is too short to end at a packet boundary goes after the Link TRB, and
 // one whose TRB is long enough is cut there.
 static void bulk_link(void) {
+    // The TDs' TRBs fall where the buffer's host address puts its 64 KiB
+    // boundaries.
+    glue_iommu(GLUE_IOMMU_OFF);
     struct tendril_interface *intf = loop_setup(TENDRIL_SPEED_HIGH);
     if (intf != NULL) {
         struct tendril_endpoint *out = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT);
@@ -966,6 +975,9 @@ static void iso_ring(void) {
 // xHCI 0.96's TD Size, in KiB left rather than in packets, over a TD of two
 // TRBs.
 static void bulk_096(void) {
+    // The TDs' TRBs fall where the buffer's host address puts its 64 KiB
+    // boundaries.
+    glue_iommu(GLUE_IOMMU_OFF);
     const struct emu_xhci_dev_ep eps[] = {
         { 0x01, TENDRIL_ENDPOINT_XFER_BULK, 64, 0, 0, 0, 0, 0, 0, 0, 0 }
     };
@@ -1356,6 +1368,9 @@ static void control_step(void) {
 
 // Isochronous packets that cross a 64 KiB boundary, each TD of two TRBs.
 static void iso_split(void) {
+    // The TDs' TRBs fall where the buffer's host address puts its 64 KiB
+    // boundaries.
+    glue_iommu(GLUE_IOMMU_OFF);
     const struct emu_xhci_dev_ep eps[] = {
         { 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 1024 | 2 << 11, 1, 0, 0, 0, 0, 1000, 0, 0 },
         { 0x02, TENDRIL_ENDPOINT_XFER_ISOC, 1024 | 2 << 11, 1, 0, 0, 0, 0, 0, 0, 0 }
@@ -1538,6 +1553,9 @@ static void too_large(void) {
 // A cancelled TD that a Link TRB splits, turned into no-ops while the one
 // before it waits.
 static void cancel_across_link(void) {
+    // The TDs' TRBs fall where the buffer's host address puts its 64 KiB
+    // boundaries.
+    glue_iommu(GLUE_IOMMU_OFF);
     const struct emu_xhci_dev_ep eps[] = {
         { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 512, 0, 0, 0, 0, SIZE_MAX, 1, 0, 0 }
     };
@@ -1679,6 +1697,9 @@ static void interrupt_out(void) {
 // A TD stopped after its first TRB, the transfer behind it cancelled: the TD
 // goes on from where it stopped.
 static void stop_mid_td(void) {
+    // The TDs' TRBs fall where the buffer's host address puts its 64 KiB
+    // boundaries.
+    glue_iommu(GLUE_IOMMU_OFF);
     struct tendril_interface *intf = loop_setup(TENDRIL_SPEED_HIGH);
     if (intf != NULL) {
         struct tendril_endpoint *out = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT);
@@ -1912,5 +1933,6 @@ static const struct check_case cases[] = {
 };
 
 int main(int argc, char **argv) {
-    return check_main(argc, argv, cases, sizeof(cases) / sizeof(struct check_case));
+    size_t count = sizeof(cases) / sizeof(struct check_case);
+    return check_main_iommu(argc, argv, cases, count, IOMMU);
 }

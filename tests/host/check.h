@@ -45,5 +45,14 @@ bool check_true(bool ok, const char *expression, const char *file, int line);
 // Runs every case, or those whose names the arguments give, each from a clean
 // fake controller and glue; 0 where all passed.
 int check_main(int argc, char **argv, const struct check_case *cases, size_t count);
+// As check_main(), with the glue's bus addresses in mode `iommu` (see
+// glue_iommu()) as each case starts.
+int check_main_iommu(
+    int argc,
+    char **argv,
+    const struct check_case *cases,
+    size_t count,
+    int iommu
+);
 
 #endif

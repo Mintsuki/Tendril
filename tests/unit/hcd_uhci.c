@@ -47,6 +47,9 @@
 
 #include "../../src/core.h"
 
+// The bus addresses the glue gives each case (see glue_iommu()).
+#define IOMMU GLUE_IOMMU_LOW
+
 // An operation that never finished.
 #define NEVER (-1)
 
@@ -325,6 +328,7 @@ static void start_allocations(void) {
     for (size_t n = 1; n < 64; n++) {
         setup(2);
         glue_reset();
+        glue_iommu(IOMMU);
         glue_fail_alloc(n);
         int st = emu_uhci_add(&emu);
         glue_fail_alloc(0);
@@ -904,5 +908,6 @@ static const struct check_case cases[] = {
 };
 
 int main(int argc, char **argv) {
-    return check_main(argc, argv, cases, sizeof(cases) / sizeof(struct check_case));
+    size_t count = sizeof(cases) / sizeof(struct check_case);
+    return check_main_iommu(argc, argv, cases, count, IOMMU);
 }
