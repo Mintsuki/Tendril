@@ -503,6 +503,10 @@ struct tendril_net {
     struct tendril_list done_frames;
     struct tendril_work done_work;
     size_t in_call;
+    // Calls from the core under way, and a disconnect that came during one,
+    // which leaves the adapter to the last to return (see net_hold()).
+    size_t holds;
+    bool detached;
 };
 
 static uint16_t get_le16(const uint8_t p[static 2]) {
@@ -556,6 +560,24 @@ static void done_work_fn(struct tendril_work *work);
 static void rndis_setup(struct tendril_net *net);
 static int rndis_send(struct tendril_net *net, struct net_op *op);
 static void rndis_poll(struct tendril_net *net);
+static void net_free(struct tendril_net *net);
+
+// Held by the calls from the core during which a callback of the embedder may
+// poll the controller, nested, and see the device disconnected: transfer
+// callbacks, work and timers, probe, resume, and the disconnect itself. The
+// adapter then stays until the last returns. The core holds back a disconnect
+// while its own operations have callbacks to run.
+static void net_hold(struct tendril_net *net) {
+    net->holds++;
+}
+
+// Ends a call from the core, the last to end freeing an adapter disconnected
+// meanwhile.
+static void net_release(struct tendril_net *net) {
+    if (--net->holds == 0 && net->detached) {
+        net_free(net);
+    }
+}
 
 // The first class-specific interface descriptor of `subtype` at least
 // `min_len` bytes long.
@@ -1153,7 +1175,10 @@ static void setup_result(struct tendril_net *net, int status, size_t actual) {
 }
 
 static void setup_ctrl_done(struct tendril_transfer *xfer) {
-    setup_result(xfer->context, xfer->status, xfer->actual);
+    struct tendril_net *net = xfer->context;
+    net_hold(net);
+    setup_result(net, xfer->status, xfer->actual);
+    net_release(net);
 }
 
 static void setup_async_done(void *ctx, int status) {
@@ -1227,6 +1252,10 @@ static void setup_finish(struct tendril_net *net) {
     );
     if (net_callbacks->attach != NULL) {
         net_callbacks->attach(net);
+    }
+    // The attach callback may have seen the adapter go, and its detach.
+    if (net->detached) {
+        return;
     }
     if ((net->kind == TENDRIL_NET_RNDIS || silent) && net_callbacks->link != NULL) {
         // The state queried during setup, or taken.
@@ -1418,12 +1447,14 @@ static bool net_probe(struct tendril_interface *intf) {
     tendril_timer_init(&net->retry_timer, retry_timer_fn);
     tendril_interface_set_data(intf, net);
 
+    net_hold(net);
     if (kind == TENDRIL_NET_RNDIS) {
         rndis_setup(net);
     } else {
         net->step = STEP_MAC;
         setup_run(net);
     }
+    net_release(net);
     return true;
 }
 
@@ -1615,9 +1646,7 @@ static void intr_submit(struct tendril_net *net) {
     }
 }
 
-static void intr_done(struct tendril_transfer *xfer) {
-    struct tendril_net *net = xfer->context;
-
+static void intr_complete(struct tendril_net *net, struct tendril_transfer *xfer) {
     net->intr_busy = false;
     if (xfer->status != TENDRIL_OK) {
         intr_error(net, xfer->status);
@@ -1644,6 +1673,13 @@ static void intr_done(struct tendril_transfer *xfer) {
     if (!net->stopped && !net->suspended && !net->intr_gave_up) {
         intr_submit(net);
     }
+}
+
+static void intr_done(struct tendril_transfer *xfer) {
+    struct tendril_net *net = xfer->context;
+    net_hold(net);
+    intr_complete(net, xfer);
+    net_release(net);
 }
 
 static void intr_start(struct tendril_net *net) {
@@ -1829,10 +1865,11 @@ static void rx_submit(struct tendril_net *net, struct net_rx *rx) {
     }
 }
 
-static void rx_done(struct tendril_transfer *xfer) {
-    struct net_rx *rx = xfer->context;
-    struct tendril_net *net = rx->net;
-
+static void rx_complete(
+    struct tendril_net *net,
+    struct net_rx *rx,
+    struct tendril_transfer *xfer
+) {
     rx->busy = false;
     if (xfer->status == TENDRIL_ERR_HALTED && !net->stopped) {
         // Retired behind the transfer that halted the pipe, it goes again once
@@ -1862,6 +1899,14 @@ static void rx_done(struct tendril_transfer *xfer) {
     }
 }
 
+static void rx_done(struct tendril_transfer *xfer) {
+    struct net_rx *rx = xfer->context;
+    struct tendril_net *net = rx->net;
+    net_hold(net);
+    rx_complete(net, rx, xfer);
+    net_release(net);
+}
+
 static void rx_start(struct tendril_net *net) {
     for (size_t i = 0; i < net->num_rx && !net->stopped && !net->suspended; i++) {
         if (!net->rx[i].busy && !net->rx[i].waiting) {
@@ -1870,9 +1915,7 @@ static void rx_start(struct tendril_net *net) {
     }
 }
 
-static void retry_timer_fn(struct tendril_work *work) {
-    struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, retry_timer.work);
-
+static void retry_run(struct tendril_net *net) {
     if (net->suspended) {
         return;
     }
@@ -1888,6 +1931,13 @@ static void retry_timer_fn(struct tendril_work *work) {
     }
 }
 
+static void retry_timer_fn(struct tendril_work *work) {
+    struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, retry_timer.work);
+    net_hold(net);
+    retry_run(net);
+    net_release(net);
+}
+
 // Moves every frame of `src` to the end of `dst`, to be completed with
 // `status`.
 static void frames_move(struct tendril_list *dst, struct tendril_list *src, int status) {
@@ -1899,11 +1949,11 @@ static void frames_move(struct tendril_list *dst, struct tendril_list *src, int 
     }
 }
 
-// Calls `done` for every frame of a list private to the caller, which
-// callbacks cannot reach.
-static void frames_report(struct tendril_list *list) {
-    while (!list_empty(list)) {
-        struct net_frame *frame = CONTAINER_OF(list->next, struct net_frame, node);
+// Calls `done` for every frame finished, which a disconnect during one of them
+// ends too, before its detach.
+static void frames_report(struct tendril_net *net) {
+    while (!list_empty(&net->done_frames)) {
+        struct net_frame *frame = CONTAINER_OF(net->done_frames.next, struct net_frame, node);
         void (*done)(void *ctx, int status) = frame->done;
         void *ctx = frame->ctx;
         int status = frame->status;
@@ -1931,14 +1981,14 @@ static void done_later(struct tendril_net *net) {
     hc_unlock(net->hc);
 }
 
-// frames_report(), but for frames that finish during a call from the embedder,
-// whose `done` tendril_hc_poll() calls instead, by done_work, as the
+// Finishes the frames of `list`, whose `done` tendril_hc_poll() calls, by
+// done_work, for those that finish during a call from the embedder, as the
 // conventions promise.
 static void frames_complete(struct tendril_net *net, struct tendril_list *list) {
+    list_move_all(&net->done_frames, list);
     if (net->in_call == 0) {
-        frames_report(list);
-    } else if (!list_empty(list)) {
-        list_move_all(&net->done_frames, list);
+        frames_report(net);
+    } else if (!list_empty(&net->done_frames)) {
         done_later(net);
     }
 }
@@ -2212,6 +2262,7 @@ static void tx_done(struct tendril_transfer *xfer) {
     int status = xfer->status;
     struct tendril_list completed;
 
+    net_hold(net);
     list_init(&completed);
     tx->busy = false;
     if (status == TENDRIL_ERR_SUSPENDED) {
@@ -2231,6 +2282,7 @@ static void tx_done(struct tendril_transfer *xfer) {
     // Further transfers start before the completed frames' callbacks run.
     tx_start(net, &completed);
     frames_complete(net, &completed);
+    net_release(net);
 }
 
 // How many frames wait for a transfer, up to MAX_WAITING_FRAMES.
@@ -2346,20 +2398,19 @@ static void op_finish(
 }
 
 static void done_deliver(struct tendril_net *net) {
-    struct tendril_list frames;
-
     while (!list_empty(&net->done_ops)) {
         struct net_op *op = CONTAINER_OF(net->done_ops.next, struct net_op, node);
         list_del(&op->node);
         op_report(net, op, op->status, NULL, 0);
     }
-    list_init(&frames);
-    list_move_all(&frames, &net->done_frames);
-    frames_report(&frames);
+    frames_report(net);
 }
 
 static void done_work_fn(struct tendril_work *work) {
-    done_deliver(CONTAINER_OF(work, struct tendril_net, done_work));
+    struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, done_work);
+    net_hold(net);
+    done_deliver(net);
+    net_release(net);
 }
 
 static void ops_fail(struct tendril_net *net) {
@@ -2434,6 +2485,7 @@ static void op_done(struct tendril_transfer *xfer) {
         list_add_head(&net->ops, &op->node);
         return;
     }
+    net_hold(net);
     if (status == TENDRIL_ERR_NO_DEVICE) {
         net->stopped = true;
     }
@@ -2441,6 +2493,7 @@ static void op_done(struct tendril_transfer *xfer) {
         op_finish(net, op, status, NULL, 0);
     }
     op_kick(net);
+    net_release(net);
 }
 
 // Queues a class request for a call from the embedder.
@@ -2605,8 +2658,7 @@ static void rndis_poll(struct tendril_net *net) {
     rndis_read(net);
 }
 
-static void rndis_send_done(struct tendril_transfer *xfer) {
-    struct tendril_net *net = xfer->context;
+static void rndis_sent(struct tendril_net *net, struct tendril_transfer *xfer) {
     int status = xfer->status;
 
     net->ctrl_pending = false;
@@ -2622,6 +2674,13 @@ static void rndis_send_done(struct tendril_transfer *xfer) {
     // license) do.
     rndis_read(net);
     // END OpenBSD sys/dev/usb/if_urndis.c, FreeBSD sys/dev/usb/net/if_urndis.c
+}
+
+static void rndis_send_done(struct tendril_transfer *xfer) {
+    struct tendril_net *net = xfer->context;
+    net_hold(net);
+    rndis_sent(net, xfer);
+    net_release(net);
 }
 
 // Starts the exchange of net->op.
@@ -2646,11 +2705,13 @@ static int rndis_send(struct tendril_net *net, struct net_op *op) {
 static void rndis_read_timer_fn(struct tendril_work *work) {
     struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, rndis_read_timer.work);
 
+    net_hold(net);
     if (net->stopped) {
         rndis_finish(net, TENDRIL_ERR_NO_DEVICE, NULL, 0);
-        return;
+    } else {
+        rndis_read(net);
     }
-    rndis_read(net);
+    net_release(net);
 }
 
 // Windows' ControlTimeoutTimer ([MS-RNDIS] v20130118, 3.1.2, footnote <17>),
@@ -2658,12 +2719,14 @@ static void rndis_read_timer_fn(struct tendril_work *work) {
 static void rndis_timeout_fn(struct tendril_work *work) {
     struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, rndis_timeout_timer.work);
 
+    net_hold(net);
     net->rndis_timed_out = true;
     if (net->ctrl_pending) {
         tendril_transfer_cancel(&net->ctrl);
     } else {
         rndis_finish(net, TENDRIL_ERR_TIMEOUT, NULL, 0);
     }
+    net_release(net);
 }
 
 // The shortest MessageLength accepted from the device, by message type
@@ -2756,8 +2819,7 @@ static void rndis_keepalive_reply(struct tendril_net *net, uint32_t id) {
     list_add_tail(&net->ops, &op->node);
 }
 
-static void rndis_read_done(struct tendril_transfer *xfer) {
-    struct tendril_net *net = xfer->context;
+static void rndis_received(struct tendril_net *net, struct tendril_transfer *xfer) {
     struct net_op *op = net->op;
     const uint8_t *msg = net->rndis_buf;
     uint32_t type;
@@ -2813,9 +2875,9 @@ static void rndis_read_done(struct tendril_transfer *xfer) {
         }
     }
 
-    // A callback above may have run the controller and ended this exchange
-    // meanwhile.
-    if (net->op != op || !net->ctrl_busy || net->ctrl_pending) {
+    // A callback above may have run the controller and ended this exchange, or
+    // the adapter, meanwhile.
+    if (net->stopped || net->op != op || !net->ctrl_busy || net->ctrl_pending) {
         return;
     }
     if (op == NULL && --net->rndis_reads == 0) {
@@ -2824,6 +2886,13 @@ static void rndis_read_done(struct tendril_transfer *xfer) {
         return;
     }
     rndis_read(net);
+}
+
+static void rndis_read_done(struct tendril_transfer *xfer) {
+    struct tendril_net *net = xfer->context;
+    net_hold(net);
+    rndis_received(net, xfer);
+    net_release(net);
 }
 
 // The data of a REMOTE_NDIS_QUERY_CMPLT: InformationBufferLength bytes at
@@ -3265,8 +3334,7 @@ static void rndis_keepalive_arm(struct tendril_net *net, uint64_t delay) {
 // KeepAliveTimer: a REMOTE_NDIS_KEEPALIVE_MSG once the device has been silent
 // for 5 seconds with no request outstanding, as long as Windows waits
 // ([MS-RNDIS] v20130118, 3.1.2 and 3.1.6, footnote <16>).
-static void rndis_keepalive_fn(struct tendril_work *work) {
-    struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, rndis_keepalive_timer.work);
+static void rndis_keepalive_run(struct tendril_net *net) {
     uint64_t period = RNDIS_KEEPALIVE_MS * NS_PER_MS;
     uint64_t now = tendril_now();
     uint64_t idle = now > net->rndis_last_rx ? now - net->rndis_last_rx : 0;
@@ -3286,7 +3354,18 @@ static void rndis_keepalive_fn(struct tendril_work *work) {
             rndis_queue(net, op);
         }
     }
-    rndis_keepalive_arm(net, period);
+    // The queue may have failed the requests waiting, whose callbacks may have
+    // seen the adapter go.
+    if (!net->stopped) {
+        rndis_keepalive_arm(net, period);
+    }
+}
+
+static void rndis_keepalive_fn(struct tendril_work *work) {
+    struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, rndis_keepalive_timer.work);
+    net_hold(net);
+    rndis_keepalive_run(net);
+    net_release(net);
 }
 
 // Selects the data alternate setting, then initialises the device ([MS-RNDIS]
@@ -3413,6 +3492,7 @@ static void net_disconnect(struct tendril_interface *intf) {
     struct tendril_net *net = tendril_interface_data(intf);
     struct tendril_list completed;
 
+    net_hold(net);
     net->stopped = true;
     hc_lock(net->hc);
     tendril_timer_cancel(net->hc, &net->retry_timer);
@@ -3442,6 +3522,11 @@ static void net_disconnect(struct tendril_interface *intf) {
         net_callbacks->detach(net);
     }
     tendril_interface_set_data(intf, NULL);
+    net->detached = true;
+    net_release(net);
+}
+
+static void net_free(struct tendril_net *net) {
     for (size_t i = 0; i < MAX_XFERS; i++) {
         tendril_free(net->rx[i].buf, net->rx_buf_size);
         tendril_free(net->tx[i].buf, net->tx_buf_size);
@@ -3478,9 +3563,7 @@ static bool net_suspend(struct tendril_interface *intf) {
 }
 
 // The device resumed, or its suspend failed: everything starts again.
-static void net_resume(struct tendril_interface *intf) {
-    struct tendril_net *net = tendril_interface_data(intf);
-
+static void resume_net(struct tendril_net *net) {
     if (!net->suspended) {
         return;
     }
@@ -3507,6 +3590,13 @@ static void net_resume(struct tendril_interface *intf) {
     }
     tx_kick(net);
     op_kick(net);
+}
+
+static void net_resume(struct tendril_interface *intf) {
+    struct tendril_net *net = tendril_interface_data(intf);
+    net_hold(net);
+    resume_net(net);
+    net_release(net);
 }
 
 void tendril_net_register(const struct tendril_net_callbacks *callbacks) {
