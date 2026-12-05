@@ -56,6 +56,7 @@ struct fake_xfer {
 static bool tracing;
 
 #define MAX_ASYNCS 64
+#define MAX_HELD 256
 
 // Failures asked of an operation: calls from `from` on, `count` of them.
 struct fake_op {
@@ -88,6 +89,10 @@ struct fake {
     void *status_ctx;
     uint8_t next_address;
     uint16_t pci_command;
+    // The endpoints the controller has open, which it reads as it frees their
+    // device, as a controller driver does.
+    struct tendril_endpoint *held[MAX_HELD];
+    size_t num_held;
 };
 
 static struct fake fake;
@@ -292,6 +297,8 @@ static void fail_all(struct tendril_hc *hc, int status) {
 }
 
 static void fake_stop(struct tendril_hc *hc) {
+    // A controller stopped frees its devices without reading their endpoints.
+    fake.num_held = 0;
     fail_all(hc, TENDRIL_ERR_NO_DEVICE);
     for (size_t i = 0; i < fake.num_asyncs; i++) {
         tendril_async_complete(hc, fake.asyncs[i], TENDRIL_ERR_NO_DEVICE);
@@ -812,10 +819,21 @@ static int fake_configure(
         }
         drop[i]->open = false;
         drop[i]->hcd = NULL;
+        for (size_t j = 0; j < fake.num_held; j++) {
+            if (fake.held[j] == drop[i]) {
+                fake.held[j] = fake.held[--fake.num_held];
+                break;
+            }
+        }
     }
     for (size_t i = 0; i < num_add; i++) {
         add[i]->open = true;
         add[i]->hcd = &fake_device;
+        if (fake.num_held == MAX_HELD) {
+            fprintf(stderr, "fake_hc: too many endpoints open\n");
+            abort();
+        }
+        fake.held[fake.num_held++] = add[i];
     }
     later(async, TENDRIL_OK);
     return TENDRIL_OK;
@@ -862,7 +880,13 @@ static void fake_device_free(
     struct tendril_async *async
 ) {
     (void)hc;
-    (void)dev;
+    for (size_t i = 0; i < fake.num_held; ) {
+        if (fake.held[i]->dev == dev) {
+            fake.held[i] = fake.held[--fake.num_held];
+        } else {
+            i++;
+        }
+    }
     later(async, TENDRIL_OK);
 }
 

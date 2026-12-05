@@ -433,14 +433,35 @@ struct tendril_device *tendril_device_alloc(
     return dev;
 }
 
-static void free_interfaces(struct tendril_device *dev) {
-    for (size_t i = 0; i < dev->num_interfaces; i++) {
-        struct tendril_interface *intf = &dev->interfaces[i];
+static void free_interface_array(struct tendril_interface *intfs, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        struct tendril_interface *intf = &intfs[i];
         tendril_free(intf->alts, intf->num_alts * sizeof(struct tendril_interface_descriptor *));
         tendril_free(intf->alt_sizes, intf->num_alts * sizeof(size_t));
         tendril_free(intf->endpoints, intf->num_endpoints * sizeof(struct tendril_endpoint));
     }
-    tendril_free(dev->interfaces, dev->num_interfaces * sizeof(struct tendril_interface));
+    tendril_free(intfs, count * sizeof(struct tendril_interface));
+}
+
+static void free_interfaces(struct tendril_device *dev) {
+    free_interface_array(dev->interfaces, dev->num_interfaces);
+    dev->interfaces = NULL;
+    dev->num_interfaces = 0;
+}
+
+// The interfaces go once the controller has been asked to drop their
+// endpoints; where it failed to, they stay with the device until it is freed,
+// as the controller still holds them.
+static void release_interfaces(struct tendril_device *dev, int status) {
+    dev->active_config = SIZE_MAX;
+    if (status == TENDRIL_OK || dev->num_interfaces == 0) {
+        free_interfaces(dev);
+        return;
+    }
+    dev->interfaces[0].held_next = dev->held;
+    dev->interfaces[0].held_count = dev->num_held;
+    dev->held = dev->interfaces;
+    dev->num_held = dev->num_interfaces;
     dev->interfaces = NULL;
     dev->num_interfaces = 0;
 }
@@ -451,6 +472,13 @@ static void free_device(struct tendril_device *dev) {
         tendril_hub_free(dev->hub);
     }
     free_interfaces(dev);
+    while (dev->held != NULL) {
+        struct tendril_interface *next = dev->held[0].held_next;
+        size_t count = dev->held[0].held_count;
+        free_interface_array(dev->held, dev->num_held);
+        dev->held = next;
+        dev->num_held = count;
+    }
     for (size_t i = 0; i < dev->num_configs; i++) {
         tendril_free(dev->configs[i], dev->config_sizes[i]);
     }
@@ -1929,8 +1957,7 @@ static void dev_step(struct tendril_device *dev) {
             break;
         }
         case STEP_UNCONFIGURE_DROP: {
-            free_interfaces(dev);
-            dev->active_config = SIZE_MAX;
+            release_interfaces(dev, st);
             dev->state = DEV_ADDRESSED;
             if (st != TENDRIL_OK) {
                 enum_fail(dev, st, "endpoint setup");
@@ -3116,8 +3143,7 @@ static void config_op_step(struct dev_op *op) {
             return;
         }
         case CFG_DROP: {
-            free_interfaces(dev);
-            dev->active_config = SIZE_MAX;
+            release_interfaces(dev, st);
             dev->state = DEV_ADDRESSED;
             if (st != TENDRIL_OK || op->value == 0) {
                 op_finish(op, st);
@@ -3187,8 +3213,7 @@ static void config_op_step(struct dev_op *op) {
                    : hc->ops->configure(hc, dev, drop, num_drop, NULL, 0, &op->async);
                 hc_unlock(hc);
                 if (st != TENDRIL_OK) {
-                    free_interfaces(dev);
-                    dev->active_config = SIZE_MAX;
+                    release_interfaces(dev, st);
                     op_finish(op, op->result);
                 }
                 return;
@@ -3202,8 +3227,7 @@ static void config_op_step(struct dev_op *op) {
             return;
         }
         case CFG_UNDO: {
-            free_interfaces(dev);
-            dev->active_config = SIZE_MAX;
+            release_interfaces(dev, st);
             op_finish(op, op->result);
             return;
         }

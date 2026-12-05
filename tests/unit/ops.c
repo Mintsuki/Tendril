@@ -311,6 +311,48 @@ static void alt_gone(void) {
     }
 }
 
+// The controller fails to drop the endpoints of a configuration that goes, at
+// once or later, as the configuration changes or as one that failed to be set
+// is undone: it still holds them as it frees the device, so they stay.
+static void drop_refused(void) {
+    static const struct {
+        size_t call;
+        bool async;
+        bool set_fails;
+    } variants[] = {
+        { 1, false, false }, { 1, true, false }, { 3, false, true }, { 3, true, true }
+    };
+    for (size_t v = 0; v < sizeof(variants) / sizeof(variants[0]); v++) {
+        struct tendril_hc *hc = start();
+        struct tendril_device *dev = device(hc);
+        if (dev == NULL) {
+            return;
+        }
+        // Configuration 2 has an endpoint in its first setting.
+        struct op op = { false, 0 };
+        uint8_t value = 2;
+        if (variants[v].set_fails) {
+            uint8_t type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+            rule(&loop.device, type, TENDRIL_REQ_SET_CONFIGURATION, 2, 1, TENDRIL_ERR_STALL);
+        } else {
+            int set = tendril_device_set_configuration(dev, 2, op_done, &op);
+            CHECK(finish(hc, &op, set) == TENDRIL_OK);
+            value = 1;
+        }
+        fake_hc_fail_op(
+            FAKE_HC_OP_CONFIGURE, variants[v].call, 1, TENDRIL_ERR_NO_MEMORY, variants[v].async
+        );
+        op.done = false;
+        int st = finish(hc, &op, tendril_device_set_configuration(dev, value, op_done, &op));
+        CHECK(st != TENDRIL_OK);
+        fake_hc_fail_op(FAKE_HC_OP_CONFIGURE, 0, 0, TENDRIL_OK, false);
+        model_rules_clear();
+        fake_hc_plug(hc, 1, NULL);
+        fake_hc_run(hc, 100);
+        fake_hc_remove(hc);
+    }
+}
+
 // SET_INTERFACE refused: by a device of one setting, which may; by one of
 // more, which keeps its old setting, the controller going back to it and the
 // device's toggles reset, each clear going on past one that fails; or as the
@@ -831,6 +873,7 @@ static const struct check_case cases[] = {
     { "alt_refusals", alt_refusals },
     { "alt_changing", alt_changing },
     { "alt_gone", alt_gone },
+    { "drop_refused", drop_refused },
     { "alt_restores", alt_restores },
     { "halts", halts },
     { "halt_waits", halt_waits },

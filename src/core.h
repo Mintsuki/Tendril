@@ -429,6 +429,10 @@ struct tendril_interface {
     // A change of its setting is under way, which its endpoints, new or old,
     // and the calls that take them, wait for.
     bool changing;
+    // For the first of an array of interfaces the device holds on to (see
+    // tendril_device's held): the array held before it, and its length.
+    struct tendril_interface *held_next;
+    size_t held_count;
 };
 
 #define DEV_ENUMERATING 0
@@ -478,6 +482,10 @@ struct tendril_device {
     bool cdrom_check;
     size_t num_interfaces;
     struct tendril_interface *interfaces;
+    // Interfaces gone whose endpoints the controller failed to drop, which it
+    // still holds, until it frees the device.
+    struct tendril_interface *held;
+    size_t num_held;
     struct tendril_endpoint ep0;
     struct tendril_endpoint_descriptor ep0_desc;
     struct tendril_hub *hub;
