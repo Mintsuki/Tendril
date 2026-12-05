@@ -55,7 +55,9 @@ struct fake_xfer {
 
 static bool tracing;
 
-#define MAX_ASYNCS 64
+// As many as a tree's calls may have under way at once, clears of endpoint 0's
+// halt, which may overlap, among them.
+#define MAX_ASYNCS 512
 #define MAX_HELD 256
 
 // Failures asked of an operation: calls from `from` on, `count` of them.
