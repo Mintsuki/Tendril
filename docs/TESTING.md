@@ -62,7 +62,9 @@ crash in `build/`, as libFuzzer names them;
 - The glue hands a controller's register and PCI configuration accesses to
   the `struct glue_device` that its `ctx` points to, and gives DMA memory
   that must lie below 4 GiB from mappings there, so the controller drivers can
-  run over emulators that reach their DMA memory at its bus addresses.
+  run over emulators that reach their DMA memory at its bus addresses. It
+  keeps the DMA memory and mappings not yet given back, through which the
+  xHCI emulator reaches the driver's memory as an IOMMU would.
 - The models (`host/model*.c`) answer the standard requests from their
   descriptors and leave the rest to each model, such as a hub, a HID device,
   a loopback device for the core's own interface, or the stream that the
@@ -150,14 +152,25 @@ or delay interrupts, fail the controller and the glue, and move the clock.
 Every transfer must complete once, with no more than it asked for, and the
 controller's removal must give everything back.
 
+`fuzz_hcd_xhci` runs the xHCI driver over its emulator, which gives the driver
+what the input chooses: the controller's PCI identity, capability registers,
+and extended capabilities, then, as a sequence of operations, devices and hubs
+plugged in and out with transfers and streams in flight, commands and
+transfers that end with any code, events of the controller's own, port
+changes, output contexts and registers that read as anything, and controllers
+that halt, fail, or go. Removing the controller at the end must complete every
+transfer and operation and give everything back, and where the controller
+kept to the specification throughout, the driver must have broken none of the
+emulator's rules.
+
 The seeds come from the models: `make seeds` runs each through the same three
 seconds with its answers recorded in the stream's format, so that each seed
 takes its device as far as the model does. A seed that a stream replays
-differently from its model is reported as it is written. `fuzz_ops` and
-`fuzz_hcd_ehci` start from a few sequences of operations, `fuzz_comm` from the
-adapters of each kind and chip the models make, each under a script for its
-class, and `fuzz_hcd_ohci` from a few controllers and the events to put them
-through.
+differently from its model is reported as it is written. `fuzz_ops`,
+`fuzz_hcd_ehci`, and `fuzz_hcd_xhci` start from a few sequences of operations,
+`fuzz_comm` from the adapters of each kind and chip the models make, each under
+a script for its class, and `fuzz_hcd_ohci` from a few controllers and the
+events to put them through.
 
 ## Writing tests
 

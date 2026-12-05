@@ -49,7 +49,7 @@ struct tendril_hc;
 #define EMU_XHCI_FAULTS 8
 #define EMU_XHCI_ERRORS 8
 
-// The register map: capability registers at 0, then the others.
+// The register map by default: capability registers at 0, then the others.
 #define EMU_XHCI_OP 0x80
 #define EMU_XHCI_RT 0x1000
 #define EMU_XHCI_DB 0x2000
@@ -157,7 +157,9 @@ struct emu_xhci_port {
 // `model` ends with `code` at its first TRB, halting the endpoint where
 // `halt`, or goes unanswered where `code` is EMU_XHCI_HANG. A control
 // transfer's fault may be its status stage's instead, and a halt may go
-// unreported.
+// unreported. The event may name the TD's TRB `trb` instead, its last where it
+// has fewer, with `residual` bytes left where `fixed_residual`, rather than
+// all of the TRB's.
 struct emu_xhci_xfer_fault {
     struct model_device *model;
     uint8_t address;
@@ -166,6 +168,9 @@ struct emu_xhci_xfer_fault {
     bool halt;
     bool status;
     bool silent;
+    size_t trb;
+    bool fixed_residual;
+    uint32_t residual;
 };
 
 // A command fault: the command of TRB type `type` after `skip` others ends
@@ -243,6 +248,24 @@ struct emu_xhci {
     bool ppc;
     uint8_t max_psa;
     uint32_t pagesize;
+    // The ports HCSPARAMS1 claims, SIZE_MAX for num_ports: those past
+    // num_ports have no registers.
+    size_t shown_ports;
+    // Where the operational and runtime registers and the doorbells are, as
+    // CAPLENGTH, RTSOFF, and DBOFF give them: EMU_XHCI_OP, EMU_XHCI_RT, and
+    // EMU_XHCI_DB by default. The extended capabilities stay at EMU_XHCI_EXT.
+    uint8_t caplength;
+    uint32_t rtsoff;
+    uint32_t dboff;
+    // The capability registers' bits no field gives: HCSPARAMS1's MaxIntrs and
+    // reserved bits, HCSPARAMS2's IST, ERST Max, reserved bits, and SPR,
+    // HCCPARAMS1's flags but AC64, CSZ, and PPC, and the whole of HCSPARAMS3
+    // and HCCPARAMS2.
+    uint32_t hcs1_rest;
+    uint32_t hcs2_rest;
+    uint32_t hcc1_rest;
+    uint32_t hcs3;
+    uint32_t hcc2;
     // The USB Legacy Support capability, firmware owning the controller, and
     // firmware never letting go.
     bool legacy;
@@ -314,6 +337,12 @@ struct emu_xhci {
     bool strict_link;
     // Every register reads as all ones, as those of a controller taken away.
     bool gone;
+    // Violations are counted without a word.
+    bool quiet;
+    // What a read of a register gives the driver, from the value the emulator
+    // holds. Not asked of the capability registers and PAGESIZE, on which the
+    // emulator's own use of the driver's memory rests.
+    uint32_t (*read_hook)(struct emu_xhci *emu, uint32_t offset, uint32_t value);
 
     struct emu_xhci_port ports[EMU_XHCI_PORTS];
     struct emu_xhci_cmd_fault cmd_faults[EMU_XHCI_FAULTS];
@@ -492,6 +521,29 @@ struct emu_xhci_xfer_fault *emu_xhci_xfer_fail(
 );
 // Puts an event on the event ring as the controller would.
 void emu_xhci_post(struct emu_xhci *emu, uint64_t param, uint32_t status, uint32_t control);
+// Writes an event TRB `ahead` places past the event ring's enqueue pointer,
+// within its segment, and leaves the pointer: with the producer's cycle bit,
+// or the other where `stale`.
+void emu_xhci_poke_event(struct emu_xhci *emu, size_t ahead, const uint32_t *d, bool stale);
+// Writes dword `dword` of the output context of slot `slot`, entry `index`: 0
+// for the slot's, a DCI for an endpoint's. False where the slot has none.
+bool emu_xhci_poke_ctx(
+    struct emu_xhci *emu,
+    size_t slot,
+    size_t index,
+    size_t dword,
+    uint32_t value
+);
+// Writes dword `dword` of the context of stream `stream` of endpoint `dci` of
+// slot `slot`. False where the endpoint has no such stream.
+bool emu_xhci_poke_stream(
+    struct emu_xhci *emu,
+    size_t slot,
+    size_t dci,
+    size_t stream,
+    size_t dword,
+    uint32_t value
+);
 
 // The slot of the device `model`, or 0.
 uint8_t emu_xhci_slot(struct emu_xhci *emu, const struct model_device *model);

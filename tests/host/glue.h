@@ -83,6 +83,10 @@ void glue_map_overrun(bool overrun);
 // DMA memory asked for below 4 GiB comes from anywhere, as from a glue that
 // does not heed the request.
 void glue_dma_high(bool high);
+// Where `size` bytes at bus address `bus` are in the host's memory, as an
+// IOMMU finds them: within DMA memory or a DMA mapping not yet given back, or
+// NULL.
+void *glue_dma_host(uint64_t bus, size_t size);
 
 // Warnings and errors logged since the reset, and whether a message containing
 // `text` was.

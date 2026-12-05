@@ -204,31 +204,68 @@ static uint64_t min64(uint64_t a, uint64_t b) {
     return a < b ? a : b;
 }
 
-static uint8_t *mem(uint64_t addr) {
-    return (uint8_t *)(uintptr_t)addr;
+static void violation(struct emu_xhci *emu, const char *fmt, ...) {
+    char *slot = emu->error[emu->errors % EMU_XHCI_ERRORS];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(slot, sizeof(emu->error[0]), fmt, args);
+    va_end(args);
+    emu->errors++;
+    if (!emu->quiet) {
+        fprintf(stderr, "emu_xhci: %s\n", slot);
+    }
 }
 
-static uint32_t rd32(uint64_t addr) {
-    const uint8_t *p = mem(addr);
+// The driver's memory at bus address `addr`, reached as an IOMMU lets the
+// controller reach it: only within DMA memory or a mapping the driver has not
+// given back. NULL, a violation, where `size` bytes there are not.
+static uint8_t *reach(struct emu_xhci *emu, uint64_t addr, size_t size) {
+    uint8_t *p = glue_dma_host(addr, size);
+    if (p == NULL) {
+        violation(
+            emu, "DMA of %zu bytes at %#llx, outside the driver's memory",
+            size, (unsigned long long)addr
+        );
+    }
+    return p;
+}
+
+// Memory out of reach reads as 0, and takes no writes.
+static void dma_read(struct emu_xhci *emu, uint64_t addr, void *buf, size_t size) {
+    const uint8_t *p = size == 0 ? NULL : reach(emu, addr, size);
+    if (p != NULL) {
+        memcpy(buf, p, size);
+    } else {
+        memset(buf, 0, size);
+    }
+}
+
+static void dma_write(struct emu_xhci *emu, uint64_t addr, const void *buf, size_t size) {
+    uint8_t *p = size == 0 ? NULL : reach(emu, addr, size);
+    if (p != NULL) {
+        memcpy(p, buf, size);
+    }
+}
+
+static uint32_t rd32(struct emu_xhci *emu, uint64_t addr) {
+    uint8_t p[4];
+    dma_read(emu, addr, p, sizeof(p));
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-static void wr32(uint64_t addr, uint32_t v) {
-    uint8_t *p = mem(addr);
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
+static void wr32(struct emu_xhci *emu, uint64_t addr, uint32_t v) {
+    uint8_t p[] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
+    dma_write(emu, addr, p, sizeof(p));
 }
 
-static uint64_t rd64(uint64_t addr) {
-    return (uint64_t)rd32(addr) | (uint64_t)rd32(addr + 4) << 32;
+static uint64_t rd64(struct emu_xhci *emu, uint64_t addr) {
+    return (uint64_t)rd32(emu, addr) | (uint64_t)rd32(emu, addr + 4) << 32;
 }
 
-static struct trb trb_at(uint64_t addr) {
+static struct trb trb_at(struct emu_xhci *emu, uint64_t addr) {
     struct trb t;
     for (size_t i = 0; i < 4; i++) {
-        t.d[i] = rd32(addr + 4 * i);
+        t.d[i] = rd32(emu, addr + 4 * i);
     }
     return t;
 }
@@ -239,16 +276,6 @@ static uint64_t trb_param(const struct trb *t) {
 
 static size_t trb_len(const struct trb *t) {
     return t->d[2] & 0x1ffff;
-}
-
-static void violation(struct emu_xhci *emu, const char *fmt, ...) {
-    char *slot = emu->error[emu->errors % EMU_XHCI_ERRORS];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(slot, sizeof(emu->error[0]), fmt, args);
-    va_end(args);
-    emu->errors++;
-    fprintf(stderr, "emu_xhci: %s\n", slot);
 }
 
 // Whether the driver may hand the controller an address: below 4 GiB unless
@@ -267,13 +294,19 @@ static size_t ctx_size(const struct emu_xhci *emu) {
     return emu->csz ? 64 : 32;
 }
 
+static void ctx_copy(struct emu_xhci *emu, uint64_t to, uint64_t from) {
+    uint8_t c[64];
+    dma_read(emu, from, c, ctx_size(emu));
+    dma_write(emu, to, c, ctx_size(emu));
+}
+
 // Contexts
 
 static uint64_t out_ctx(struct emu_xhci *emu, size_t slot) {
     if (emu->dcbaap == 0) {
         return 0;
     }
-    return rd64(emu->dcbaap + 8 * slot) & ~(uint64_t)0x3f;
+    return rd64(emu, emu->dcbaap + 8 * slot) & ~(uint64_t)0x3f;
 }
 
 static uint64_t out_entry(struct emu_xhci *emu, size_t slot, size_t index) {
@@ -287,7 +320,7 @@ static void sync_slot(struct emu_xhci *emu, size_t slot_id) {
     if (s == 0) {
         return;
     }
-    wr32(s + 12, (uint32_t)slot->address | (uint32_t)slot->state << 27);
+    wr32(emu, s + 12, (uint32_t)slot->address | (uint32_t)slot->state << 27);
 }
 
 // The output context of an endpoint gets its state and, without streams, its
@@ -298,20 +331,64 @@ static void sync_ep(struct emu_xhci *emu, size_t slot_id, size_t dci) {
     if (c == 0) {
         return;
     }
-    wr32(c, (rd32(c) & ~(uint32_t)7) | (uint32_t)ep->state);
+    wr32(emu, c, (rd32(emu, c) & ~(uint32_t)7) | (uint32_t)ep->state);
     if (!ep->lsa) {
         uint64_t deq = ep->ring.deq | (ep->ring.ccs ? 1 : 0);
-        wr32(c + 8, (uint32_t)deq);
-        wr32(c + 12, (uint32_t)(deq >> 32));
+        wr32(emu, c + 8, (uint32_t)deq);
+        wr32(emu, c + 12, (uint32_t)(deq >> 32));
         return;
     }
     for (size_t s = 1; s < ep->num_streams; s++) {
         uint64_t e = ep->array + 16 * s;
-        uint32_t sct = rd32(e) & 0xe;
+        uint32_t sct = rd32(emu, e) & 0xe;
         uint64_t deq = ep->streams[s].deq | sct | (ep->streams[s].ccs ? 1 : 0);
-        wr32(e, (uint32_t)deq);
-        wr32(e + 4, (uint32_t)(deq >> 32));
+        wr32(emu, e, (uint32_t)deq);
+        wr32(emu, e + 4, (uint32_t)(deq >> 32));
     }
+}
+
+// The output contexts of a slot that Address Device has taken, while the
+// controller runs; 0 for none.
+static uint64_t poke_entry(struct emu_xhci *emu, size_t slot, size_t index) {
+    if (!running(emu) || emu->gone || slot == 0 || slot > EMU_XHCI_SLOTS || index >= 32
+     || !emu->slots[slot].enabled || emu->slots[slot].state == SLOT_ENABLED) {
+        return 0;
+    }
+    return out_entry(emu, slot, index);
+}
+
+bool emu_xhci_poke_ctx(
+    struct emu_xhci *emu,
+    size_t slot,
+    size_t index,
+    size_t dword,
+    uint32_t value
+) {
+    uint64_t c = poke_entry(emu, slot, index);
+    if (c == 0 || dword >= ctx_size(emu) / 4) {
+        return false;
+    }
+    wr32(emu, c + 4 * dword, value);
+    return true;
+}
+
+bool emu_xhci_poke_stream(
+    struct emu_xhci *emu,
+    size_t slot,
+    size_t dci,
+    size_t stream,
+    size_t dword,
+    uint32_t value
+) {
+    if (poke_entry(emu, slot, dci) == 0 || dword >= 4) {
+        return false;
+    }
+    const struct emu_xhci_ep *ep = &emu->slots[slot].eps[dci];
+    if (!ep->lsa || stream == 0 || stream >= ep->num_streams) {
+        return false;
+    }
+    wr32(emu, ep->array + 16 * stream + 4 * dword, value);
+    return true;
 }
 
 static void free_streams(struct emu_xhci_ep *ep) {
@@ -327,7 +404,7 @@ static void disable_ep(struct emu_xhci *emu, size_t slot_id, size_t dci) {
     memset(ep, 0, sizeof(struct emu_xhci_ep));
     uint64_t c = out_entry(emu, slot_id, dci);
     if (c != 0) {
-        wr32(c, rd32(c) & ~(uint32_t)7);
+        wr32(emu, c, rd32(emu, c) & ~(uint32_t)7);
     }
 }
 
@@ -419,9 +496,11 @@ static void update_irq(struct emu_xhci *emu) {
     emu->interrupts++;
 }
 
+// A controller taken away asserts nothing.
 bool emu_xhci_irq_line(struct emu_xhci *emu) {
     return (emu->iman & (IMAN_IP | IMAN_IE)) == (IMAN_IP | IMAN_IE)
-        && (emu->usbcmd & USBCMD_INTE) != 0;
+        && (emu->usbcmd & USBCMD_INTE) != 0
+        && !emu->gone;
 }
 
 static bool segment(struct emu_xhci *emu, size_t seg, uint64_t *base, size_t *size) {
@@ -429,8 +508,8 @@ static bool segment(struct emu_xhci *emu, size_t seg, uint64_t *base, size_t *si
         return false;
     }
     uint64_t e = emu->erstba + 16 * seg;
-    *base = rd64(e) & ~(uint64_t)0x3f;
-    *size = rd32(e + 8) & 0xffff;
+    *base = rd64(emu, e) & ~(uint64_t)0x3f;
+    *size = rd32(emu, e + 8) & 0xffff;
     return *base != 0 && *size != 0;
 }
 
@@ -461,10 +540,10 @@ static void evt_advance(struct emu_xhci *emu, size_t *seg, size_t *index, bool *
 
 static void write_event(struct emu_xhci *emu, const uint32_t *d) {
     uint64_t a = evt_addr(emu, emu->seg, emu->evt);
-    wr32(a, d[0]);
-    wr32(a + 4, d[1]);
-    wr32(a + 8, d[2]);
-    wr32(a + 12, (d[3] & ~TRB_CYCLE) | (emu->pcs ? TRB_CYCLE : 0));
+    wr32(emu, a, d[0]);
+    wr32(emu, a + 4, d[1]);
+    wr32(emu, a + 8, d[2]);
+    wr32(emu, a + 12, (d[3] & ~TRB_CYCLE) | (emu->pcs ? TRB_CYCLE : 0));
     evt_advance(emu, &emu->seg, &emu->evt, &emu->pcs);
     emu->events++;
 }
@@ -523,6 +602,24 @@ static void post(struct emu_xhci *emu, const uint32_t *d, bool quiet) {
 void emu_xhci_post(struct emu_xhci *emu, uint64_t param, uint32_t status, uint32_t control) {
     uint32_t d[] = { (uint32_t)param, (uint32_t)(param >> 32), status, control };
     post(emu, d, false);
+}
+
+void emu_xhci_poke_event(struct emu_xhci *emu, size_t ahead, const uint32_t *d, bool stale) {
+    uint64_t base;
+    size_t size;
+    // A halted controller writes nothing, and may have been let go of.
+    if (!running(emu) || emu->gone || !segment(emu, emu->seg, &base, &size)) {
+        return;
+    }
+    // Past the segment's end, the TRB is one the producer comes to next time
+    // round, with the other cycle bit.
+    size_t index = emu->evt + ahead % size;
+    bool cycle = emu->pcs != (index >= size);
+    uint64_t a = base + 16 * (index % size);
+    wr32(emu, a, d[0]);
+    wr32(emu, a + 4, d[1]);
+    wr32(emu, a + 8, d[2]);
+    wr32(emu, a + 12, (d[3] & ~TRB_CYCLE) | (cycle != stale ? TRB_CYCLE : 0));
 }
 
 // Software moved the dequeue pointer: held events go out, and those not yet
@@ -1013,7 +1110,7 @@ static void started(struct emu_xhci *emu) {
     }
     // The scratchpad buffers are the controller's from now on.
     if (emu->num_scratch != 0 && emu->dcbaap != 0 && !emu->lost) {
-        uint64_t array = rd64(emu->dcbaap);
+        uint64_t array = rd64(emu, emu->dcbaap);
         size_t page = 4096;
         for (size_t bits = emu->pagesize; bits != 0 && (bits & 1) == 0; bits >>= 1) {
             page <<= 1;
@@ -1022,13 +1119,17 @@ static void started(struct emu_xhci *emu) {
             violation(emu, "no scratchpad buffer array");
         } else {
             for (size_t i = 0; i < emu->num_scratch; i++) {
-                uint64_t buf = rd64(array + 8 * i);
+                uint64_t buf = rd64(emu, array + 8 * i);
                 if (buf == 0 || (buf & (page - 1)) != 0) {
                     violation(emu, "scratchpad buffer %zu at %#llx", i, (unsigned long long)buf);
                     continue;
                 }
                 check_address(emu, buf, "a scratchpad buffer");
-                mem(buf)[page - 1] = 0x5a;
+                // The whole page is the controller's.
+                uint8_t used = 0x5a;
+                if (reach(emu, buf, page) != NULL) {
+                    dma_write(emu, buf + page - 1, &used, 1);
+                }
             }
         }
     }
@@ -1113,7 +1214,7 @@ static void command_done(struct emu_xhci *emu, uint64_t trb, int code, uint8_t s
     if (tracing) {
         fprintf(
             stderr, "emu_xhci: command %u done, code %d, slot %u\n",
-            (unsigned int)TRB_TYPE(rd32(trb + 12)), code, slot
+            (unsigned int)TRB_TYPE(rd32(emu, trb + 12)), code, slot
         );
     }
     uint32_t d[] = {
@@ -1136,9 +1237,9 @@ static uint64_t input_entry(struct emu_xhci *emu, uint64_t input, size_t index) 
 }
 
 static void ep_load(struct emu_xhci *emu, struct emu_xhci_ep *ep, uint64_t c) {
-    uint32_t dw0 = rd32(c);
-    uint32_t dw1 = rd32(c + 4);
-    uint64_t deq = rd64(c + 8);
+    uint32_t dw0 = rd32(emu, c);
+    uint32_t dw1 = rd32(emu, c + 4);
+    uint64_t deq = rd64(emu, c + 8);
     free_streams(ep);
     memset(ep, 0, sizeof(struct emu_xhci_ep));
     ep->state = EP_RUNNING;
@@ -1156,7 +1257,7 @@ static void ep_load(struct emu_xhci *emu, struct emu_xhci_ep *ep, uint64_t c) {
         }
         check_address(emu, ep->array, "a stream context array");
         for (size_t s = 1; s < ep->num_streams; s++) {
-            uint64_t e = rd64(ep->array + 16 * s);
+            uint64_t e = rd64(emu, ep->array + 16 * s);
             ep->streams[s].deq = e & ~(uint64_t)0xf;
             ep->streams[s].ccs = (e & 1) != 0;
             // Contexts of streams not given out may be left empty.
@@ -1172,9 +1273,9 @@ static void ep_load(struct emu_xhci *emu, struct emu_xhci_ep *ep, uint64_t c) {
 }
 
 static bool ep_ctx_valid(struct emu_xhci *emu, uint64_t c, size_t dci) {
-    uint32_t dw0 = rd32(c);
-    uint32_t dw1 = rd32(c + 4);
-    uint32_t dw4 = rd32(c + 16);
+    uint32_t dw0 = rd32(emu, c);
+    uint32_t dw1 = rd32(emu, c + 4);
+    uint32_t dw4 = rd32(emu, c + 16);
     int type = (int)((dw1 >> 3) & 7);
     size_t pstreams = (dw0 >> 10) & 0x1f;
     if (type == 0 || (dci == 1) != (type == EP_CONTROL)
@@ -1194,7 +1295,7 @@ static bool ep_ctx_valid(struct emu_xhci *emu, uint64_t c, size_t dci) {
         violation(emu, "endpoint %zu with MaxPStreams %zu", dci, pstreams);
         return false;
     }
-    if ((rd64(c + 8) & ~(uint64_t)0xf) == 0) {
+    if ((rd64(emu, c + 8) & ~(uint64_t)0xf) == 0) {
         violation(emu, "endpoint %zu with no dequeue pointer", dci);
         return false;
     }
@@ -1212,8 +1313,8 @@ static int address_device(struct emu_xhci *emu, const struct trb *t) {
     }
     uint64_t input = trb_param(t) & ~(uint64_t)0xf;
     check_address(emu, input, "an input context");
-    uint32_t add = rd32(input + 4);
-    if ((add & 3) != 3 || rd32(input) != 0) {
+    uint32_t add = rd32(emu, input + 4);
+    if ((add & 3) != 3 || rd32(emu, input) != 0) {
         violation(emu, "Address Device with flags %#x", add);
         return EMU_XHCI_CC_PARAMETER;
     }
@@ -1226,9 +1327,9 @@ static int address_device(struct emu_xhci *emu, const struct trb *t) {
     if (!ep_ctx_valid(emu, in_ep0, 1)) {
         return EMU_XHCI_CC_PARAMETER;
     }
-    slot->route = rd32(in_slot) & 0xfffff;
-    slot->root_port = (uint8_t)(rd32(in_slot + 4) >> 16);
-    if (((rd32(in_slot) >> 27) & 0x1f) == 0) {
+    slot->route = rd32(emu, in_slot) & 0xfffff;
+    slot->root_port = (uint8_t)(rd32(emu, in_slot + 4) >> 16);
+    if (((rd32(emu, in_slot) >> 27) & 0x1f) == 0) {
         violation(emu, "Address Device with no context entries");
     }
     uint8_t address = (uint8_t)id;
@@ -1249,8 +1350,8 @@ static int address_device(struct emu_xhci *emu, const struct trb *t) {
         }
     }
     uint64_t out = out_ctx(emu, id);
-    memcpy(mem(out), mem(in_slot), ctx_size(emu));
-    memcpy(mem(out + ctx_size(emu)), mem(in_ep0), ctx_size(emu));
+    ctx_copy(emu, out, in_slot);
+    ctx_copy(emu, out + ctx_size(emu), in_ep0);
     ep_load(emu, &slot->eps[1], in_ep0);
     if ((t->d[3] & TRB_BSR) != 0) {
         slot->state = SLOT_DEFAULT;
@@ -1293,8 +1394,8 @@ static int configure_endpoint(struct emu_xhci *emu, const struct trb *t) {
     }
     uint64_t input = trb_param(t) & ~(uint64_t)0xf;
     check_address(emu, input, "an input context");
-    uint32_t drop = rd32(input);
-    uint32_t add = rd32(input + 4);
+    uint32_t drop = rd32(emu, input);
+    uint32_t add = rd32(emu, input + 4);
     if ((drop & 3) != 0 || (add & 2) != 0) {
         violation(emu, "Configure Endpoint with flags %#x %#x", drop, add);
         return EMU_XHCI_CC_PARAMETER;
@@ -1319,7 +1420,7 @@ static int configure_endpoint(struct emu_xhci *emu, const struct trb *t) {
     for (size_t i = 2; i < 32; i++) {
         if ((add & ((uint32_t)1 << i)) != 0) {
             uint64_t c = input_entry(emu, input, 1 + i);
-            memcpy(mem(out + i * ctx_size(emu)), mem(c), ctx_size(emu));
+            ctx_copy(emu, out + i * ctx_size(emu), c);
             ep_load(emu, &slot->eps[i], c);
             sync_ep(emu, id, i);
         }
@@ -1327,10 +1428,10 @@ static int configure_endpoint(struct emu_xhci *emu, const struct trb *t) {
     if ((add & 1) != 0) {
         uint64_t in_slot = input_entry(emu, input, 1);
         for (size_t dw = 0; dw < 3; dw++) {
-            wr32(out + 4 * dw, rd32(in_slot + 4 * dw));
+            wr32(emu, out + 4 * dw, rd32(emu, in_slot + 4 * dw));
         }
     }
-    size_t entries = (rd32(out) >> 27) & 0x1f;
+    size_t entries = (rd32(emu, out) >> 27) & 0x1f;
     if (entries < enabled_eps(slot)) {
         violation(
             emu, "slot %zu: %zu context entries for endpoint %zu",
@@ -1352,21 +1453,22 @@ static int evaluate_context(struct emu_xhci *emu, const struct trb *t) {
         return EMU_XHCI_CC_CONTEXT_STATE;
     }
     uint64_t input = trb_param(t) & ~(uint64_t)0xf;
-    uint32_t add = rd32(input + 4);
-    if ((add & ~(uint32_t)3) != 0 || rd32(input) != 0) {
+    uint32_t add = rd32(emu, input + 4);
+    if ((add & ~(uint32_t)3) != 0 || rd32(emu, input) != 0) {
         violation(emu, "Evaluate Context with flags %#x", add);
         return EMU_XHCI_CC_PARAMETER;
     }
     uint64_t out = out_ctx(emu, id);
     if ((add & 2) != 0) {
-        uint32_t mps = rd32(input_entry(emu, input, 2) + 4) >> 16;
+        uint32_t mps = rd32(emu, input_entry(emu, input, 2) + 4) >> 16;
         uint64_t c = out + ctx_size(emu);
-        wr32(c + 4, (rd32(c + 4) & 0xffff) | mps << 16);
+        wr32(emu, c + 4, (rd32(emu, c + 4) & 0xffff) | mps << 16);
         slot->eps[1].mps = (uint16_t)mps;
     }
     if ((add & 1) != 0) {
         uint64_t in_slot = input_entry(emu, input, 1);
-        wr32(out + 4, (rd32(out + 4) & ~(uint32_t)0xffff) | (rd32(in_slot + 4) & 0xffff));
+        uint32_t ports = rd32(emu, in_slot + 4) & 0xffff;
+        wr32(emu, out + 4, (rd32(emu, out + 4) & ~(uint32_t)0xffff) | ports);
     }
     return EMU_XHCI_CC_SUCCESS;
 }
@@ -1385,14 +1487,16 @@ static struct emu_xhci_ep *cmd_ep(
     return &slot->eps[*dci];
 }
 
-static bool trb_valid(uint64_t addr, bool ccs) {
-    return addr != 0 && ((rd32(addr + 12) & TRB_CYCLE) != 0) == ccs;
+// A TRB out of reach is none.
+static bool trb_valid(struct emu_xhci *emu, uint64_t addr, bool ccs) {
+    return addr != 0 && reach(emu, addr, sizeof(struct trb)) != NULL
+        && ((rd32(emu, addr + 12) & TRB_CYCLE) != 0) == ccs;
 }
 
 // Follows Link TRBs from `ring` to the next TRB, which may not be valid.
-static void skip_links(struct emu_xhci_ring *ring) {
-    for (size_t n = 0; n < 4 && trb_valid(ring->deq, ring->ccs); n++) {
-        struct trb t = trb_at(ring->deq);
+static void skip_links(struct emu_xhci *emu, struct emu_xhci_ring *ring) {
+    for (size_t n = 0; n < 4 && trb_valid(emu, ring->deq, ring->ccs); n++) {
+        struct trb t = trb_at(emu, ring->deq);
         if (TRB_TYPE(t.d[3]) != TRB_LINK) {
             return;
         }
@@ -1403,7 +1507,7 @@ static void skip_links(struct emu_xhci_ring *ring) {
     }
 }
 
-static bool gather_td(struct emu_xhci_ring *ring, struct td *td);
+static bool gather_td(struct emu_xhci *emu, struct emu_xhci_ring *ring, struct td *td);
 
 // The TD a stopped ring was in, reported as xHCI 1.2, 4.6.9 has it.
 static void report_stop(
@@ -1412,16 +1516,16 @@ static void report_stop(
     size_t dci,
     struct emu_xhci_ring *ring
 ) {
-    skip_links(ring);
-    if (!trb_valid(ring->deq, ring->ccs)) {
+    skip_links(emu, ring);
+    if (!trb_valid(emu, ring->deq, ring->ccs)) {
         return;
     }
     // Stopped after its first TRB moved its data.
-    if (emu->stop_mid_td && dci != 1 && gather_td(ring, &td_main) && td_main.count > 1) {
+    if (emu->stop_mid_td && dci != 1 && gather_td(emu, ring, &td_main) && td_main.count > 1) {
         ring->deq = td_main.addr[1];
         ring->ccs = td_main.ccs[1];
     }
-    struct trb t = trb_at(ring->deq);
+    struct trb t = trb_at(emu, ring->deq);
     int code = emu->stop_code != 0 ? emu->stop_code : EMU_XHCI_CC_STOPPED;
     size_t residual = code == EMU_XHCI_CC_STOPPED_LENGTH_INVALID ? 0 : trb_len(&t);
     if (TRB_TYPE(t.d[3]) == TRB_STATUS || TRB_TYPE(t.d[3]) == TRB_SETUP) {
@@ -1453,8 +1557,8 @@ static int stop_endpoint(struct emu_xhci *emu, const struct trb *t) {
     sync_ep(emu, id, dci);
     uint64_t c = out_entry(emu, id, dci);
     if (emu->stop_bad_deq && !ep->lsa && c != 0) {
-        wr32(c + 8, 0);
-        wr32(c + 12, 0);
+        wr32(emu, c + 8, 0);
+        wr32(emu, c + 12, 0);
     }
     return EMU_XHCI_CC_SUCCESS;
 }
@@ -1529,7 +1633,7 @@ static int reset_device(struct emu_xhci *emu, const struct trb *t) {
     slot->state = SLOT_DEFAULT;
     slot->address = 0;
     uint64_t out = out_ctx(emu, id);
-    wr32(out, (rd32(out) & ~((uint32_t)0x1f << 27)) | (uint32_t)1 << 27);
+    wr32(emu, out, (rd32(emu, out) & ~((uint32_t)0x1f << 27)) | (uint32_t)1 << 27);
     sync_slot(emu, id);
     return EMU_XHCI_CC_SUCCESS;
 }
@@ -1636,10 +1740,10 @@ static int command(struct emu_xhci *emu, const struct trb *t, uint8_t *slot) {
 static void run_commands(struct emu_xhci *emu) {
     emu->cmd_waiting = false;
     for (size_t n = 0; n < 1024 && emu->crr && !emu->cmd_hold; n++) {
-        if (!trb_valid(emu->cmd.deq, emu->cmd.ccs)) {
+        if (!trb_valid(emu, emu->cmd.deq, emu->cmd.ccs)) {
             return;
         }
-        struct trb t = trb_at(emu->cmd.deq);
+        struct trb t = trb_at(emu, emu->cmd.deq);
         if (TRB_TYPE(t.d[3]) == TRB_LINK) {
             if ((t.d[3] & TRB_TC) != 0) {
                 emu->cmd.ccs = !emu->cmd.ccs;
@@ -1666,8 +1770,8 @@ static void abort_commands(struct emu_xhci *emu) {
         return;
     }
     run_commands(emu);
-    skip_links(&emu->cmd);
-    bool busy = emu->cmd_waiting || (emu->cmd_hold && trb_valid(emu->cmd.deq, emu->cmd.ccs));
+    skip_links(emu, &emu->cmd);
+    bool busy = emu->cmd_waiting || (emu->cmd_hold && trb_valid(emu, emu->cmd.deq, emu->cmd.ccs));
     if (busy && emu->abort_mode != EMU_XHCI_ABORT_NO_COMPLETION) {
         command_done(emu, emu->cmd.deq, EMU_XHCI_CC_ABORTED, 0);
         emu->cmd.deq += sizeof(struct trb);
@@ -1682,7 +1786,7 @@ static void abort_commands(struct emu_xhci *emu) {
 
 // Transfers
 
-static bool gather_td(struct emu_xhci_ring *ring, struct td *td) {
+static bool gather_td(struct emu_xhci *emu, struct emu_xhci_ring *ring, struct td *td) {
     uint64_t addr = ring->deq;
     bool ccs = ring->ccs;
     size_t bytes = 0;
@@ -1690,10 +1794,10 @@ static bool gather_td(struct emu_xhci_ring *ring, struct td *td) {
     td->total = 0;
     td->before_link = SIZE_MAX;
     for (;;) {
-        if (!trb_valid(addr, ccs)) {
+        if (!trb_valid(emu, addr, ccs)) {
             return false;
         }
-        struct trb t = trb_at(addr);
+        struct trb t = trb_at(emu, addr);
         if (TRB_TYPE(t.d[3]) == TRB_LINK) {
             if ((t.d[3] & TRB_TC) != 0) {
                 ccs = !ccs;
@@ -1759,15 +1863,21 @@ static void check_td_size(struct emu_xhci *emu, const struct td *td, size_t firs
     }
 }
 
-static void td_gather(const struct td *td, size_t first, size_t last, uint8_t *buf) {
+static void td_gather(
+    struct emu_xhci *emu,
+    const struct td *td,
+    size_t first,
+    size_t last,
+    uint8_t *buf
+) {
     size_t off = 0;
     for (size_t i = first; i < last; i++) {
         const struct trb *t = &td->trb[i];
         size_t len = trb_len(t);
         if ((t->d[3] & TRB_IDT) != 0) {
             memcpy(buf + off, t->d, len < 8 ? len : 8);
-        } else if (len != 0) {
-            memcpy(buf + off, mem(trb_param(t)), len);
+        } else {
+            dma_read(emu, trb_param(t), buf + off, len);
         }
         off += len;
     }
@@ -1776,6 +1886,7 @@ static void td_gather(const struct td *td, size_t first, size_t last, uint8_t *b
 // Writes `n` bytes into the TD's buffers from TRB `first`; the TRB the data
 // ended in, and what was left of it.
 static size_t td_scatter(
+    struct emu_xhci *emu,
     const struct td *td,
     size_t first,
     size_t last,
@@ -1787,9 +1898,7 @@ static size_t td_scatter(
     for (size_t i = first; i < last; i++) {
         size_t len = trb_len(&td->trb[i]);
         size_t take = n - off < len ? n - off : len;
-        if (take != 0) {
-            memcpy(mem(trb_param(&td->trb[i])), buf + off, take);
-        }
+        dma_write(emu, trb_param(&td->trb[i]), buf + off, take);
         off += take;
         if (take < len) {
             *residual = len - take;
@@ -1892,6 +2001,28 @@ static void td_complete(struct emu_xhci_ep *ep, struct emu_xhci_ring *ring, cons
     ep->td_at = 0;
 }
 
+// A TD that `fault` ends, its event naming the TRB and the bytes left that the
+// fault asks for.
+static int fault_failed(
+    struct emu_xhci *emu,
+    size_t id,
+    size_t dci,
+    struct emu_xhci_ep *ep,
+    struct emu_xhci_ring *ring,
+    const struct td *td,
+    const struct emu_xhci_xfer_fault *fault
+) {
+    size_t at = fault->trb < td->count ? fault->trb : td->count - 1;
+    size_t residual = fault->fixed_residual ? fault->residual : trb_len(&td->trb[at]);
+    transfer_event(emu, id, dci, td->addr[at], fault->code, residual, false);
+    if (fault->halt) {
+        halt_ep(emu, id, dci, ep, ring, td->addr[at], td->ccs[at]);
+        return TD_HALT;
+    }
+    td_complete(ep, ring, td);
+    return TD_DONE;
+}
+
 static bool td_link_ok(struct emu_xhci *emu, const struct td *td, size_t mps) {
     if (td->before_link == SIZE_MAX || mps == 0 || td->before_link % mps == 0) {
         return true;
@@ -1941,14 +2072,14 @@ static int run_bulk(
             halt_ep(emu, id, dci, ep, ring, td->addr[0], td->ccs[0]);
             return TD_HALT;
         }
-        return td_failed(emu, id, dci, ep, ring, td, 0, fault->code, fault->halt);
+        return fault_failed(emu, id, dci, ep, ring, td, fault);
     }
     uint8_t *buf = malloc(td->total == 0 ? 1 : td->total);
     if (buf == NULL) {
         abort();
     }
     if (!in) {
-        td_gather(td, 0, td->count, buf);
+        td_gather(emu, td, 0, td->count, buf);
     }
     size_t actual = 0;
     int st = model_transfer(model, address, stream, buf, td->total, &actual);
@@ -1971,7 +2102,7 @@ static int run_bulk(
     size_t residual = 0;
     size_t end = td->count;
     if (in) {
-        end = td_scatter(td, 0, td->count, buf, actual, &residual);
+        end = td_scatter(emu, td, 0, td->count, buf, actual, &residual);
     }
     free(buf);
     if (end < td->count) {
@@ -2041,7 +2172,7 @@ static int run_isoch(
     const struct emu_xhci_xfer_fault *fault = td_fault(emu, ep, ring, model, address);
     check_td_size(emu, td, 0, ep->mps);
     if (fault != NULL && fault->code != EMU_XHCI_HANG) {
-        return td_failed(emu, id, dci, ep, ring, td, 0, fault->code, fault->halt);
+        return fault_failed(emu, id, dci, ep, ring, td, fault);
     }
     uint8_t *buf = malloc(td->total == 0 ? 1 : td->total);
     if (buf == NULL) {
@@ -2049,7 +2180,7 @@ static int run_isoch(
     }
     size_t actual = 0;
     if (!in) {
-        td_gather(td, 0, td->count, buf);
+        td_gather(emu, td, 0, td->count, buf);
     }
     if (model != NULL && !asleep) {
         int st = model_transfer(model, address, 0, buf, td->total, &actual);
@@ -2063,7 +2194,7 @@ static int run_isoch(
     size_t residual = 0;
     size_t end = td->count;
     if (in) {
-        end = td_scatter(td, 0, td->count, buf, actual, &residual);
+        end = td_scatter(emu, td, 0, td->count, buf, actual, &residual);
     }
     free(buf);
     bool quiet = (td->trb[last].d[3] & TRB_BEI) != 0;
@@ -2116,8 +2247,8 @@ static int run_control(
     data->count = 0;
     data->total = 0;
     if (setup.length != 0) {
-        skip_links(&after);
-        if (!gather_td(&after, data) || TRB_TYPE(data->trb[0].d[3]) != TRB_DATA) {
+        skip_links(emu, &after);
+        if (!gather_td(emu, &after, data) || TRB_TYPE(data->trb[0].d[3]) != TRB_DATA) {
             violation(emu, "a setup stage for %u bytes without its data stage", setup.length);
             return td_failed(emu, id, 1, ep, ring, setup_td, 0, EMU_XHCI_CC_TRB, true);
         }
@@ -2129,7 +2260,7 @@ static int run_control(
         after.deq = data->next;
         after.ccs = data->next_ccs;
     }
-    skip_links(&after);
+    skip_links(emu, &after);
 
     bool asleep;
     struct model_device *model = slot_model(emu, slot, &asleep);
@@ -2147,7 +2278,7 @@ static int run_control(
     }
     if (fault != NULL && !fault->status) {
         const struct td *at = data->count != 0 ? data : setup_td;
-        int r = td_failed(emu, id, 1, ep, ring, at, 0, fault->code, fault->halt);
+        int r = fault_failed(emu, id, 1, ep, ring, at, fault);
         if (r == TD_DONE) {
             // A transfer that failed without halting goes no further.
             ring->deq = after.deq + sizeof(struct trb);
@@ -2161,7 +2292,7 @@ static int run_control(
     }
     size_t length = data->total < setup.length ? data->total : setup.length;
     if (!in) {
-        td_gather(data, 0, data->count, buf);
+        td_gather(emu, data, 0, data->count, buf);
     }
     size_t actual = 0;
     int st = model_control(model, &setup, buf, length, &actual);
@@ -2190,7 +2321,7 @@ static int run_control(
     }
     if (in && data->count != 0) {
         size_t residual;
-        size_t end = td_scatter(data, 0, data->count, buf, actual, &residual);
+        size_t end = td_scatter(emu, data, 0, data->count, buf, actual, &residual);
         if (end < data->count) {
             if ((data->trb[end].d[3] & (TRB_ISP | TRB_IOC)) != 0) {
                 transfer_event(
@@ -2243,8 +2374,8 @@ static bool run_ring(
     uint16_t stream
 ) {
     for (size_t n = 0; n < 4096 && ep->state == EP_RUNNING; n++) {
-        skip_links(ring);
-        if (!trb_valid(ring->deq, ring->ccs)) {
+        skip_links(emu, ring);
+        if (!trb_valid(emu, ring->deq, ring->ccs)) {
             bool isoch = ep->type == EP_ISOCH_OUT || ep->type == EP_ISOCH_IN;
             if (isoch && !ep->dry && ep->tds != 0) {
                 // xHCI 1.2, 4.10.3.1: the ring ran dry.
@@ -2256,7 +2387,7 @@ static bool run_ring(
             }
             return false;
         }
-        struct trb head = trb_at(ring->deq);
+        struct trb head = trb_at(emu, ring->deq);
         if (TRB_TYPE(head.d[3]) == TRB_NOOP) {
             if ((head.d[3] & TRB_IOC) != 0) {
                 transfer_event(emu, id, dci, ring->deq, EMU_XHCI_CC_SUCCESS, 0, false);
@@ -2265,7 +2396,7 @@ static bool run_ring(
             continue;
         }
         struct td *own = &td_main;
-        bool whole = gather_td(ring, own);
+        bool whole = gather_td(emu, ring, own);
         int r;
         if (!whole) {
             r = TD_WAIT;
@@ -2369,28 +2500,34 @@ static void doorbell(struct emu_xhci *emu, size_t index, uint32_t v) {
 static uint32_t cap_read(struct emu_xhci *emu, uint32_t off) {
     switch (off) {
         case CAP_CAPLENGTH: {
-            return EMU_XHCI_OP | (uint32_t)emu->version << 16;
+            return emu->caplength | (uint32_t)emu->version << 16;
         }
         case CAP_HCSPARAMS1: {
-            return (uint32_t)emu->max_slots | (uint32_t)1 << 8 | (uint32_t)emu->num_ports << 24;
+            size_t ports = emu->shown_ports == SIZE_MAX ? emu->num_ports : emu->shown_ports;
+            return ((uint32_t)emu->max_slots & 0xff) | (emu->hcs1_rest & 0x00ffff00)
+                 | ((uint32_t)ports & 0xff) << 24;
         }
         case CAP_HCSPARAMS2: {
             uint32_t hi = (uint32_t)(emu->num_scratch >> 5) & 0x1f;
             uint32_t lo = (uint32_t)emu->num_scratch & 0x1f;
-            return (uint32_t)1 | (uint32_t)4 << 4 | hi << 21 | lo << 27;
+            return (emu->hcs2_rest & 0x041fffff) | hi << 21 | lo << 27;
         }
         case CAP_HCSPARAMS3: {
-            return 0x00a0000a;
+            return emu->hcs3;
         }
         case CAP_HCCPARAMS1: {
-            return (emu->ac64 ? 1 : 0) | (emu->csz ? 4 : 0) | (emu->ppc ? 8 : 0)
-                 | (uint32_t)emu->max_psa << 12 | emu->xecp << 16;
+            uint32_t flags = (emu->ac64 ? 1 : 0) | (emu->csz ? 4 : 0) | (emu->ppc ? 8 : 0);
+            return flags | (emu->hcc1_rest & 0xff2) | ((uint32_t)emu->max_psa & 0xf) << 12
+                 | emu->xecp << 16;
+        }
+        case CAP_HCCPARAMS2: {
+            return emu->hcc2;
         }
         case CAP_DBOFF: {
-            return EMU_XHCI_DB;
+            return emu->dboff;
         }
         case CAP_RTSOFF: {
-            return EMU_XHCI_RT;
+            return emu->rtsoff;
         }
         default: {
             return 0;
@@ -2673,47 +2810,88 @@ static void ext_write(struct emu_xhci *emu, size_t word, uint32_t v) {
     }
 }
 
+#define REGS_CAP 0
+#define REGS_OP 1
+#define REGS_RT 2
+#define REGS_DB 3
+#define REGS_EXT 4
+
+// The block of registers that offset `off` falls in, and where it starts:
+// each runs up to the next, so that registers the capability registers place
+// over others are found in the block placed last.
+static int regs_at(const struct emu_xhci *emu, uint32_t off, uint32_t *base) {
+    const uint32_t bases[] = {
+        0, emu->caplength, emu->rtsoff & ~(uint32_t)0x1f, emu->dboff & ~(uint32_t)3,
+        EMU_XHCI_EXT
+    };
+    int regs = REGS_CAP;
+    *base = 0;
+    for (size_t r = 1; r < sizeof(bases) / sizeof(uint32_t); r++) {
+        if (bases[r] <= off && bases[r] >= *base) {
+            regs = (int)r;
+            *base = bases[r];
+        }
+    }
+    return regs;
+}
+
 static uint32_t read32(struct emu_xhci *emu, uint32_t off) {
     tick(emu);
-    if (off < EMU_XHCI_OP) {
-        return cap_read(emu, off);
-    }
-    if (off < EMU_XHCI_RT) {
-        return op_read(emu, off - EMU_XHCI_OP);
-    }
-    if (off < EMU_XHCI_DB) {
-        return rt_read(emu, off - EMU_XHCI_RT);
-    }
-    if (off >= EMU_XHCI_EXT && off < EMU_XHCI_EXT + 4 * EMU_XHCI_EXT_WORDS) {
-        size_t word = (off - EMU_XHCI_EXT) / 4;
-        if ((emu->ext[word] & 0xff) == 1 && emu->bios_keeps) {
-            // Firmware holding on takes time.
-            glue_set_now(glue_time() + NS_PER_MS);
+    uint32_t base;
+    switch (regs_at(emu, off, &base)) {
+        case REGS_CAP: {
+            return cap_read(emu, off);
         }
-        return emu->ext[word];
+        case REGS_OP: {
+            return op_read(emu, off - base);
+        }
+        case REGS_RT: {
+            return rt_read(emu, off - base);
+        }
+        case REGS_EXT: {
+            size_t word = (off - base) / 4;
+            if (word >= EMU_XHCI_EXT_WORDS) {
+                return 0;
+            }
+            if ((emu->ext[word] & 0xff) == 1 && emu->bios_keeps) {
+                // Firmware holding on takes time.
+                glue_set_now(glue_time() + NS_PER_MS);
+            }
+            return emu->ext[word];
+        }
+        default: {
+            return 0;
+        }
     }
-    return 0;
 }
 
 static void write32(struct emu_xhci *emu, uint32_t off, uint32_t v) {
     tick(emu);
-    if (off < EMU_XHCI_OP) {
-        return;
-    }
-    if (off < EMU_XHCI_RT) {
-        op_write(emu, off - EMU_XHCI_OP, v);
-        return;
-    }
-    if (off < EMU_XHCI_DB) {
-        rt_write(emu, off - EMU_XHCI_RT, v);
-        return;
-    }
-    if (off < EMU_XHCI_DB + 4 * 256) {
-        doorbell(emu, (off - EMU_XHCI_DB) / 4, v);
-        return;
-    }
-    if (off >= EMU_XHCI_EXT && off < EMU_XHCI_EXT + 4 * EMU_XHCI_EXT_WORDS) {
-        ext_write(emu, (off - EMU_XHCI_EXT) / 4, v);
+    uint32_t base;
+    switch (regs_at(emu, off, &base)) {
+        case REGS_OP: {
+            op_write(emu, off - base, v);
+            return;
+        }
+        case REGS_RT: {
+            rt_write(emu, off - base, v);
+            return;
+        }
+        case REGS_DB: {
+            if (off - base < 4 * 256) {
+                doorbell(emu, (off - base) / 4, v);
+            }
+            return;
+        }
+        case REGS_EXT: {
+            if ((off - base) / 4 < EMU_XHCI_EXT_WORDS) {
+                ext_write(emu, (off - base) / 4, v);
+            }
+            return;
+        }
+        default: {
+            return;
+        }
     }
 }
 
@@ -2726,7 +2904,14 @@ static uint32_t mmio_read(struct glue_device *dev, uint32_t offset, size_t size)
     if (emu->gone) {
         return ones(size);
     }
-    uint32_t v = read32(emu, offset & ~(uint32_t)3);
+    uint32_t at = offset & ~(uint32_t)3;
+    uint32_t v = read32(emu, at);
+    uint32_t base;
+    int regs = regs_at(emu, at, &base);
+    if (emu->read_hook != NULL && regs != REGS_CAP
+     && (regs != REGS_OP || at - base != OP_PAGESIZE)) {
+        v = emu->read_hook(emu, at, v);
+    }
     return (v >> (8 * (offset & 3))) & ones(size);
 }
 
@@ -2857,6 +3042,14 @@ void emu_xhci_init(struct emu_xhci *emu, size_t usb2, size_t usb3) {
     emu->ppc = true;
     emu->max_psa = 4;
     emu->pagesize = 1;
+    emu->shown_ports = SIZE_MAX;
+    emu->caplength = EMU_XHCI_OP;
+    emu->rtsoff = EMU_XHCI_RT;
+    emu->dboff = EMU_XHCI_DB;
+    // One interrupter, and an IST of 1 and ERST Max of 4.
+    emu->hcs1_rest = (uint32_t)1 << 8;
+    emu->hcs2_rest = 0x41;
+    emu->hcs3 = 0x00a0000a;
     emu->regs_size = EMU_XHCI_REGS_SIZE;
     emu->reset_ns = NS_PER_MS;
     emu->cnr_ns = NS_PER_MS;

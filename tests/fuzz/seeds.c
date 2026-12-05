@@ -921,6 +921,90 @@ static bool ehci_seeds(const char *dir) {
     return ok;
 }
 
+// Inputs for fuzz_hcd_xhci: the controller's shape, the vendor devices' and
+// the loopback device's, then pairs of an operation and its argument with what
+// follows them (see fuzz_hcd_xhci.c).
+static bool xhci_seeds(const char *dir) {
+    // A high-speed device on a USB 2 port: bulk OUT and IN, interrupt IN, a
+    // transfer cancelled, a descriptor read, and a suspend and resume.
+    static const uint8_t bulk[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 4, 255, 4, 255,
+        6, 0x00, 1, 0x00, 0, 0, 0x00, 0x02, 50,
+        6, 0x10, 0, 0x00, 0, 0, 0x00, 0x10, 50,
+        6, 0x20, 2, 0x00, 0, 0, 8, 0, 50,
+        4, 50, 8, 0,
+        6, 0x30, 3, 0x00, 0, 0, 18, 0, 50, 0, 0, 0, 0, 0,
+        4, 100, 9, 0, 3, 4, 50, 9, 0, 4, 4, 50, 1, 0, 4, 100
+    };
+    // A SuperSpeed device with streams on its bulk endpoints and an
+    // isochronous IN endpoint.
+    static const uint8_t streams[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x1a,
+        5, 0, 0, 0x40, 0, 0xff, 100, 0,
+        1, 0, 0, 0x40, 0, 0, 0, 0,
+        4, 0xff, 0x03, 0, 0, 0, 0, 2,
+        0, 0, 0,
+        0, 0, 2, 4, 255, 4, 255,
+        9, 0, 6, 0x03, 7, 4, 20,
+        6, 0x00, 0, 0x20, 0, 0, 0, 2, 50, 2,
+        6, 0x10, 1, 0x20, 0, 0, 0, 2, 50, 4,
+        6, 0x20, 2, 0x00, 0, 0, 0, 0x10, 50, 7, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2,
+        0, 2, 0x80,
+        4, 100, 8, 1, 4, 50, 1, 2, 4, 50
+    };
+    // A hub of each kind, with devices behind them, one reset, and the hubs
+    // unplugged with them.
+    static const uint8_t hubs[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0, 0,
+        0, 4, 0, 0, 5, 2, 2, 0x00, 0, 2, 0x03, 1, 2, 0x11, 0,
+        4, 250, 4, 250,
+        6, 0x01, 0, 0x00, 0, 0, 0x00, 0x02, 50,
+        9, 1, 2, 4, 250, 3, 0x00, 4, 100, 1, 0, 1, 2, 4, 200
+    };
+    // A transfer stalling, its halt cleared, an event naming no TRB, a
+    // transfer cancelled whose Stop Endpoint never ends, and a host system
+    // error.
+    static const uint8_t faults[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 4, 255, 4, 255,
+        13, 0x10, 0x01, 0, 6, 0, 0, 0, 0, 0,
+        6, 0x00, 1, 0x00, 0, 0, 0x00, 0x02, 50,
+        4, 50, 9, 0, 5, 1, 4, 50,
+        11, 0, 0, 3, 6, 0, 0, 0, 0, 0, 0,
+        12, 6, 0, 0, 0, 0, 0, 18, 3, 0, 0, 0, 0,
+        6, 0x10, 0, 0x00, 0, 0, 0x00, 0x02, 10, 4, 100, 8, 1,
+        4, 250, 4, 250, 15, 0, 4, 250
+    };
+    // System sleep, the controller losing power, then not.
+    static const uint8_t sleep[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0, 0,
+        0, 0, 0, 0, 1, 2, 4, 255, 4, 255,
+        15, 0x23, 4, 200, 15, 0x05, 4, 200
+    };
+    // Full-speed isochronous transfers on an Intel controller that routes
+    // ports, interrupting.
+    static const uint8_t iso[] = {
+        0, 0x03, 1, 0, 0, 0x37, 0, 0, 0,
+        0x11,
+        4, 0x00, 0x01, 0, 0, 0, 0x00, 0x01,
+        0, 0x00, 0x01, 0, 0, 0, 0x00, 0x01,
+        0, 0, 0,
+        0, 0, 0, 4, 255, 4, 255,
+        6, 0x00, 0, 0x00, 0, 0, 0, 8, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 0x80,
+        6, 0x10, 1, 0x00, 0, 0, 0, 8, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 20,
+        4, 100, 1, 0, 4, 50
+    };
+    bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
+    ok &= write_file(dir, "streams", streams, sizeof(streams));
+    ok &= write_file(dir, "hubs", hubs, sizeof(hubs));
+    ok &= write_file(dir, "faults", faults, sizeof(faults));
+    ok &= write_file(dir, "sleep", sleep, sizeof(sleep));
+    ok &= write_file(dir, "iso", iso, sizeof(iso));
+    return ok;
+}
+
 // Writes each fuzzer's seeds into the directory of its name under the one
 // given.
 int main(int argc, char **argv) {
@@ -950,5 +1034,7 @@ int main(int argc, char **argv) {
     ok &= uhci_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_hcd_ehci", argv[1]);
     ok &= ehci_seeds(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_hcd_xhci", argv[1]);
+    ok &= xhci_seeds(dir);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -69,6 +69,19 @@ static int lock_depth;
 #define LOG_RING 64
 #define LOG_LEN 200
 
+// DMA memory and mappings not yet given back, by bus address, and the one
+// glue_dma_host() last found.
+struct reach {
+    uint64_t bus;
+    uintptr_t host;
+    size_t size;
+};
+
+static struct reach *reaches;
+static size_t reach_count;
+static size_t reach_room;
+static size_t reach_last;
+
 static char ring[LOG_RING][LOG_LEN];
 static size_t ring_next;
 static size_t warnings;
@@ -145,12 +158,54 @@ static struct entry table_remove(uintptr_t address, size_t size, bool dma) {
     return (struct entry){ 0 };
 }
 
+static void reach_add(uint64_t bus, void *host, size_t size) {
+    if (reach_count == reach_room) {
+        reach_room = reach_room == 0 ? 64 : reach_room * 2;
+        reaches = realloc(reaches, reach_room * sizeof(struct reach));
+        if (reaches == NULL) {
+            die("out of host memory", 0, 0);
+        }
+    }
+    reaches[reach_count++] = (struct reach){ bus, (uintptr_t)host, size };
+}
+
+static void reach_remove(uint64_t bus, void *host) {
+    for (size_t i = reach_count; i-- > 0; ) {
+        if (reaches[i].bus == bus && reaches[i].host == (uintptr_t)host) {
+            reaches[i] = reaches[--reach_count];
+            return;
+        }
+    }
+}
+
+static bool reaches_to(const struct reach *r, uint64_t bus, size_t size) {
+    return bus >= r->bus && size <= r->size && bus - r->bus <= r->size - size;
+}
+
+void *glue_dma_host(uint64_t bus, size_t size) {
+    if (reach_last < reach_count && reaches_to(&reaches[reach_last], bus, size)) {
+        return (void *)(reaches[reach_last].host + (uintptr_t)(bus - reaches[reach_last].bus));
+    }
+    for (size_t i = 0; i < reach_count; i++) {
+        if (reaches_to(&reaches[i], bus, size)) {
+            reach_last = i;
+            return (void *)(reaches[i].host + (uintptr_t)(bus - reaches[i].bus));
+        }
+    }
+    return NULL;
+}
+
 void glue_reset(void) {
     free(table);
     table = NULL;
     table_size = 0;
     table_used = 0;
     outstanding = 0;
+    free(reaches);
+    reaches = NULL;
+    reach_count = 0;
+    reach_room = 0;
+    reach_last = 0;
     now = 0;
     fail_in = 0;
     attempts = 0;
@@ -312,6 +367,7 @@ void *tendril_glue_dma_alloc(void *ctx, size_t size, size_t align, bool dma32, u
     e.address = (uintptr_t)p;
     table_add(e);
     *dma = (uint64_t)(uintptr_t)p;
+    reach_add(*dma, p, size);
     return p;
 }
 
@@ -320,6 +376,7 @@ void tendril_glue_dma_free(void *ctx, void *ptr, size_t size) {
     if (ptr == NULL) {
         return;
     }
+    reach_remove((uint64_t)(uintptr_t)ptr, ptr);
     struct entry e = table_remove((uintptr_t)ptr, size, true);
     if (e.map != NULL) {
         munmap(e.map, e.map_length);
@@ -344,6 +401,9 @@ size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t
         size_t room = split - (size_t)((uintptr_t)ptr % split);
         n = room < size ? room : size;
     }
+    if (n != 0) {
+        reach_add(*dma, ptr, n);
+    }
     // Beyond what the interface allows, to see the library hold to the size it
     // asked for.
     return map_overrun ? n + 1 : n;
@@ -359,6 +419,7 @@ void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t
     if (dma != given) {
         die("unmap of an address the mapping did not give", (uintptr_t)ptr, size);
     }
+    reach_remove(dma, ptr);
 }
 
 void tendril_glue_dma_barrier(void) {}
