@@ -1072,6 +1072,36 @@ static void gone_midway(void) {
     fake_hc_remove(hc);
 }
 
+// A halt cleared, and a setting asked for, while the device is being
+// enumerated, which drops its interfaces once setting its endpoints up fails:
+// both are refused.
+static bool interfaces_built(void *ctx) {
+    struct tendril_device *dev = tendril_hc_port_device(ctx, 1);
+    return dev != NULL && tendril_device_num_interfaces(dev) != 0;
+}
+
+static void calls_enumerating(void) {
+    struct tendril_hc *hc = add();
+    if (hc == NULL) {
+        return;
+    }
+    plain_init(TENDRIL_SPEED_HIGH);
+    fake_hc_fail_op(FAKE_HC_OP_CONFIGURE, 1, 1, TENDRIL_ERR_IO, true);
+    fake_hc_plug(hc, 1, &plain);
+    CHECK(fake_hc_run_until(hc, interfaces_built, hc, 5000));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    struct tendril_interface *intf = dev != NULL ? tendril_device_interface(dev, 0) : NULL;
+    if (CHECK(intf != NULL)) {
+        struct op op = { false, 0 };
+        struct tendril_endpoint *ep = tendril_interface_endpoint(intf, 0);
+        CHECK(tendril_endpoint_clear_halt(ep, op_done, &op) == TENDRIL_ERR_BUSY);
+        CHECK(tendril_interface_set_alt(intf, 0, op_done, &op) == TENDRIL_ERR_BUSY);
+    }
+    CHECK(fake_hc_settle(hc, 10000) && tendril_hc_port_device(hc, 1) != NULL);
+    unplug(hc);
+    fake_hc_remove(hc);
+}
+
 // What the accessors give, of a device, its interfaces, and its endpoints.
 static void accessors(void) {
     struct tendril_hc *hc = add();
@@ -1179,6 +1209,7 @@ static const struct check_case cases[] = {
     { "controller_addressing", controller_addressing },
     { "dymo", dymo },
     { "gone_midway", gone_midway },
+    { "calls_enumerating", calls_enumerating },
     { "accessors", accessors },
     { "allocation_failures", allocation_failures }
 };

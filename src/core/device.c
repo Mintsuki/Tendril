@@ -2341,6 +2341,12 @@ struct dev_op {
 
 static void config_work(struct tendril_work *work);
 
+// Whether the device's interfaces stay as they are until a call changes them:
+// not while its enumeration may still drop them.
+static bool interfaces_settled(struct tendril_device *dev) {
+    return dev->step == STEP_HUB || dev->step == STEP_RUNNING;
+}
+
 static struct dev_op *op_alloc(
     struct tendril_device *dev,
     void (*fn)(struct tendril_work *),
@@ -2686,6 +2692,9 @@ int tendril_interface_set_alt(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
+    if (!interfaces_settled(dev)) {
+        return TENDRIL_ERR_BUSY;
+    }
     if (dev->idle_suspend) {
         return idle_defer(dev, IDLE_SET_ALT, intf, alt, done, ctx);
     }
@@ -2819,7 +2828,7 @@ int tendril_endpoint_clear_halt(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    if (dev->config_busy) {
+    if (dev->config_busy || !interfaces_settled(dev)) {
         return TENDRIL_ERR_BUSY;
     }
     struct dev_op *op = op_alloc(dev, halt_work, done, ctx);

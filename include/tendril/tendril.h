@@ -545,7 +545,7 @@ void *tendril_interface_data(struct tendril_interface *intf);
 // Selects an alternate setting. Transfers on the interface's endpoints, and
 // clears of their halts, must have completed first. Where the device refuses
 // the setting, the interface keeps the one it had, and the endpoint structures
-// it had.
+// it had. TENDRIL_ERR_BUSY while the device is still being enumerated.
 int tendril_interface_set_alt(
     struct tendril_interface *intf,
     uint8_t alt,
@@ -572,8 +572,9 @@ size_t tendril_endpoint_max_streams(struct tendril_endpoint *ep);
 // interrupt endpoint without streams halts it: those queued behind it, and
 // those submitted before the halt is cleared, or while a clear is under way,
 // fail with TENDRIL_ERR_HALTED, and the clear waits for those queued behind
-// it. TENDRIL_ERR_BUSY while a clear is under way, or while transfers are
-// queued on an endpoint that is not halted, but for those of other streams.
+// it. TENDRIL_ERR_BUSY while a clear is under way, while transfers are queued
+// on an endpoint that is not halted, but for those of other streams, or while
+// the device is still being enumerated.
 int tendril_endpoint_clear_halt(
     struct tendril_endpoint *ep,
     void (*done)(void *ctx, int status),
