@@ -1049,9 +1049,8 @@ static void streams_quirk(void) {
     done(0);
 }
 
-// A transfer on a stream while the controller is being given the streams,
-// and streams the controller refuses, after which the endpoint runs without
-// them.
+// A transfer on a stream while the controller is being given the streams, and
+// streams the controller refuses, after which the endpoint runs without them.
 static void streams_pending(void) {
     const struct emu_xhci_dev_ep eps[] = {
         { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 1024, 0, 0, 4, 0, SIZE_MAX, 100, 0, 0 }
