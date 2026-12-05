@@ -353,6 +353,9 @@ struct xhci_ep {
     void *stream_ctx;
     uint64_t stream_ctx_dma;
     size_t stream_ctx_size;
+    // The streams are set up, and the Configure Endpoint that gives them to
+    // the controller is under way.
+    bool streams_pending;
     size_t pending_set_deq;
     bool stopping;
     bool recovering;
@@ -2608,6 +2611,7 @@ static void free_streams(struct tendril_hc *hc, struct xhci_ep *xep) {
     tendril_dma_free(hc, xep->stream_ctx, xep->stream_ctx_size);
     xep->stream_ctx = NULL;
     xep->num_streams = 0;
+    xep->streams_pending = false;
 }
 
 static void ep_free(struct tendril_hc *hc, struct xhci_ep *xep) {
@@ -3113,6 +3117,29 @@ static int xhci_endpoint_reset(
     return ctx_submit(hc, ep->dev, TRB_CONFIGURE_ENDPOINT, cmd_async_done, async, xep);
 }
 
+// The controller took the streams of the endpoints waiting for them, or
+// refused them, which then go.
+static void streams_done(
+    struct tendril_hc *hc,
+    struct xhci_cmd *cmd,
+    int code,
+    struct xhci_trb *ev
+) {
+    struct xhci_dev *xd = xdev(cmd->dev);
+    for (size_t i = 0; i < 32; i++) {
+        struct xhci_ep *xep = xd->eps[i];
+        if (xep == NULL || !xep->streams_pending) {
+            continue;
+        }
+        xep->streams_pending = false;
+        if (code != CC_SUCCESS) {
+            free_streams(hc, xep);
+            xep->ep->streams = 0;
+        }
+    }
+    cmd_async_done(hc, cmd, code, ev);
+}
+
 static int xhci_alloc_streams(
     struct tendril_hc *hc,
     struct tendril_endpoint **eps,
@@ -3192,6 +3219,7 @@ static int xhci_alloc_streams(
             sc[s * 4 + 1] = tendril_le32((uint32_t)(deq >> 32));
         }
         eps[i]->streams = streams;
+        xep->streams_pending = true;
         fill_ep_ctx(hc, xd, xep);
         uint32_t *c = in_ep(hc, xd, xep->dci);
         // MaxPStreams and LSA; the dequeue pointer names the stream array.
@@ -3203,7 +3231,7 @@ static int xhci_alloc_streams(
     ctx_set(in_ctrl(hc, xd), 0, flags & ~(uint32_t)3);
     ctx_set(in_ctrl(hc, xd), 1, flags);
     copy_out_slot(hc, xd);
-    st = ctx_submit(hc, dev, TRB_CONFIGURE_ENDPOINT, cmd_async_done, async, NULL);
+    st = ctx_submit(hc, dev, TRB_CONFIGURE_ENDPOINT, streams_done, async, NULL);
     if (st == TENDRIL_OK) {
         return TENDRIL_OK;
     }
@@ -3720,9 +3748,14 @@ static int xhci_submit(struct tendril_hc *hc, struct tendril_transfer *xfer) {
         return TENDRIL_ERR_INVALID;
     }
     struct xhci_ring *ring = &xep->ring;
-    if (xfer->stream != 0) {
-        if (xfer->stream > xep->num_streams) {
+    // An endpoint with streams has no ring of its own that the controller
+    // reads, only those of its streams, once it has them.
+    if (xfer->stream != 0 || xep->num_streams != 0) {
+        if (xfer->stream == 0 || xfer->stream > xep->num_streams) {
             return TENDRIL_ERR_INVALID;
+        }
+        if (xep->streams_pending) {
+            return TENDRIL_ERR_BUSY;
         }
         ring = &xep->streams[xfer->stream];
     }

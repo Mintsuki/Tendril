@@ -912,9 +912,11 @@ static void streams(void) {
         op.done = false;
         st = tendril_endpoint_alloc_streams(pair, 2, &n, op_done, &op);
         CHECK(finish(&op, st) == TENDRIL_ERR_BUSY);
-        // A stream the endpoint does not have.
+        // A stream the endpoint does not have, and none.
         prepare(&xfers[0], pair[1], bufs[0], 512);
         xfers[0].stream = 12;
+        CHECK(tendril_transfer_submit(&xfers[0]) == TENDRIL_ERR_INVALID);
+        prepare(&xfers[0], pair[1], bufs[0], 512);
         CHECK(tendril_transfer_submit(&xfers[0]) == TENDRIL_ERR_INVALID);
     }
     done(0);
@@ -1014,6 +1016,45 @@ static void streams_quirk(void) {
             int st = tendril_endpoint_alloc_streams(&ep, 1, &n, NULL, NULL);
             CHECK(st == TENDRIL_ERR_UNSUPPORTED);
         }
+    }
+    done(0);
+}
+
+// A transfer on a stream while the controller is being given the streams,
+// and streams the controller refuses, after which the endpoint runs without
+// them.
+static void streams_pending(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 1024, 0, 0, 4, 0, SIZE_MAX, 100, 0, 0 }
+    };
+    struct tendril_device *dev = dev_setup(TENDRIL_SPEED_SUPER, eps, 1);
+    if (dev != NULL) {
+        struct tendril_endpoint *in = dev_ep(dev, 0x81);
+        uint8_t buf[512];
+        struct tendril_transfer xfer;
+        struct emu_xhci_cmd_fault *f = emu_xhci_cmd_fail(
+            &emu, EMU_XHCI_CONFIGURE_ENDPOINT, 0, EMU_XHCI_RUN
+        );
+        f->delay = 20 * 1000000;
+        struct op op = { false, 0 };
+        size_t n = 4;
+        int st = tendril_endpoint_alloc_streams(&in, 1, &n, op_done, &op);
+        prepare(&xfer, in, buf, sizeof(buf));
+        xfer.stream = 1;
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_ERR_BUSY);
+        CHECK(finish(&op, st) == TENDRIL_OK && run_xfer(&xfer) == TENDRIL_OK);
+        // Refused, on the endpoint of another configuration.
+        op.done = false;
+        st = tendril_device_set_configuration(dev, 1, op_done, &op);
+        CHECK(finish(&op, st) == TENDRIL_OK);
+        in = dev_ep(dev, 0x81);
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_CONFIGURE_ENDPOINT, 0, EMU_XHCI_CC_RESOURCE);
+        op.done = false;
+        n = 4;
+        st = tendril_endpoint_alloc_streams(&in, 1, &n, op_done, &op);
+        CHECK(finish(&op, st) == TENDRIL_ERR_BANDWIDTH);
+        prepare(&xfer, in, buf, sizeof(buf));
+        CHECK(run_xfer(&xfer) == TENDRIL_OK && xfer.actual == 100);
     }
     done(0);
 }
@@ -1666,6 +1707,7 @@ static const struct check_case cases[] = {
     { "streams_limits", streams_limits },
     { "streams_twice", streams_twice },
     { "streams_quirk", streams_quirk },
+    { "streams_pending", streams_pending },
     { "streams_busy", streams_busy },
     { "hub_high", hub_high },
     { "hub_super", hub_super },
