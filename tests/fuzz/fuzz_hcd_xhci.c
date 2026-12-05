@@ -807,17 +807,22 @@ static void controller(uint8_t arg) {
             break;
         }
         default: {
-            // System sleep, the controller losing power or not. Only once the
-            // controller has settled, as the core waits for that by reading
-            // the clock in a loop, which takes millions of reads of the fake
-            // one.
+            // System sleep, the controller losing power or not. The core waits
+            // for the controller to settle, and for each device's suspend and
+            // resume, by polling, which the fake clock, moving on a
+            // microsecond a read, takes millions of polls to wait out where a
+            // command takes seconds: so only once the controller has settled,
+            // and with the clock moving on a millisecond a poll.
             bool wake = (arg & 0x10) != 0;
+            uint64_t read_ns = w.emu.read_ns;
+            w.emu.read_ns = 1000000;
             if (tendril_hc_settled(w.hc) && tendril_hc_suspend(w.hc, wake) == TENDRIL_OK) {
                 if ((arg & 0x20) != 0) {
                     emu_xhci_power_loss(&w.emu);
                 }
                 (void)tendril_hc_resume(w.hc);
             }
+            w.emu.read_ns = read_ns;
             break;
         }
     }
