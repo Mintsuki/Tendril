@@ -2943,28 +2943,31 @@ static void configure_done(
     struct config_change *cc = (struct config_change *)(uintptr_t)cmd->xep;
     (void)ev;
 
-    if (code == CC_SUCCESS) {
+    // A controller that died was halted, and its state goes with it: the
+    // endpoints to drop go too, as the core may free them now.
+    if (code == CC_SUCCESS || code == CC_DEAD) {
         for (size_t i = 0; i < cc->num_drop; i++) {
             // Taken out of the device's endpoints when the command was sent.
             struct xhci_ep *old = cc->drop[i];
             old->ep->open = false;
             ep_free(hc, old);
         }
-        for (size_t i = 0; i < cc->num_add; i++) {
-            cc->add[i]->ep->open = true;
-        }
     } else {
-        for (size_t i = 0; i < cc->num_add; i++) {
-            struct xhci_ep *nep = cc->add[i];
-            if (xd->eps[nep->dci] == nep) {
-                xd->eps[nep->dci] = NULL;
-            }
-            ep_free(hc, nep);
-        }
         // The dropped endpoints stay as they were.
         for (size_t i = 0; i < cc->num_drop; i++) {
             xd->eps[cc->drop[i]->dci] = cc->drop[i];
         }
+    }
+    for (size_t i = 0; i < cc->num_add; i++) {
+        struct xhci_ep *nep = cc->add[i];
+        if (code == CC_SUCCESS) {
+            nep->ep->open = true;
+            continue;
+        }
+        if (xd->eps[nep->dci] == nep) {
+            xd->eps[nep->dci] = NULL;
+        }
+        ep_free(hc, nep);
     }
     tendril_free(cc, sizeof(struct config_change));
     tendril_async_complete(hc, cmd->async, code == CC_SUCCESS ? TENDRIL_OK : cc_status(code));
