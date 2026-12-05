@@ -669,6 +669,42 @@ static void ep0_clears(void) {
     stop();
 }
 
+// HeadP that a controller gone wrong writes back as each TD retires, or 0.
+static uint32_t stray_head;
+
+static void stray_writeback(struct emu_ohci *e, uint32_t ed, uint32_t td, int kind) {
+    (void)e;
+    (void)td;
+    if (kind == EMU_OHCI_WB_TD && stray_head != 0) {
+        uint8_t *p = (uint8_t *)(uintptr_t)(ed + 8);
+        for (size_t i = 0; i < 4; i++) {
+            p[i] = (uint8_t)(stray_head >> (8 * i));
+        }
+    }
+}
+
+// The controller leaves an idle descriptor halted, HeadP pointing at no TD:
+// the clear of the halt points it back at the dummy TD, rather than let the
+// controller follow what it wrote.
+static void stray_head_reset(void) {
+    uint8_t *mem = low_memory();
+    struct tendril_device *dev = start(TENDRIL_SPEED_FULL);
+    if (mem != NULL && data_interface(dev) != NULL) {
+        struct tendril_endpoint *out = endpoint(dev, 0x02);
+        uint8_t data[64];
+        fill(data, sizeof(data), 47);
+        // Zeroes, which the controller would take for a TD.
+        memset(mem + 0x20000, 0, 64);
+        stray_head = (uint32_t)(uintptr_t)(mem + 0x20000) | 1;
+        emu.writeback = stray_writeback;
+        CHECK(run_buffer(out, data, sizeof(data), 0) == TENDRIL_OK);
+        emu.writeback = NULL;
+        CHECK(clear_halt(out) == TENDRIL_OK);
+        CHECK(run_buffer(out, data, sizeof(data), 0) == TENDRIL_OK);
+    }
+    stop();
+}
+
 static const uint16_t bulk_eps[][4] = {
     { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 64, 0 },
     { 0x02, TENDRIL_ENDPOINT_XFER_BULK, 64, 0 },
@@ -1291,6 +1327,7 @@ static const struct check_case cases[] = {
     { "halt_queue", halt_queue },
     { "toggle_reset_in_use", toggle_reset_in_use },
     { "ep0_clears", ep0_clears },
+    { "stray_head_reset", stray_head_reset },
     { "cancels", cancels },
     { "cancel_part_way_actual", cancel_part_way_actual },
     { "interrupt_levels", interrupt_levels },

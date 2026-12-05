@@ -1310,8 +1310,10 @@ static void finish_wait(struct tendril_hc *hc, struct ohci_ed *ed) {
     if (ed->reset != NULL) {
         struct tendril_async *reset = ed->reset;
         ed->reset = NULL;
+        // With nothing queued, HeadP is the dummy TD, whatever the controller
+        // left in it.
         if (list_empty(&ed->ep->transfers)) {
-            ed->head = le(le(ed->head) & ~(ED_CARRY | ED_HALTED));
+            ed->head = le((uint32_t)ed->dummy_dma);
         }
         tendril_async_complete(hc, reset, TENDRIL_OK);
     }
@@ -1604,7 +1606,9 @@ static int ohci_endpoint_reset(
         }
         return TENDRIL_OK;
     }
-    ed->head = le(le(ed->head) & ~(ED_CARRY | ED_HALTED));
+    // Nothing is queued, so HeadP is the dummy TD, whatever the controller
+    // left in it.
+    ed->head = le((uint32_t)ed->dummy_dma);
     dma_barrier();
     tendril_async_complete(hc, async, TENDRIL_OK);
     return TENDRIL_OK;
