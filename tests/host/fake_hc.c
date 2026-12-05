@@ -366,13 +366,17 @@ static bool control_in(const struct tendril_transfer *xfer) {
 }
 
 // Where the controller reads and writes a transfer's data: its bounce buffer,
-// or its own.
+// its own, or what its bus address reaches. That is what the glue maps there,
+// or where the glue never gave the address, the caller's memory at that host
+// address, as outside the glue's IOMMU modes.
 static uint8_t *xfer_data(struct tendril_transfer *xfer) {
+    static uint8_t none[1];
     if (xfer->internal.bounce != NULL) {
         return xfer->internal.bounce;
     }
     if (xfer->buffer == NULL && (xfer->flags & TENDRIL_XFER_DMA) != 0) {
-        return (uint8_t *)(uintptr_t)xfer->dma;
+        uint8_t *p = xfer->length == 0 ? none : glue_dma_host(xfer->dma, xfer->length);
+        return p != NULL ? p : (uint8_t *)(uintptr_t)xfer->dma;
     }
     return xfer->buffer;
 }
