@@ -363,6 +363,48 @@ static void alt_parked(void) {
     fake_hc_remove(hc);
 }
 
+// A clear of the halt of an interface's control endpoint, which may overlap
+// others, holds on to the endpoint as any clear does: a change of the
+// interface's setting, which would free it, is refused meanwhile.
+static uint8_t control_config[34];
+
+static void alt_clearing(void) {
+    static const uint8_t config[] = {
+        9, TENDRIL_DT_CONFIGURATION, 34, 0, 1, 1, 0, 0x80, 50,
+        9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_VENDOR, 0, 0, 0,
+        7, TENDRIL_DT_ENDPOINT, 0x01, TENDRIL_ENDPOINT_XFER_CONTROL, 64, 0, 0,
+        9, TENDRIL_DT_INTERFACE, 0, 1, 0, TENDRIL_CLASS_VENDOR, 0, 0, 0
+    };
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    memcpy(control_config, config, sizeof(config));
+    loop.configs[0] = control_config;
+    loop.device.num_configs = 1;
+    loop.device_desc[17] = 1;
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &loop.device);
+    struct tendril_interface *intf = interface0(hc);
+    struct tendril_endpoint *ep = endpoint(intf, 0x01);
+    struct op clear = { false, 0 };
+    struct op op = { false, 0 };
+    if (ep != NULL) {
+        struct model_rule *r = rule(
+            &loop.device, EP_OUT, TENDRIL_REQ_CLEAR_FEATURE, -1, SIZE_MAX, MODEL_PENDING
+        );
+        CHECK(tendril_endpoint_clear_halt(ep, op_done, &clear) == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, rule_seen, r, 1000));
+        CHECK(tendril_interface_set_alt(intf, 1, op_done, &op) == TENDRIL_ERR_BUSY);
+        r->status = TENDRIL_OK;
+        CHECK(finish(hc, &clear, TENDRIL_OK) == TENDRIL_OK);
+        model_rules_clear();
+        loop.device.intercept = NULL;
+        CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == TENDRIL_OK);
+    }
+    fake_hc_remove(hc);
+}
+
 // The controller fails to drop the endpoints of a configuration that goes, at
 // once or later, as the configuration changes or as one that failed to be set
 // is undone: it still holds them as it frees the device, so they stay.
@@ -927,6 +969,7 @@ static const struct check_case cases[] = {
     { "alt_gone", alt_gone },
     { "alt_stopped", alt_stopped },
     { "alt_parked", alt_parked },
+    { "alt_clearing", alt_clearing },
     { "drop_refused", drop_refused },
     { "alt_restores", alt_restores },
     { "halts", halts },

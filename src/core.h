@@ -399,6 +399,9 @@ struct tendril_endpoint {
     // once the transfers queued behind the halt are retired.
     bool clearing;
     struct tendril_work *halt_wait;
+    // Clears of the halt under way, a control endpoint's among them, which may
+    // overlap: each holds on to the endpoint.
+    size_t clears;
     // For the first of an array of endpoints the device holds on to (see
     // tendril_device's held_eps): the array held before it, and its length.
     struct tendril_endpoint *held_next;

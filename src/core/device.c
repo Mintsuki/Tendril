@@ -2440,7 +2440,7 @@ static size_t pending_on_interface(struct tendril_interface *intf) {
         LIST_FOR_EACH(it, &intf->endpoints[e].transfers) {
             n++;
         }
-        n += intf->endpoints[e].clearing ? 1 : 0;
+        n += intf->endpoints[e].clears;
     }
     // Those waiting for the device hold on to their endpoints too.
     LIST_FOR_EACH(it, &intf->dev->parked) {
@@ -2825,6 +2825,7 @@ int tendril_interface_set_alt(
 static void halt_finish(struct dev_op *op, int status) {
     hc_lock(op->dev->hc);
     op->ep->clearing = false;
+    op->ep->clears--;
     if (status == TENDRIL_OK) {
         op->ep->halted = false;
     }
@@ -2922,6 +2923,7 @@ int tendril_endpoint_clear_halt(
         st = TENDRIL_ERR_BUSY;
     } else {
         ep->clearing = !control;
+        ep->clears++;
         if (queued) {
             ep->halt_wait = &op->async.work;
         }
@@ -2932,6 +2934,7 @@ int tendril_endpoint_clear_halt(
         if (st != TENDRIL_OK) {
             hc_lock(dev->hc);
             ep->clearing = false;
+            ep->clears--;
             hc_unlock(dev->hc);
         }
     }
