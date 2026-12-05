@@ -25,15 +25,16 @@
 // POSSIBILITY OF SUCH DAMAGE.
 
 // A controller with a hub and devices plugged in and out, suspended, woken,
-// reset, reconfigured, and failed, in an order the fuzzer chooses; then
-// everything is unplugged and the controller removed, which must give
-// everything back.
+// reset, reconfigured, and failed, in an order the fuzzer chooses, every
+// message logged formatted; then everything is unplugged and the controller
+// removed, which must give everything back.
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <tendril/glue.h>
 #include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/exercise.h>
@@ -236,6 +237,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     glue_reset();
+    tendril_set_log_level(TENDRIL_LOG_TRACE);
     exercise_register();
     model_hub_init(&w.hub, HUB_PORTS, TENDRIL_SPEED_HIGH);
     model_hid_init(

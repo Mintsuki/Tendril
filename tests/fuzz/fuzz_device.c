@@ -25,11 +25,13 @@
 // POSSIBILITY OF SUCH DAMAGE.
 
 // One device on a root port, made and answered by the fuzzer, with every class
-// driver registered.
+// driver registered, and every message logged formatted.
 
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <tendril/glue.h>
+#include <tendril/tendril.h>
 #include <host/exercise.h>
 #include <host/glue.h>
 #include <host/model_stream.h>
@@ -39,6 +41,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     static struct model_stream stream;
     glue_reset();
+    tendril_set_log_level(TENDRIL_LOG_TRACE);
     exercise_register();
     model_stream_init(&stream, data, size);
     if (!exercise_device(&stream.device)) {
