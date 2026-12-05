@@ -528,10 +528,6 @@ void tendril_device_unref(struct tendril_device *dev) {
     }
 }
 
-void tendril_device_put(struct tendril_device *dev) {
-    tendril_device_unref(dev);
-}
-
 // Endpoints
 
 void tendril_endpoint_setup(

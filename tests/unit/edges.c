@@ -657,7 +657,7 @@ static void busy_refusals(void) {
         CHECK(tendril_endpoint_clear_halt(ep0, op_done, &op) == TENDRIL_ERR_NO_DEVICE);
         // Taken away again, it is left as it is.
         tendril_device_disconnect(dev);
-        tendril_device_put(dev);
+        tendril_device_unref(dev);
     }
     fake_hc_remove(hc);
 }

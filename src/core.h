@@ -792,7 +792,6 @@ struct tendril_device *tendril_device_alloc(
 );
 void tendril_device_enumerate(struct tendril_device *dev);
 void tendril_device_disconnect(struct tendril_device *dev);
-void tendril_device_put(struct tendril_device *dev);
 void tendril_endpoint_setup(
     struct tendril_endpoint *ep,
     struct tendril_device *dev,
