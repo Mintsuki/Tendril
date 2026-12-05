@@ -699,7 +699,56 @@ static void enumeration_turns(void) {
     fake_hc_remove(hc);
 }
 
+// A device that stalls its first request, before it has its address, as the
+// device on the other root port waits its turn: no port is reset while the
+// other's device is enabled at the default address: no two devices at once
+// answer there.
+static size_t collisions;
+
+static void default_address_hook(uint8_t port, struct tendril_port_status *st, void *ctx) {
+    (void)port;
+    (void)st;
+    (void)ctx;
+    if (fake_hc_port(1)->enabled && loop.device.address == 0 && fake_hc_port(2)->enabled
+     && other.device.address == 0) {
+        collisions++;
+    }
+}
+
+static void default_address(void) {
+    model_loop_init(&loop, TENDRIL_SPEED_FULL);
+    model_loop_init(&other, TENDRIL_SPEED_FULL);
+    // Held until the other has connected, then stalled.
+    for (size_t i = 0; i < 2; i++) {
+        struct model_rule *r = &model_rules[i];
+        r->model = &loop.device;
+        r->type = TENDRIL_DIR_IN;
+        r->request = TENDRIL_REQ_GET_DESCRIPTOR;
+        r->value = TENDRIL_DT_DEVICE << 8;
+        r->index = -1;
+        r->count = i == 0 ? 500 : 1;
+        r->status = i == 0 ? MODEL_PENDING : TENDRIL_ERR_STALL;
+    }
+    loop.device.intercept = model_rules_intercept;
+    struct tendril_hc *hc = fake_hc_add(2);
+    if (hc == NULL) {
+        return;
+    }
+    collisions = 0;
+    fake_hc_status_hook(default_address_hook, NULL);
+    fake_hc_plug(hc, 1, &loop.device);
+    fake_hc_run(hc, 50);
+    fake_hc_plug(hc, 2, &other.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    fake_hc_status_hook(NULL, NULL);
+    CHECK(collisions == 0 && model_rules[1].seen == 1);
+    CHECK(tendril_hc_port_device(hc, 1) != NULL && tendril_hc_port_device(hc, 2) != NULL);
+    loop.device.intercept = NULL;
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
+    { "default_address", default_address },
     { "bouncing", bouncing },
     { "reset_failures", reset_failures },
     { "enumeration_failures", enumeration_failures },

@@ -207,6 +207,7 @@
 #define OP_INDICATOR 15
 #define OP_POWER 16
 #define OP_REARM 17
+#define OP_QUIET 18
 
 // While a port reports an over-current, it is looked at again this often.
 #define OVER_CURRENT_POLL_MS 1000
@@ -493,7 +494,8 @@ static void enum_request(struct tendril_port *port) {
 
     port->state = PORT_WAIT_ENUM;
     hc_lock(hc);
-    if (hc->enum_port == NULL) {
+    // The port may hold the slot still, from its last enumeration.
+    if (hc->enum_port == NULL || (hc->enum_port == port && hc->enum_dev == NULL)) {
         hc->enum_port = port;
         start = true;
     } else {
@@ -966,6 +968,18 @@ void tendril_port_reenumerate(struct tendril_device *dev) {
 // Enumeration results
 
 static void handle_enum_failure(struct tendril_port *port) {
+    struct tendril_hc *hc = port_hc(port);
+    hc_lock(hc);
+    bool held = hc->enum_port == port && hc->enum_dev == NULL;
+    hc_unlock(hc);
+    // A device that failed before it had its address answers at the default
+    // one, as the next device the slot goes to will: its port is disabled
+    // first.
+    if (held) {
+        port->op = OP_QUIET;
+        port->hub->ops->clear_feature(port, TENDRIL_PORT_FEAT_ENABLE);
+        return;
+    }
     if (port->enum_status == TENDRIL_ERR_NO_DEVICE) {
         port->state = PORT_IDLE;
         port->kick = true;
@@ -976,8 +990,18 @@ static void handle_enum_failure(struct tendril_port *port) {
 }
 
 void tendril_enum_done(struct tendril_port *port, struct tendril_device *dev, int status) {
+    struct tendril_hc *hc = port_hc(port);
     char name[32];
 
+    // A device of the port that fails before it has its address hands the slot
+    // back to the port, but where the controller addresses devices itself or
+    // the port is a SuperSpeed one, whose devices have no default address.
+    hc_lock(hc);
+    if (status != TENDRIL_OK && hc->enum_dev == dev && port->device == dev
+     && hc->ops->device_address == NULL && !port->superspeed) {
+        hc->enum_dev = NULL;
+    }
+    hc_unlock(hc);
     tendril_enum_release_dev(dev);
     if (port->device != dev) {
         // Disconnected while enumerating; a status check already handled it.
@@ -1354,6 +1378,11 @@ static void port_work(struct tendril_work *work) {
             tendril_port_powered(port, ms);
             hc_unlock(port_hc(port));
             port_wait(port, ms);
+            break;
+        }
+        case OP_QUIET: {
+            release_slot(port);
+            handle_enum_failure(port);
             break;
         }
         case OP_DISABLE: {
