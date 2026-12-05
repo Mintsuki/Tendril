@@ -465,9 +465,10 @@ static int submit_segments(
 
 // Segments that the core, whose segments after the first start a page and
 // those before the last end one, never gives: an empty one, too few bytes, one
-// ending inside a page with more to come, and one not starting a page after
-// one that ends one. A TD cannot describe them, so the driver asks for a
-// bounce, of a bulk, a control, and an isochronous transfer alike.
+// ending inside a page with more to come, one not starting a page after one
+// that ends one, and a second page that ends short. A TD cannot describe them,
+// so the driver asks for a bounce, of a bulk, a control, and an isochronous
+// transfer alike.
 static void segments_never_given(void) {
     uint8_t *mem = low_memory();
     struct tendril_device *dev = start(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, (uint32_t)3 << 17);
@@ -485,9 +486,12 @@ static void segments_never_given(void) {
         struct tendril_dma_segment unaligned[] = {
             { base + 0xff0, 16 }, { base + 0x2100, 48 }
         };
+        struct tendril_dma_segment short_second[] = {
+            { base + 0xff0, 16 }, { base + 0x3000, 16 }
+        };
 
-        struct tendril_dma_segment *layouts[] = { none, short_first, unaligned };
-        size_t counts[] = { 1, 3, 2 };
+        struct tendril_dma_segment *layouts[] = { none, short_first, unaligned, short_second };
+        size_t counts[] = { 1, 3, 2, 2 };
         struct tendril_endpoint *in = endpoint(dev, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
         size_t before = glue_outstanding();
         struct tendril_transfer xfer;

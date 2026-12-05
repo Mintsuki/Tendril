@@ -426,6 +426,9 @@ static void sleep_stops_controller(void) {
         CHECK(tendril_hc_suspend(emu.hc, false) == TENDRIL_OK);
         size_t frames = emu.frames;
         emu_ohci_advance(&emu, 100);
+        // A poll meanwhile takes USBSUSPEND for sleep, not for a reset.
+        (void)tendril_hc_poll(emu.hc);
+        CHECK(!glue_logged("controller reset"));
         CHECK((emu.control & EMU_OHCI_HCFS_MASK) == EMU_OHCI_HCFS_SUSPEND);
         CHECK(emu.frames == frames);
         CHECK(tendril_hc_resume(emu.hc) == TENDRIL_OK);
