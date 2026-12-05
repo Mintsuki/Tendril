@@ -29,11 +29,12 @@
 // PCI identity, HcRevision, the root hub's descriptor registers, HcControl and
 // HcFmInterval, and what SMM does. The rest is a run of events: devices
 // plugged in and out of the root ports and of a hub, transfers of every kind
-// submitted and cancelled, halts, resets, suspends, and system sleep, faults
-// on the bus, the host's allocations and mappings failing, and the controller
-// going wrong, within the specification and outside it: interrupts raised for
-// nothing or never, port status bits that lie, a frame number that jumps, and
-// condition codes, buffer pointers, and HeadP written back wrongly.
+// submitted and cancelled, halts, resets, suspends, changes of setting, and
+// system sleep, faults on the bus, the host's allocations and mappings
+// failing, and the controller going wrong, within the specification and
+// outside it: interrupts raised for nothing or never, port status bits that
+// lie, a frame number that jumps, and condition codes, buffer pointers, and
+// HeadP written back wrongly.
 //
 // At the end everything is unplugged and the controller removed, which must
 // give back every allocation and complete every transfer exactly once. Where
@@ -699,10 +700,13 @@ static void device_op(struct input *in) {
     }
     switch (op % 8) {
         case 0: {
-            // Alternate settings are left out: where the device goes while the
-            // controller opens a new setting's endpoints, the core frees them
-            // with the controller still holding them.
-            (void)tendril_endpoint_clear_halt(tendril_device_ep0(dev), ignore, NULL);
+            struct tendril_interface *intf = NULL;
+            if (!is_hub(dev)) {
+                intf = tendril_device_find_interface(dev, 0);
+            }
+            if (intf != NULL) {
+                (void)tendril_interface_set_alt(intf, arg % 3, ignore, NULL);
+            }
             break;
         }
         case 1: {
@@ -860,24 +864,7 @@ static bool controller_runs(void) {
         && state == EMU_OHCI_HCFS_OPERATIONAL;
 }
 
-// The root ports the emulator has.
-static size_t num_root_ports(void) {
-    size_t n = w.emu.rh_a & 0xff;
-    return n < EMU_OHCI_PORTS ? n : EMU_OHCI_PORTS;
-}
-
 static void sleep_op(uint8_t arg) {
-    // Over-currents, and port bits that lie about them, end first: the core
-    // never completes the suspend of a device that a lasting over-current
-    // takes away meanwhile, and the system suspend waits for it for ever.
-    for (size_t p = 1; p <= num_root_ports(); p++) {
-        emu_ohci_over_current(&w.emu, (uint8_t)p, false);
-    }
-    for (size_t q = 1; q <= HUB_PORTS; q++) {
-        model_hub_over_current(&w.hub, q, false);
-    }
-    w.emu.rh_status_flip = 0;
-    memset(w.emu.port_flip, 0, sizeof(w.emu.port_flip));
     // Only a controller running on the HCCA the driver gave it may be left in
     // another state, which runs it, or with another HCCA.
     bool sane = controller_runs();
