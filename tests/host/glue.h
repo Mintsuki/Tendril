@@ -52,7 +52,8 @@ struct glue_device {
     );
 };
 
-// Forgets every allocation and message, and sets the clock back to 0.
+// Forgets every allocation, mapping, setting, and message, and sets the clock
+// back to 0.
 void glue_reset(void);
 
 // The fake clock, in nanoseconds. Each read moves it on by a microsecond, so
@@ -83,6 +84,18 @@ void glue_map_overrun(bool overrun);
 // DMA memory asked for below 4 GiB comes from anywhere, as from a glue that
 // does not heed the request.
 void glue_dma_high(bool high);
+
+// What bus addresses DMA memory and mappings get: their host addresses, or
+// addresses of the glue's own that have nothing to do with them, as behind an
+// IOMMU, and that are not used again while they are live. Of the glue's own,
+// those of DMA memory asked for below 4 GiB lie there, and those of the rest
+// lie below 4 GiB, above it, or each in turn.
+#define GLUE_IOMMU_OFF 0
+#define GLUE_IOMMU_LOW 1
+#define GLUE_IOMMU_HIGH 2
+#define GLUE_IOMMU_MIXED 3
+void glue_iommu(int mode);
+
 // Where `size` bytes at bus address `bus` are in the host's memory, as an
 // IOMMU finds them: within DMA memory or a DMA mapping not yet given back, or
 // NULL.

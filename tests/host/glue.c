@@ -61,26 +61,44 @@ static size_t attempts;
 static size_t split;
 static size_t map_fail_in;
 static size_t map_shift_in;
-static uintptr_t map_shifted;
 static bool map_overrun;
 static bool dma_high;
+static int iommu;
 static int lock_depth;
 
 #define LOG_RING 64
 #define LOG_LEN 200
 
 // DMA memory and mappings not yet given back, by bus address, and the one
-// glue_dma_host() last found.
+// glue_dma_host() last found. A mapping keeps its direction, to check its
+// unmapping against.
 struct reach {
     uint64_t bus;
     uintptr_t host;
     size_t size;
+    bool map;
+    int dir;
 };
 
 static struct reach *reaches;
 static size_t reach_count;
 static size_t reach_room;
 static size_t reach_last;
+
+// The bus address spaces of the IOMMU modes. Below 4 GiB, runs lie from 2 GiB
+// up, clear of the MAP_32BIT memory below it, with a gap after each so that an
+// access past a run's end reaches nothing. Above, each run lies in a 4 GiB
+// segment of its own, far past any host address, across the segment's start
+// where it is large enough, so that both halves of its addresses change within
+// it.
+#define LOW_BUS ((uint64_t)0x80000000)
+#define LOW_BUS_END ((uint64_t)0x100000000)
+#define BUS_GAP ((uint64_t)0x10000)
+#define HIGH_SEGMENT ((uint64_t)0xfedcba98)
+
+static uint64_t low_next;
+static uint64_t high_next;
+static size_t placed;
 
 static char ring[LOG_RING][LOG_LEN];
 static size_t ring_next;
@@ -158,7 +176,7 @@ static struct entry table_remove(uintptr_t address, size_t size, bool dma) {
     return (struct entry){ 0 };
 }
 
-static void reach_add(uint64_t bus, void *host, size_t size) {
+static void reach_add(struct reach r) {
     if (reach_count == reach_room) {
         reach_room = reach_room == 0 ? 64 : reach_room * 2;
         reaches = realloc(reaches, reach_room * sizeof(struct reach));
@@ -166,16 +184,79 @@ static void reach_add(uint64_t bus, void *host, size_t size) {
             die("out of host memory", 0, 0);
         }
     }
-    reaches[reach_count++] = (struct reach){ bus, (uintptr_t)host, size };
+    reaches[reach_count++] = r;
 }
 
-static void reach_remove(uint64_t bus, void *host) {
+// The DMA memory at `host`, or a mapping of it at `bus`, of `size` bytes in
+// direction `dir` where one is.
+static struct reach *reach_find(uintptr_t host, bool map, uint64_t bus, size_t size, int dir) {
+    struct reach *found = NULL;
     for (size_t i = reach_count; i-- > 0; ) {
-        if (reaches[i].bus == bus && reaches[i].host == (uintptr_t)host) {
-            reaches[i] = reaches[--reach_count];
-            return;
+        struct reach *r = &reaches[i];
+        if (r->host != host || r->map != map || (map && r->bus != bus)) {
+            continue;
+        }
+        if (!map || (r->size == size && r->dir == dir)) {
+            return r;
+        }
+        found = r;
+    }
+    return found;
+}
+
+static void reach_remove(struct reach *r) {
+    *r = reaches[--reach_count];
+}
+
+// A live run that comes within BUS_GAP of `size` bytes at `bus`, or NULL.
+static const struct reach *bus_taken(uint64_t bus, size_t size) {
+    for (size_t i = 0; i < reach_count; i++) {
+        const struct reach *r = &reaches[i];
+        if (bus < r->bus + r->size + BUS_GAP && r->bus < bus + size + BUS_GAP) {
+            return r;
         }
     }
+    return NULL;
+}
+
+// A bus address for `size` bytes, `offset` past a multiple of `align`, that no
+// live run comes near: below 4 GiB where `low` is set, else above.
+static uint64_t bus_place(size_t size, uint64_t align, uint64_t offset, bool low) {
+    if (size >= LOW_BUS_END - LOW_BUS) {
+        die("DMA run too large for the bus", 0, size);
+    }
+    placed++;
+    if (!low) {
+        uint64_t start = (HIGH_SEGMENT + high_next++) << 32;
+        return start - (size / 2 & ~(align - 1)) + offset;
+    }
+    bool wrapped = false;
+    uint64_t at = low_next;
+    for (;;) {
+        uint64_t bus = ((at + align - 1) & ~(align - 1)) + offset;
+        if (bus + size > LOW_BUS_END) {
+            if (wrapped) {
+                die("out of bus addresses below 4 GiB", 0, size);
+            }
+            wrapped = true;
+            at = LOW_BUS;
+            continue;
+        }
+        const struct reach *r = bus_taken(bus, size);
+        if (r == NULL) {
+            low_next = bus + size + BUS_GAP;
+            return bus;
+        }
+        at = r->bus + r->size + BUS_GAP;
+    }
+}
+
+// Whether a run that may lie anywhere lies below 4 GiB.
+static bool bus_low(void) {
+    if (iommu == GLUE_IOMMU_MIXED) {
+        return placed % 2 == 0;
+    }
+    return iommu == GLUE_IOMMU_LOW;
 }
 
 static bool reaches_to(const struct reach *r, uint64_t bus, size_t size) {
@@ -212,9 +293,12 @@ void glue_reset(void) {
     split = 0;
     map_fail_in = 0;
     map_shift_in = 0;
-    map_shifted = 0;
     map_overrun = false;
     dma_high = false;
+    iommu = GLUE_IOMMU_OFF;
+    low_next = LOW_BUS;
+    high_next = 0;
+    placed = 0;
     lock_depth = 0;
     ring_next = 0;
     warnings = 0;
@@ -266,6 +350,10 @@ void glue_map_overrun(bool overrun) {
 
 void glue_dma_high(bool high) {
     dma_high = high;
+}
+
+void glue_iommu(int mode) {
+    iommu = mode;
 }
 
 size_t glue_warnings(void) {
@@ -343,7 +431,7 @@ void *tendril_glue_dma_alloc(void *ctx, size_t size, size_t align, bool dma32, u
     }
     struct entry e = { .size = size, .dma = true };
     void *p;
-    if (dma32 && !dma_high) {
+    if (dma32 && !dma_high && iommu == GLUE_IOMMU_OFF) {
         // Below 4 GiB, where the kernel puts MAP_32BIT mappings, with room to
         // align the allocation within the mapping.
         size_t a = align < 4096 ? 4096 : align;
@@ -366,8 +454,12 @@ void *tendril_glue_dma_alloc(void *ctx, size_t size, size_t align, bool dma32, u
     poison(p, size);
     e.address = (uintptr_t)p;
     table_add(e);
-    *dma = (uint64_t)(uintptr_t)p;
-    reach_add(*dma, p, size);
+    if (iommu == GLUE_IOMMU_OFF) {
+        *dma = (uint64_t)(uintptr_t)p;
+    } else {
+        *dma = bus_place(size, align, 0, dma32 ? !dma_high : bus_low());
+    }
+    reach_add((struct reach){ .bus = *dma, .host = (uintptr_t)p, .size = size });
     return p;
 }
 
@@ -376,7 +468,10 @@ void tendril_glue_dma_free(void *ctx, void *ptr, size_t size) {
     if (ptr == NULL) {
         return;
     }
-    reach_remove((uint64_t)(uintptr_t)ptr, ptr);
+    struct reach *r = reach_find((uintptr_t)ptr, false, 0, size, 0);
+    if (r != NULL) {
+        reach_remove(r);
+    }
     struct entry e = table_remove((uintptr_t)ptr, size, true);
     if (e.map != NULL) {
         munmap(e.map, e.map_length);
@@ -387,14 +482,9 @@ void tendril_glue_dma_free(void *ctx, void *ptr, size_t size) {
 
 size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t *dma) {
     (void)ctx;
-    (void)dir;
     *dma = (uint64_t)(uintptr_t)ptr;
     if (map_fail_in != 0 && --map_fail_in == 0) {
         return 0;
-    }
-    if (map_shift_in != 0 && --map_shift_in == 0) {
-        map_shifted = (uintptr_t)ptr;
-        *dma += 0x100;
     }
     size_t n = size;
     if (split != 0) {
@@ -404,25 +494,37 @@ size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t
     // Beyond what the interface allows, to see the library hold to the size it
     // asked for, which then reaches as far as it was told, within the buffer.
     size_t given = map_overrun ? n + 1 : n;
+    if (iommu != GLUE_IOMMU_OFF && n != 0) {
+        // Runs that are cut end where their memory's 4 KiB pages do, as the
+        // interface asks; a whole buffer may start anywhere in a page.
+        uint64_t offset = (uintptr_t)ptr & 0xfff;
+        if (split == 0) {
+            offset = (offset + placed * 0x2f5) & 0xfff;
+        }
+        *dma = bus_place(given, 4096, offset, bus_low());
+    }
+    if (map_shift_in != 0 && --map_shift_in == 0) {
+        *dma += 0x100;
+    }
     if (n != 0) {
-        reach_add(*dma, ptr, given < size ? given : size);
+        struct reach r = { .bus = *dma, .host = (uintptr_t)ptr, .map = true, .dir = dir };
+        r.size = given < size ? given : size;
+        reach_add(r);
     }
     return given;
 }
 
 void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t dma) {
     (void)ctx;
-    (void)dir;
-    uint64_t given = (uint64_t)(uintptr_t)ptr;
-    if ((uintptr_t)ptr == map_shifted) {
-        given += 0x100;
-        // The memory's next mapping is not shifted.
-        map_shifted = 0;
-    }
-    if (dma != given) {
+    struct reach *r = reach_find((uintptr_t)ptr, true, dma, size, dir);
+    if (r == NULL) {
         die("unmap of an address the mapping did not give", (uintptr_t)ptr, size);
     }
-    reach_remove(dma, ptr);
+    if (r->size != size || r->dir != dir) {
+        fprintf(stderr, "glue: mapped as %zu bytes, direction %d\n", r->size, r->dir);
+        die("unmap with another size or direction", (uintptr_t)ptr, size);
+    }
+    reach_remove(r);
 }
 
 void tendril_glue_dma_barrier(void) {}
