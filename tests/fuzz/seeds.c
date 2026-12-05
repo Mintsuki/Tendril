@@ -247,6 +247,44 @@ static bool class_seeds(const char *dir) {
     return ok;
 }
 
+// Disks of the quirks' devices and of other kinds, for fuzz_device: the
+// Shuttle eUSB, a UFI floppy drive, a CD-ROM drive giving a raw sector's
+// length, units of a Genesys bridge that sends other signatures in its CSWs,
+// and several units.
+static bool msc_device_seeds(const char *dir) {
+    static struct model_msc msc;
+    bool ok = true;
+    model_msc_init(&msc, MODEL_MSC_CBI, TENDRIL_SPEED_FULL);
+    model_msc_set_ids(&msc, 0x04e6, 0x0001, 0x0100);
+    ok &= record(dir, "msc-shuttle", &msc.device);
+    model_msc_free(&msc);
+    model_msc_init(&msc, MODEL_MSC_CB, TENDRIL_SPEED_FULL);
+    model_msc_set_interface(&msc, 0x04, 0x01);
+    model_msc_lun(&msc, 0, 0x00, 512, 2880);
+    msc.luns[0].removable = true;
+    ok &= record(dir, "msc-ufi", &msc.device);
+    model_msc_free(&msc);
+    model_msc_init(&msc, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&msc, 0, 0x05, 2048, 1000);
+    msc.luns[0].removable = true;
+    msc.luns[0].reported_block_size = 2352;
+    ok &= record(dir, "msc-cdrom", &msc.device);
+    model_msc_free(&msc);
+    model_msc_init(&msc, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_set_ids(&msc, 0x05e3, 0x0760, 0x0100);
+    model_msc_fault(&msc, MODEL_MSC_FAULT_CSW_SIGNATURE, MODEL_MSC_ANY)->value = 0x55425355;
+    ok &= record(dir, "msc-signature", &msc.device);
+    model_msc_free(&msc);
+    model_msc_init(&msc, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&msc, 1, 0x00, 4096, 64);
+    model_msc_lun(&msc, 2, 0x05, 2048, 16);
+    msc.luns[2].removable = true;
+    msc.luns[2].present = false;
+    ok &= record(dir, "msc-luns", &msc.device);
+    model_msc_free(&msc);
+    return ok;
+}
+
 // An input for fuzz_msc, whose layout it gives: a disk of 64 blocks of 512
 // bytes, its medium present, with `quirks` and `faults`, put through `script`,
 // and every fourth answer changed where `changes`.
@@ -415,6 +453,7 @@ int main(int argc, char **argv) {
     bool ok = hid_seeds(dir);
     ok &= hub_seed(dir);
     ok &= class_seeds(dir);
+    ok &= msc_device_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_hid_parse", argv[1]);
     ok &= parse_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_ops", argv[1]);
