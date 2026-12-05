@@ -2401,12 +2401,19 @@ static void op_finish(struct dev_op *op, int status) {
 // halts, which hold on to them.
 static size_t pending_on_interface(struct tendril_interface *intf) {
     size_t n = 0;
+    struct tendril_list *it;
     for (size_t e = 0; e < intf->num_endpoints; e++) {
-        struct tendril_list *it;
         LIST_FOR_EACH(it, &intf->endpoints[e].transfers) {
             n++;
         }
         n += intf->endpoints[e].clearing ? 1 : 0;
+    }
+    // Those waiting for the device hold on to their endpoints too.
+    LIST_FOR_EACH(it, &intf->dev->parked) {
+        const struct tendril_transfer *xfer = CONTAINER_OF(
+            it, struct tendril_transfer, internal.node
+        );
+        n += xfer->endpoint->intf == intf ? 1 : 0;
     }
     return n;
 }
@@ -2486,6 +2493,7 @@ static void idle_release_calls(struct tendril_device *dev, int status) {
 #define ALT_DROP 4
 
 static void alt_finish(struct dev_op *op, int status) {
+    op->intf->changing = false;
     tendril_free(op->new_eps, op->num_new_eps * sizeof(struct tendril_endpoint));
     tendril_free(op->old_eps, op->num_old_eps * sizeof(struct tendril_endpoint));
     op_finish(op, status);
@@ -2701,7 +2709,7 @@ int tendril_interface_set_alt(
     if (dev->suspended) {
         return TENDRIL_ERR_SUSPENDED;
     }
-    if (dev->config_busy || dev->pm_busy) {
+    if (dev->config_busy || dev->pm_busy || intf->changing) {
         return TENDRIL_ERR_BUSY;
     }
 
@@ -2729,6 +2737,7 @@ int tendril_interface_set_alt(
     }
 
     op->step = ALT_CONFIGURE;
+    intf->changing = true;
     hc_lock(hc);
     if (pending_on_interface(intf) != 0) {
         st = TENDRIL_ERR_BUSY;
@@ -2828,7 +2837,8 @@ int tendril_endpoint_clear_halt(
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
-    if (dev->config_busy || !interfaces_settled(dev)) {
+    if (dev->config_busy || !interfaces_settled(dev)
+     || (ep->intf != NULL && ep->intf->changing)) {
         return TENDRIL_ERR_BUSY;
     }
     struct dev_op *op = op_alloc(dev, halt_work, done, ctx);
@@ -2897,6 +2907,7 @@ int tendril_endpoint_alloc_streams(
         return TENDRIL_ERR_UNSUPPORTED;
     }
     size_t n = *streams;
+    bool changing = false;
     for (size_t i = 0; i < count; i++) {
         if (eps[i]->dev != dev || eps[i]->type != TENDRIL_ENDPOINT_XFER_BULK
          || eps[i]->max_streams == 0) {
@@ -2905,6 +2916,7 @@ int tendril_endpoint_alloc_streams(
         if (!eps[i]->open) {
             return TENDRIL_ERR_INVALID;
         }
+        changing |= eps[i]->intf->changing;
         // Each endpoint is set up once, as the controller's driver takes it.
         for (size_t j = 0; j < i; j++) {
             if (eps[j] == eps[i]) {
@@ -2926,7 +2938,7 @@ int tendril_endpoint_alloc_streams(
     if (dev->suspended && (!dev->idle_suspend || hc->suspended)) {
         return TENDRIL_ERR_SUSPENDED;
     }
-    if (dev->config_busy || dev->pm_busy) {
+    if (dev->config_busy || dev->pm_busy || changing) {
         return TENDRIL_ERR_BUSY;
     }
     struct dev_op *op = op_alloc(dev, streams_work, done, ctx);

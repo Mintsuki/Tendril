@@ -1034,9 +1034,12 @@ static void tt_hold(void) {
         return;
     }
     struct tendril_device *dev = child(hc);
-    if (CHECK(dev != NULL)) {
+    struct tendril_interface *intf = dev != NULL ? tendril_device_find_interface(dev, 0) : NULL;
+    if (CHECK(intf != NULL)) {
         uint8_t buf[4];
         size_t actual;
+        struct op op = { false, 0 };
+        CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == TENDRIL_OK);
         rule(&hub.device, PORT_OUT, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, -1, SIZE_MAX, MODEL_PENDING);
         int st = tendril_control(dev, VENDOR_IN, MODEL_LOOP_NEVER, 0, 0, buf, 4, &actual, 20);
         CHECK(st == TENDRIL_ERR_TIMEOUT);
@@ -1053,11 +1056,23 @@ static void tt_hold(void) {
         CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
         fake_hc_run(hc, 100);
         CHECK(seen->seen == 0 && !tendril_transfer_done(&xfer));
+        // One waiting on the interface holds a change of its setting off.
+        uint8_t bulk_buf[64];
+        struct tendril_transfer bulk;
+        int type = TENDRIL_ENDPOINT_XFER_BULK;
+        tendril_transfer_init(&bulk, tendril_interface_find_endpoint(intf, type, TENDRIL_DIR_IN));
+        bulk.buffer = bulk_buf;
+        bulk.length = sizeof(bulk_buf);
+        CHECK(tendril_transfer_submit(&bulk) == TENDRIL_OK);
+        op.done = false;
+        CHECK(tendril_interface_set_alt(intf, 0, op_done, &op) == TENDRIL_ERR_BUSY);
+        tendril_transfer_cancel(&bulk);
         model_rules_clear();
         hub.device.intercept = NULL;
         loop.device.intercept = NULL;
         CHECK(fake_hc_run_until(hc, xfer_finished, &xfer, 6000));
         CHECK(xfer.status == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, xfer_finished, &bulk, 1000));
     }
     fake_hc_remove(hc);
 }

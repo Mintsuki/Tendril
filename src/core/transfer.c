@@ -343,7 +343,8 @@ static int start(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     if (ep->halted || (ep->clearing && ep->streams == 0)) {
         return TENDRIL_ERR_HALTED;
     }
-    if (dev->config_busy && xfer != dev->config_xfer) {
+    if ((dev->config_busy && xfer != dev->config_xfer)
+     || (ep->intf != NULL && ep->intf->changing)) {
         return TENDRIL_ERR_BUSY;
     }
     if (ep != &dev->ep0 && !ep->open) {

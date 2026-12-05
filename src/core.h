@@ -426,6 +426,9 @@ struct tendril_interface {
     // The interface whose probe() claimed this one.
     struct tendril_interface *primary;
     void *driver_data;
+    // A change of its setting is under way, which its endpoints, new or old,
+    // and the calls that take them, wait for.
+    bool changing;
 };
 
 #define DEV_ENUMERATING 0

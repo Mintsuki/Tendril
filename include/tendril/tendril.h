@@ -542,10 +542,13 @@ struct tendril_endpoint *tendril_interface_find_endpoint(
 void tendril_interface_set_data(struct tendril_interface *intf, void *data);
 void *tendril_interface_data(struct tendril_interface *intf);
 
-// Selects an alternate setting. Transfers on the interface's endpoints, and
-// clears of their halts, must have completed first. Where the device refuses
-// the setting, the interface keeps the one it had, and the endpoint structures
-// it had. TENDRIL_ERR_BUSY while the device is still being enumerated.
+// Selects an alternate setting. Transfers on the interface's endpoints, those
+// waiting for the device included, and clears of their halts, must have
+// completed first. Where the device refuses the setting, the interface keeps
+// the one it had, and the endpoint structures it had. TENDRIL_ERR_BUSY while
+// the device is still being enumerated, or another change of the setting is
+// under way, during which the interface's endpoints refuse transfers, clears,
+// and streams with TENDRIL_ERR_BUSY.
 int tendril_interface_set_alt(
     struct tendril_interface *intf,
     uint8_t alt,

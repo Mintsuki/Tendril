@@ -218,6 +218,62 @@ static void alt_refusals(void) {
     fake_hc_remove(hc);
 }
 
+// While a setting is being changed, the interface's endpoints, new or old,
+// take no transfers, and it no other change, nor its endpoints a clear or
+// streams; a transfer waiting for the device holds a change off. SET_INTERFACE
+// is held, then refused, which takes the old setting back.
+static bool rule_seen(void *ctx) {
+    const struct model_rule *r = ctx;
+    return r->seen != 0;
+}
+
+static void alt_changing(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_interface *intf = interface0(hc);
+    struct op op = { false, 0 };
+    if (intf == NULL) {
+        return;
+    }
+    struct model_rule *r = rule(&loop.device, INTF_OUT, TENDRIL_REQ_SET_INTERFACE, 1, SIZE_MAX, 0);
+    r->status = MODEL_PENDING;
+    CHECK(tendril_interface_set_alt(intf, 1, op_done, &op) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, rule_seen, r, 1000));
+    struct op other = { false, 0 };
+    struct tendril_endpoint *in = tendril_interface_find_endpoint(
+        intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN
+    );
+    struct tendril_transfer xfer;
+    if (CHECK(in != NULL)) {
+        tendril_transfer_init(&xfer, in);
+        xfer.buffer = buf;
+        xfer.length = 64;
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_ERR_BUSY);
+        CHECK(tendril_endpoint_clear_halt(in, op_done, &other) == TENDRIL_ERR_BUSY);
+        size_t streams = 4;
+        int st = tendril_endpoint_alloc_streams(&in, 1, &streams, op_done, &other);
+        CHECK(st == TENDRIL_ERR_UNSUPPORTED);
+    }
+    CHECK(tendril_interface_set_alt(intf, 0, op_done, &other) == TENDRIL_ERR_BUSY);
+    r->status = TENDRIL_ERR_STALL;
+    CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_STALL);
+    CHECK(tendril_interface_descriptor(intf)->alternate_setting == 0);
+    // A transfer parked as the device is reset: no change until it goes.
+    model_rules_clear();
+    CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == TENDRIL_OK);
+    in = endpoint(intf, 0x81);
+    struct tendril_device *dev = device(hc);
+    bool done;
+    if (in != NULL && dev != NULL) {
+        CHECK(tendril_device_reset(dev, op_done, &other) == TENDRIL_OK);
+        submit(&xfer, in, &done);
+        CHECK(tendril_interface_set_alt(intf, 0, op_done, &op) == TENDRIL_ERR_BUSY);
+        CHECK(finish(hc, &other, TENDRIL_OK) == TENDRIL_OK);
+        tendril_transfer_cancel(&xfer);
+        CHECK(fake_hc_run_until(hc, flag_set, &done, 1000));
+    }
+    fake_hc_remove(hc);
+}
+
 // SET_INTERFACE refused: by a device of one setting, which may; by one of
 // more, which keeps its old setting, the controller going back to it and the
 // device's toggles reset, each clear going on past one that fails; or as the
@@ -736,6 +792,7 @@ static void string_reads(void) {
 
 static const struct check_case cases[] = {
     { "alt_refusals", alt_refusals },
+    { "alt_changing", alt_changing },
     { "alt_restores", alt_restores },
     { "halts", halts },
     { "halt_waits", halt_waits },
