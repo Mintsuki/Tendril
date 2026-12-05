@@ -141,17 +141,16 @@ static bool grow(void **array, size_t *cap, size_t count, size_t elem) {
 }
 
 static int trim(void **array, size_t *cap, size_t count, size_t elem) {
+    // An array grows only for an element added to it, so it is empty only
+    // where it was never allocated.
     if (*cap == count) {
         return TENDRIL_OK;
     }
-    void *n = NULL;
-    if (count != 0) {
-        n = tendril_zalloc(count * elem);
-        if (n == NULL) {
-            return TENDRIL_ERR_NO_MEMORY;
-        }
-        memcpy(n, *array, count * elem);
+    void *n = tendril_zalloc(count * elem);
+    if (n == NULL) {
+        return TENDRIL_ERR_NO_MEMORY;
     }
+    memcpy(n, *array, count * elem);
     tendril_free(*array, *cap * elem);
     *array = n;
     *cap = count;
