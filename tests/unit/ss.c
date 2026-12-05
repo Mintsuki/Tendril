@@ -944,6 +944,33 @@ static void isoch_delay_failures(void) {
     fake_hc_remove(hc);
 }
 
+// A device unplugged as it leaves SET_ISOCH_DELAY unanswered goes as any
+// device being enumerated does.
+static void isoch_delay_unplugged(void) {
+    struct tendril_hc *hc = add(NULL);
+    if (hc == NULL) {
+        return;
+    }
+    struct model_rule *r = &model_rules[0];
+    r->type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+    r->request = TENDRIL_REQ_SET_ISOCH_DELAY;
+    r->value = -1;
+    r->index = -1;
+    r->count = SIZE_MAX;
+    r->status = MODEL_PENDING;
+    g.device.intercept = model_rules_intercept;
+    fake_hc_plug(hc, 1, &g.device);
+    CHECK(fake_hc_run_until(hc, isoch_delay_held, NULL, 5000));
+    fake_hc_absent_silent(true);
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    g.device.intercept = NULL;
+    // A device left behind would hold the removal up for ever.
+    if (CHECK(fake_hc_settle(hc, 5000) && list_empty(&hc->devices))) {
+        fake_hc_remove(hc);
+    }
+}
+
 // A SuperSpeed device is told its isochronous delay as it is enumerated, and
 // again after a reset: a link's for each hop, and each hub's wHubDelay (USB
 // 3.2 revision 1.1, 9.4.11).
@@ -1112,6 +1139,7 @@ static const struct check_case cases[] = {
     { "rearm_scope", rearm_scope },
     { "usb3_hub", usb3_hub },
     { "isoch_delay_failures", isoch_delay_failures },
+    { "isoch_delay_unplugged", isoch_delay_unplugged },
     { "ss_hub", ss_hub },
     { "ss_hub_limits", ss_hub_limits },
     { "power", power }

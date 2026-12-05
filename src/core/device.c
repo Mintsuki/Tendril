@@ -239,6 +239,7 @@
 #define MAX_HUB_DEPTH 4
 // END FreeBSD sys/dev/usb/usb_freebsd.h
 
+// In order: enumeration's steps come before STEP_RUNNING, teardown's after.
 #define STEP_NONE 0
 #define STEP_INIT 1
 #define STEP_HC_ADDRESS 2
@@ -249,24 +250,24 @@
 #define STEP_ADDRESS_WAIT 7
 #define STEP_EP0_ADDRESS 8
 #define STEP_DESC18 9
-#define STEP_CONFIG_HEAD 10
-#define STEP_CONFIG_FULL 11
-#define STEP_BOS_HEAD 12
-#define STEP_BOS_FULL 13
-#define STEP_LANGID 14
-#define STEP_STRING 15
-#define STEP_SELF_POWER 16
-#define STEP_CONFIGURE 17
-#define STEP_SET_CONFIG 18
-#define STEP_EJECT 19
-#define STEP_UNCONFIGURE 20
-#define STEP_UNCONFIGURE_DROP 21
-#define STEP_HUB 22
-#define STEP_RUNNING 23
-#define STEP_TEARDOWN_WAIT 24
-#define STEP_TEARDOWN_FREE 25
-#define STEP_FREED 26
-#define STEP_ISOCH_DELAY 27
+#define STEP_ISOCH_DELAY 10
+#define STEP_CONFIG_HEAD 11
+#define STEP_CONFIG_FULL 12
+#define STEP_BOS_HEAD 13
+#define STEP_BOS_FULL 14
+#define STEP_LANGID 15
+#define STEP_STRING 16
+#define STEP_SELF_POWER 17
+#define STEP_CONFIGURE 18
+#define STEP_SET_CONFIG 19
+#define STEP_EJECT 20
+#define STEP_UNCONFIGURE 21
+#define STEP_UNCONFIGURE_DROP 22
+#define STEP_HUB 23
+#define STEP_RUNNING 24
+#define STEP_TEARDOWN_WAIT 25
+#define STEP_TEARDOWN_FREE 26
+#define STEP_FREED 27
 
 static void dev_async_work(struct tendril_work *work);
 static void dev_timer_work(struct tendril_work *work);
