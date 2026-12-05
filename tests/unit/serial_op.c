@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//
+// Copyright (C) 2026 Mintsuki and contributors.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice,
+//    this list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+// The requests of the serial class driver's operations, which its chip modules
+// add: one past an operation's room, or with more data than a request holds,
+// fails the operation rather than overrunning it. No chip module adds as many
+// or as long as that.
+
+#include <stddef.h>
+#include <stdint.h>
+#include <tendril/tendril.h>
+#include <host/check.h>
+
+#include "../../src/class/serial.h"
+
+static struct serial_op op;
+
+static void too_many(void) {
+    op = (struct serial_op){ 0 };
+    for (size_t i = 0; i < MAX_REQS; i++) {
+        tendril_serial_op_add(&op, REQ_VENDOR_OUT, 1, (uint16_t)i, 0, NULL, 0);
+    }
+    CHECK(op.status == TENDRIL_OK && op.count == MAX_REQS);
+    tendril_serial_op_add(&op, REQ_VENDOR_OUT, 2, 0, 0, NULL, 0);
+    CHECK(op.status == TENDRIL_ERR_INVALID && op.count == MAX_REQS);
+    CHECK(op.reqs[MAX_REQS - 1].request == 1 && op.reqs[MAX_REQS - 1].value == MAX_REQS - 1);
+}
+
+static void too_long(void) {
+    uint8_t data[sizeof(op.reqs[0].data) + 1] = { 0 };
+    op = (struct serial_op){ 0 };
+    tendril_serial_op_add(&op, REQ_VENDOR_OUT, 1, 0, 0, data, sizeof(data) - 1);
+    CHECK(op.status == TENDRIL_OK && op.count == 1);
+    tendril_serial_op_add(&op, REQ_VENDOR_OUT, 1, 0, 0, data, sizeof(data));
+    CHECK(op.status == TENDRIL_ERR_INVALID && op.count == 1);
+}
+
+static const struct check_case cases[] = {
+    { "too_many", too_many },
+    { "too_long", too_long }
+};
+
+int main(int argc, char **argv) {
+    return check_main(argc, argv, cases, sizeof(cases) / sizeof(struct check_case));
+}
