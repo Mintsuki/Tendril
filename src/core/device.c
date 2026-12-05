@@ -605,9 +605,10 @@ void tendril_endpoint_setup(
         // HS bulk/control OUT NAK rate, used by xHCI only.
         ep->interval_log2 = 0;
         ep->interval = 0;
+        // A byte's log2 is at most 7, within what xHCI takes.
         if (dev->speed == TENDRIL_SPEED_HIGH && binterval != 0
          && ep->type != TENDRIL_ENDPOINT_XFER_ISOC) {
-            ep->interval_log2 = (uint8_t)MIN(ilog2(binterval), 15);
+            ep->interval_log2 = (uint8_t)ilog2(binterval);
         }
         return;
     }
