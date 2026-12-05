@@ -29,9 +29,9 @@
 // support capability, and then, operation by operation, devices and hubs
 // plugged in and out with transfers in flight, register values and descriptor
 // write-backs changed, interrupts raised, lost, or late, faults on the bus,
-// and failures of the controller and of the glue. Every transfer must complete
-// once, with no more than it asked for, and once the controller is removed,
-// everything must have been given back.
+// and failures of the glue and of the controller, a stop without a word among
+// them. Every transfer must complete once, with no more than it asked for, and
+// once the controller is removed, everything must have been given back.
 //
 // Input: a head of HEAD bytes, then operations, each an opcode and the bytes
 // it takes; missing bytes read as 0.
@@ -847,6 +847,8 @@ static void controller_op(struct input *in) {
         case 0: {
             if (arg == 0x5a) {
                 emu_ehci_fail(&emu);
+            } else if (arg == 0x6a) {
+                emu_ehci_freeze(&emu);
             }
             break;
         }
@@ -939,7 +941,11 @@ static void sleep_op(struct input *in) {
     if ((arg & 4) != 0) {
         (void)emu_ehci_wake(&emu, emu.num_ports != 0 ? 1 + (arg >> 4) % emu.num_ports : 1);
     }
-    // A controller that does not run again, or that was taken away.
+    // A controller that stops without a word while asleep, one that does not
+    // run again, or one that was taken away.
+    if (arg == 0xc0) {
+        emu_ehci_freeze(&emu);
+    }
     emu.no_run = (arg & 8) != 0;
     if ((arg & 0x20) != 0) {
         emu.gone = true;

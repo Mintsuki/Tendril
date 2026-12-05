@@ -144,14 +144,14 @@ the input is a device of the stream's. Every transfer must complete once, the
 registers must be accessed as they ask, the data toggles must hold where the
 hardware kept to its rules, and everything must have been given back.
 
-`fuzz_hcd_ehci` runs the EHCI driver over its emulator, the input deciding
-what the hardware gives: the PCI identity and the capability registers, the
+`fuzz_hcd_ehci` runs the EHCI driver over its emulator, the input deciding what
+the hardware gives: the PCI identity and the capability registers, the
 firmware's hold on the controller, then a sequence of operations that plug test
-devices and hubs in and out, submit and cancel transfers, change register
-reads and what the controller writes back into its descriptors, raise, lose,
-or delay interrupts, fail the controller and the glue, and move the clock.
-Every transfer must complete once, with no more than it asked for, and the
-controller's removal must give everything back.
+devices and hubs in and out, submit and cancel transfers, change register reads
+and what the controller writes back into its descriptors, raise, lose, or delay
+interrupts, fail the glue and the controller, which may stop without a word,
+awake or asleep, and move the clock. Every transfer must complete once, with no
+more than it asked for, and the controller's removal must give everything back.
 
 `fuzz_hcd_xhci` runs the xHCI driver over its emulator, which gives the driver
 what the input chooses: the controller's PCI identity, capability registers,
