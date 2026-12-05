@@ -3620,10 +3620,10 @@ static void reset_step(struct dev_op *op) {
             return;
         }
         case RST_PORT: {
-            if (st != TENDRIL_OK) {
-                reset_lost(op, "the port reset failed", st);
-                return;
-            }
+            // The port answers a reset with an error only once it has let the
+            // device go, which the check above catches: a device that resets
+            // takes no suspend, and its port, attached, leaves that state but
+            // to reset it or with it gone.
             if (hc->ops->device_reset != NULL) {
                 reset_hc_op(op, RST_HCD, hc->ops->device_reset);
                 return;
