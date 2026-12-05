@@ -526,9 +526,8 @@ static void invalid(void) {
     fake_hc_remove(hc);
 }
 
-// A controller that reports more than a transfer's buffer holds: the
-// transfer, and each of its isochronous packets, is given no more than its
-// length.
+// A controller that reports more than a transfer's buffer holds: the transfer,
+// and each of its isochronous packets, is given no more than its length.
 static void overreported(void) {
     struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
     struct tendril_endpoint *bulk = endpoint(hc, 0, 0x81);
