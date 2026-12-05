@@ -1691,9 +1691,6 @@ static void process_events(struct tendril_hc *hc) {
                 break;
             }
         }
-        if (hc->dead) {
-            return;
-        }
         x->evt_deq++;
         if (x->evt_deq == EVENT_RING_TRBS) {
             x->evt_deq = 0;
@@ -1812,9 +1809,6 @@ static void fail_all(struct tendril_hc *hc) {
 }
 
 static void controller_died(struct tendril_hc *hc, const char *why) {
-    if (hc->dead) {
-        return;
-    }
     LOG_ERROR("xHCI: controller failed: %s", why);
     fail_all(hc);
 }
@@ -2353,15 +2347,12 @@ static void port_timer_work(struct tendril_work *work) {
     struct xhci *x = CONTAINER_OF(work, struct xhci, port_timer.work);
     struct tendril_hc *hc = x->hc;
     hc_lock(hc);
-    bool again = false;
+    // The timer runs out the signalling of the port that started it last, and
+    // so that of every other.
     for (size_t p = 1; !hc->dead && p <= x->max_ports; p++) {
         if (x->ports[p - 1].resume == RESUME_SIGNALLING) {
             advance_resume(hc, (uint8_t)p, op_read(hc, OP_PORTSC(p)));
-            again |= x->ports[p - 1].resume == RESUME_SIGNALLING;
         }
-    }
-    if (again) {
-        tendril_timer_arm(hc, &x->port_timer, 2 * NS_PER_MS);
     }
     hc_unlock(hc);
 }
@@ -2954,11 +2945,9 @@ static void configure_done(
 
     if (code == CC_SUCCESS) {
         for (size_t i = 0; i < cc->num_drop; i++) {
+            // Taken out of the device's endpoints when the command was sent.
             struct xhci_ep *old = cc->drop[i];
             old->ep->open = false;
-            if (xd->eps[old->dci] == old) {
-                xd->eps[old->dci] = NULL;
-            }
             ep_free(hc, old);
         }
         for (size_t i = 0; i < cc->num_add; i++) {
