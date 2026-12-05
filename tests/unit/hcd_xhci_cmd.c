@@ -482,6 +482,26 @@ static void dead_halts_first(void) {
     done(0);
 }
 
+// A controller taken for dead with a cancellation's Stop Endpoint outstanding
+// on an endpoint that halted without a word: the halt's recovery is not queued
+// on the dead controller.
+static void dead_stop_halted(void) {
+    struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
+    struct tendril_interface *intf = data_interface(dev);
+    if (intf != NULL) {
+        struct tendril_endpoint *out = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT);
+        uint8_t buf[16] = { 0 };
+        struct tendril_transfer xfer;
+        prepare(&xfer, out, buf, sizeof(buf));
+        xfer.timeout_ms = 10;
+        emu_xhci_xfer_fail(&emu, &loop.device, 0x02, 0, EMU_XHCI_CC_STALL, true)->silent = true;
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_HANG);
+        CHECK(run_xfer(&xfer) == TENDRIL_ERR_CONTROLLER);
+        CHECK(emu.commands[EMU_XHCI_RESET_ENDPOINT] == 0);
+    }
+    done(0);
+}
+
 static bool slot_asked(void *ctx) {
     (void)ctx;
     return emu.commands[EMU_XHCI_ENABLE_SLOT] != 0;
@@ -528,6 +548,22 @@ static void dead_unconfiguring(void) {
         CHECK(finish(&op, TENDRIL_OK) != TENDRIL_OK);
         emu_xhci_run(&emu, 100);
         CHECK(emu.resets > resets && store(settled(1)));
+    }
+    done(0);
+}
+
+// A controller that dies with the Stop Endpoint of a device's suspend
+// outstanding: the suspend fails.
+static void dead_suspending(void) {
+    struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
+    if (dev != NULL) {
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_HANG);
+        struct op op = { false, 0 };
+        CHECK(tendril_device_suspend(dev, false, op_done, &op) == TENDRIL_OK);
+        emu_xhci_run(&emu, 100);
+        CHECK(!op.done && emu.commands[EMU_XHCI_STOP_ENDPOINT] == 1);
+        emu_xhci_fail(&emu, EMU_XHCI_HSE);
+        CHECK(finish(&op, TENDRIL_OK) != TENDRIL_OK);
     }
     done(0);
 }
@@ -1096,8 +1132,10 @@ static const struct check_case cases[] = {
     { "cmd_abort", cmd_abort },
     { "abort_64bit", abort_64bit },
     { "dead_halts_first", dead_halts_first },
+    { "dead_stop_halted", dead_stop_halted },
     { "dead_unconfiguring", dead_unconfiguring },
     { "transfer_before_slot", transfer_before_slot },
+    { "dead_suspending", dead_suspending },
     { "cmd_dead", cmd_dead },
     { "cmd_ring_full", cmd_ring_full },
     { "event_ring_full", event_ring_full },

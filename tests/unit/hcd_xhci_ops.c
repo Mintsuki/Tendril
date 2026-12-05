@@ -319,7 +319,13 @@ static void streams_unknown(void) {
             struct tendril_endpoint *other = tendril_interface_endpoint(intf, 1);
             CHECK(tendril_endpoint_clear_halt(other, NULL, NULL) == TENDRIL_OK);
             emu_xhci_run(&emu, 5);
+            // More endpoints than a device has, which no waiting change holds.
+            struct tendril_endpoint *many[63];
+            for (size_t i = 0; i < 63; i++) {
+                many[i] = &unknown;
+            }
             hc_lock(hc);
+            CHECK(hc->ops->alloc_streams(hc, many, 63, 4, &w[1].async) == TENDRIL_ERR_INVALID);
             int st = hc->ops->alloc_streams(hc, eps_unknown, 1, 4, &w[1].async);
             hc_unlock(hc);
             CHECK(wait_for(&w[1], st) == TENDRIL_ERR_BUSY && unknown.streams == 0);
@@ -410,6 +416,71 @@ static void suspend_busy_endpoints(void) {
     done();
 }
 
+// An operation asked of a controller taken for dead queues no command.
+static void dead_operation(void) {
+    struct tendril_device *dev = start();
+    if (dev != NULL) {
+        struct waiter w;
+        waiter_init(&w);
+        hc_lock(hc);
+        hc->dead = true;
+        CHECK(hc->ops->device_reset(hc, dev, &w.async) == TENDRIL_ERR_NO_DEVICE);
+        hc->dead = false;
+        hc_unlock(hc);
+        emu_xhci_run(&emu, 10);
+        CHECK(!w.done && emu.commands[EMU_XHCI_RESET_DEVICE] == 0);
+    }
+    done();
+}
+
+// A transfer whose buffer's segments hold less than its data, as the core
+// never maps one: control, bulk, and isochronous.
+static void short_segments(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x02, TENDRIL_ENDPOINT_XFER_BULK, 512, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { 0x04, TENDRIL_ENDPOINT_XFER_ISOC, 512, 1, 0, 0, 0, 0, 0, 0, 0 }
+    };
+    static struct emu_xhci_dev model;
+    emu_xhci_init(&emu, 2, 2);
+    if (emu_xhci_add(&emu, &hc) == TENDRIL_OK) {
+        emu_xhci_dev_init(&model, TENDRIL_SPEED_HIGH, eps, 2);
+        emu_xhci_plug(&emu, 1, &model.device);
+        CHECK(emu_xhci_settle(&emu, 5000));
+        struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+        struct tendril_interface *intf = dev == NULL
+                                       ? NULL
+                                       : tendril_device_find_interface(dev, 0);
+        if (intf != NULL) {
+            static uint8_t buf[64];
+            struct tendril_iso_packet packet = { 64, 0, 0 };
+            struct tendril_endpoint *ends[] = {
+                &dev->ep0, tendril_interface_endpoint(intf, 0),
+                tendril_interface_endpoint(intf, 1)
+            };
+            for (size_t i = 0; i < 3; i++) {
+                struct tendril_transfer xfer;
+                tendril_transfer_init(&xfer, ends[i]);
+                xfer.buffer = buf;
+                xfer.length = sizeof(buf);
+                xfer.setup.request_type = TENDRIL_DIR_OUT | TENDRIL_TYPE_VENDOR;
+                xfer.setup.length = tendril_le16(sizeof(buf));
+                xfer.num_iso_packets = 1;
+                xfer.iso_packets = &packet;
+                xfer.internal.segments = &xfer.internal.segment;
+                xfer.internal.segment.addr = (uintptr_t)buf;
+                xfer.internal.segment.len = sizeof(buf) / 2;
+                xfer.internal.num_segments = 1;
+                hc_lock(hc);
+                CHECK(hc->ops->submit(hc, &xfer) == TENDRIL_ERR_INVALID);
+                hc_unlock(hc);
+            }
+        }
+    } else {
+        CHECK(false);
+    }
+    done();
+}
+
 static const struct check_case cases[] = {
     { "port_features", port_features },
     { "contexts_wait", contexts_wait },
@@ -419,7 +490,9 @@ static const struct check_case cases[] = {
     { "resets_left_alone", resets_left_alone },
     { "streams_unknown", streams_unknown },
     { "resume_twice", resume_twice },
-    { "suspend_busy_endpoints", suspend_busy_endpoints }
+    { "suspend_busy_endpoints", suspend_busy_endpoints },
+    { "dead_operation", dead_operation },
+    { "short_segments", short_segments }
 };
 
 int main(int argc, char **argv) {

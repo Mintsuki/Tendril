@@ -757,6 +757,35 @@ static void iso_cancel(void) {
     done(0);
 }
 
+// An isochronous transfer that goes after the Link TRB, a No Op TRB in the
+// slot before it, cancelled before the controller came to the No Op: the
+// endpoint stops there, before the transfer, of which nothing was passed.
+static void iso_cancel_noop(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x02, TENDRIL_ENDPOINT_XFER_ISOC, 1023, 1, 0, 0, 0, 0, 0, 0, 0 }
+    };
+    struct tendril_device *dev = dev_setup(TENDRIL_SPEED_FULL, eps, 1);
+    if (dev != NULL) {
+        struct tendril_endpoint *out = dev_ep(dev, 0x02);
+        // Two transfers of a TRB a packet take the ring to its last slot.
+        for (size_t i = 0; i < 2; i++) {
+            CHECK(iso(out, 511, 64, TENDRIL_XFER_ISO_ASAP, 0) == TENDRIL_OK);
+        }
+        // A packet across a 64 KiB boundary takes two TRBs, which cannot meet
+        // the Link TRB.
+        emu.xfer_hold = true;
+        struct tendril_transfer late;
+        iso_prepare(&late, out, iso_buf + 65536 - 512, packets, 2, 1000);
+        CHECK(tendril_transfer_submit(&late) == TENDRIL_OK);
+        tendril_transfer_cancel(&late);
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &late, 1000));
+        CHECK(late.status == TENDRIL_ERR_CANCELLED);
+        emu.xfer_hold = false;
+        CHECK(iso(out, 2, 64, TENDRIL_XFER_ISO_ASAP, 0) == TENDRIL_OK);
+    }
+    done(0);
+}
+
 static void iso_high(void) {
     const struct emu_xhci_dev_ep eps[] = {
         { 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 1024 | 2 << 11, 1, 0, 0, 0, 0, 3000, 0, 0 },
@@ -1700,6 +1729,7 @@ static const struct check_case cases[] = {
     { "iso_full", iso_full },
     { "iso_missed", iso_missed },
     { "iso_cancel", iso_cancel },
+    { "iso_cancel_noop", iso_cancel_noop },
     { "iso_high", iso_high },
     { "iso_super", iso_super },
     { "iso_ring", iso_ring },
