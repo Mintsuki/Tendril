@@ -841,6 +841,8 @@ static void start_reset(struct tendril_port *port) {
     }
     port->state = PORT_RESET;
     port->reset_start = tendril_now();
+    // An enumeration failure left for the port to handle once idle is moot.
+    port->enum_failed = false;
     // A device already in U0 takes a hot reset (USB 3.2 revision 1.1, 7.4.2).
     port->reset_issued = !port->superspeed || port->warm || port->device_reset;
     if (!port->reset_issued) {

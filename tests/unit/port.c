@@ -780,8 +780,69 @@ static void reset_unaddressed(void) {
     fake_hc_remove(hc);
 }
 
+// An enumeration that fails as its port loses its power, its failure left
+// until the port is idle: by then the port has its power back and enumerates
+// the device anew, slowly enough that a retry of the failed enumeration, were
+// it still owed, would come in the middle.
+static struct tendril_hc *stale_hc;
+static size_t stale_failures;
+static uint64_t stale_hold;
+
+static int fail_unpowered(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)model;
+    (void)data;
+    (void)actual;
+    if (setup->request != TENDRIL_REQ_GET_DESCRIPTOR || length != 18) {
+        return MODEL_PASS;
+    }
+    if (stale_failures == 0) {
+        if (stale_hold == 0) {
+            stale_hold = glue_time() + (uint64_t)500 * 1000000;
+        }
+        return glue_time() < stale_hold ? MODEL_PENDING : MODEL_PASS;
+    }
+    stale_failures--;
+    fake_hc_port(1)->off = true;
+    fake_hc_port(1)->enabled = false;
+    // From within the controller's poll, which holds the lock.
+    tendril_roothub_changed(stale_hc, 1);
+    return TENDRIL_ERR_IO;
+}
+
+static void stale_failure(void) {
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    stale_hc = hc;
+    stale_failures = 1;
+    stale_hold = 0;
+    loop.device.intercept = fail_unpowered;
+    fake_hc_plug(hc, 1, &loop.device);
+    CHECK(fake_hc_settle(hc, 10000) && stale_failures == 0);
+    fake_hc_run(hc, 1000);
+    loop.device.intercept = NULL;
+    size_t devices = 0;
+    struct tendril_list *it;
+    LIST_FOR_EACH(it, &hc->devices) {
+        devices++;
+    }
+    // A device left behind would hold the removal up for ever.
+    if (CHECK(devices == 1 && tendril_hc_port_device(hc, 1) != NULL)) {
+        fake_hc_remove(hc);
+    }
+}
+
 static const struct check_case cases[] = {
     { "default_address", default_address },
+    { "stale_failure", stale_failure },
     { "reset_unaddressed", reset_unaddressed },
     { "bouncing", bouncing },
     { "reset_failures", reset_failures },
