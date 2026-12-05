@@ -364,8 +364,8 @@ void tendril_hub_check_status(struct tendril_hub *hub);
 // is busy or a child awake.
 bool tendril_hub_suspend(struct tendril_hub *hub);
 void tendril_hub_resume(struct tendril_hub *hub);
-// After a failed transfer to a LS/FS device, frees the TT buffer it may have
-// left busy; false if the request cannot be queued.
+// After a failed transfer to a LS/FS device behind a TT, frees the TT buffer
+// it may have left busy; false where the TT's hub is going.
 bool tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_transfer *xfer);
 // Before a LS/FS device behind a TT is enumerated again.
 void tendril_hub_reset_tt(struct tendril_device *dev);

@@ -817,9 +817,10 @@ static void hub_tt_next(struct tendril_hub *hub) {
 // sys/dev/usb/usb_hub.c (BSD-2-Clause, uhub_tt_buffer_reset_async_locked), a
 // second request before the first went out resets the whole TT instead.
 static bool queue_tt(struct tendril_device *dev, uint8_t request, uint16_t value) {
-    struct tendril_hub *hub = dev->tt_hub != NULL ? dev->tt_hub->hub : NULL;
-    if (hub == NULL || hub->stopping || hub->ports == NULL || dev->tt_port == 0
-     || dev->tt_port > hub->num_ports) {
+    // A hub with devices behind it has its ports until they are all freed, but
+    // stops before they go, which their callbacks may see.
+    struct tendril_hub *hub = dev->tt_hub->hub;
+    if (hub->stopping) {
         return false;
     }
     struct tendril_port *port = &hub->ports[dev->tt_port - 1];
@@ -856,7 +857,7 @@ bool tendril_hub_clear_tt(struct tendril_device *dev, const struct tendril_trans
 // hub, else just the buffer of its default control endpoint is cleared.
 void tendril_hub_reset_tt(struct tendril_device *dev) {
     struct tendril_device *tt = dev->tt_hub;
-    if (tt == NULL || tt->hub == NULL || tt->hub->ports == NULL) {
+    if (tt == NULL) {
         return;
     }
     size_t slow = 0;
