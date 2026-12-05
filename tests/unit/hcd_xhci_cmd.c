@@ -392,6 +392,48 @@ static void abort_64bit(void) {
     done(0);
 }
 
+// A Stop Endpoint that the controller passes without a completion, the
+// commands after it completing: it is taken as aborted before the Disable Slot
+// frees the device's memory, its own included.
+static void cmd_skipped(void) {
+    struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
+    struct tendril_interface *intf = dev == NULL ? NULL : data_interface(dev);
+    if (intf != NULL) {
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        uint8_t slot = emu_xhci_slot(&emu, &loop.device);
+        uint8_t buf[512];
+        struct tendril_transfer xfer;
+        prepare(&xfer, in, buf, sizeof(buf));
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        emu_xhci_run(&emu, 5);
+        uint64_t trb = emu.slots[slot].eps[3].ring.deq;
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_HANG);
+        tendril_transfer_cancel(&xfer);
+        uint32_t ok = (uint32_t)EMU_XHCI_CC_SUCCESS << 24;
+        uint32_t ev = (uint32_t)EMU_XHCI_TRANSFER_EVENT << 10 | (uint32_t)3 << 16
+                    | (uint32_t)slot << 24;
+        emu_xhci_post(&emu, trb, ok, ev);
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &xfer, 10));
+        uint64_t stop = emu.cmd.deq;
+        emu_xhci_plug(&emu, 1, NULL);
+        emu_xhci_run(&emu, 200);
+        CHECK(emu.commands[EMU_XHCI_DISABLE_SLOT] == 0);
+        uint32_t cmd_ev = (uint32_t)EMU_XHCI_COMMAND_COMPLETION << 10 | (uint32_t)slot << 24;
+        // The Reset Endpoint and the Disable Slot queued after it. The
+        // controller, which never disabled the slot, goes on reading its ring,
+        // no longer the driver's memory.
+        emu.quiet = true;
+        emu_xhci_post(&emu, stop + 16, ok, cmd_ev);
+        emu_xhci_post(&emu, stop + 32, ok, cmd_ev);
+        emu_xhci_run(&emu, 100);
+        CHECK(tendril_hc_port_device(hc, 1) == NULL);
+        tendril_hc_remove(hc);
+        hc = NULL;
+        emu.errors = 0;
+    }
+    done(0);
+}
+
 // Aborts that go wrong: ignored, ending no command, or never reporting the
 // ring stopped; a ring that is not running; and a command of halt recovery or
 // cancellation, which cannot be aborted. The controller is taken for dead, and
@@ -1136,6 +1178,7 @@ static const struct check_case cases[] = {
     { "dead_unconfiguring", dead_unconfiguring },
     { "transfer_before_slot", transfer_before_slot },
     { "dead_suspending", dead_suspending },
+    { "cmd_skipped", cmd_skipped },
     { "cmd_dead", cmd_dead },
     { "cmd_ring_full", cmd_ring_full },
     { "event_ring_full", event_ring_full },

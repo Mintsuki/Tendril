@@ -922,6 +922,14 @@ static void handle_command_completion(struct tendril_hc *hc, struct xhci_trb *ev
         if (cmd->index != index) {
             continue;
         }
+        // Commands run in order (xHCI 1.2, 4.6.1): those before it whose
+        // completions never came were passed, and are taken as aborted.
+        while (x->cmds.next != &cmd->node) {
+            struct xhci_cmd *lost = CONTAINER_OF(x->cmds.next, struct xhci_cmd, node);
+            list_del(&lost->node);
+            x->cmd_free++;
+            cmd_end(hc, lost, CC_COMMAND_ABORTED, NULL);
+        }
         list_del(&cmd->node);
         x->cmd_free++;
         x->cmd.deq = ring_next(&x->cmd, cmd->index);
