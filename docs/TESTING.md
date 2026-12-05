@@ -48,8 +48,9 @@ crash in `build/`, as libFuzzer names them;
 
 ## What runs
 
-- The glue (`host/glue.c`) tracks every allocation and checks its size and kind
-  when it is freed, fills new memory with a pattern rather than zeroes, and
+- The glue (`host/glue.c`) tracks every allocation and DMA mapping, checks the
+  size and kind of each as it is given back, fills new memory with a pattern
+  rather than zeroes, and
   checks that the lock is never taken twice. Its clock is fake: it moves on by
   a microsecond each time the library reads it, and the fake controller moves
   it on to whatever is due next when nothing else happens. A test can have the
@@ -60,11 +61,15 @@ crash in `build/`, as libFuzzer names them;
   root ports as the core asks. It can fail as a controller does on a host
   system error.
 - The glue hands a controller's register and PCI configuration accesses to
-  the `struct glue_device` that its `ctx` points to, and gives DMA memory
-  that must lie below 4 GiB from mappings there, so the controller drivers can
-  run over emulators that reach their DMA memory at its bus addresses. It
-  keeps the DMA memory and mappings not yet given back, through which the
-  xHCI emulator reaches the driver's memory as an IOMMU would.
+  the `struct glue_device` that its `ctx` points to. The emulators reach the
+  driver's memory only through the DMA memory and mappings not yet given back,
+  as through an IOMMU, and where one reaches past them, the test stops, unless
+  it led the controller astray on purpose. In its IOMMU modes, which the
+  `unit/hcd_*.c` tests and the `fuzz_hcd_*` fuzzers turn on, the glue gives
+  bus addresses of its own that have nothing to do with the host's, below
+  4 GiB, above it, or each in turn, so that a driver that takes one for the
+  other fails; otherwise bus addresses are host addresses, and DMA memory that
+  must lie below 4 GiB comes from mappings there.
 - The models (`host/model*.c`) answer the standard requests from their
   descriptors and leave the rest to each model, such as a hub, a HID device,
   a loopback device for the core's own interface, or the stream that the
