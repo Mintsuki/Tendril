@@ -255,6 +255,33 @@ static void configure_fails(void) {
     done(0);
 }
 
+// An unconfiguration the controller refuses, which leaves it the endpoints,
+// then the configuration set again: its endpoints take their places.
+static void configure_kept(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 512, 0, 0, 0, 0, SIZE_MAX, 64, 0, 0 }
+    };
+    emu_xhci_init(&emu, 2, 2);
+    if (add()) {
+        emu_xhci_dev_init(&dev_model, TENDRIL_SPEED_HIGH, eps, 1);
+        struct tendril_device *dev = plug(1, &dev_model.device);
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_CONFIGURE_ENDPOINT, 0, EMU_XHCI_CC_RESOURCE);
+        struct op op = { false, 0 };
+        int st = tendril_device_set_configuration(dev, 0, op_done, &op);
+        CHECK(finish(&op, st) == TENDRIL_ERR_BANDWIDTH);
+        op.done = false;
+        st = tendril_device_set_configuration(dev, 1, op_done, &op);
+        CHECK(finish(&op, st) == TENDRIL_OK);
+        struct tendril_interface *intf = tendril_device_find_interface(dev, 0);
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        uint8_t buf[512];
+        struct tendril_transfer xfer;
+        prepare(&xfer, in, buf, sizeof(buf));
+        CHECK(run_xfer(&xfer) == TENDRIL_OK && xfer.actual == 64);
+    }
+    done(0);
+}
+
 // The controller refusing the hub's fields.
 static void hub_fails(void) {
     emu_xhci_init(&emu, 2, 2);
@@ -1218,6 +1245,7 @@ static void alloc_deferred(void) {
 static const struct check_case cases[] = {
     { "enum_failures", enum_failures },
     { "configure_fails", configure_fails },
+    { "configure_kept", configure_kept },
     { "hub_fails", hub_fails },
     { "disable_fails", disable_fails },
     { "halt_while_disabling", halt_while_disabling },

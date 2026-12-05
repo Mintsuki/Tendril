@@ -3050,6 +3050,13 @@ static int xhci_configure(
             tendril_free(cc, sizeof(struct config_change));
             return TENDRIL_ERR_NO_MEMORY;
         }
+        // An endpoint that the controller kept when it refused to drop it is
+        // dropped with this one's add, which takes its place.
+        struct xhci_ep *kept = xd->eps[nep->dci];
+        if (kept != NULL) {
+            drop_flags |= (uint32_t)1 << kept->dci;
+            cc->drop[cc->num_drop++] = kept;
+        }
         ep->hcd = nep;
         xd->eps[nep->dci] = nep;
         add_flags |= (uint32_t)1 << nep->dci;
