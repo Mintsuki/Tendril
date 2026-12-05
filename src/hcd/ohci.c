@@ -2012,9 +2012,7 @@ static int ohci_start(struct tendril_hc *hc) {
     }
     o->skel[0]->next = le((uint32_t)o->iso_head->dma);
     for (size_t i = 0; i < 32; i++) {
-        size_t level = i == 0
-                     ? INTR_LEVELS - 1
-                     : MIN(lowest_bit(i), (size_t)INTR_LEVELS - 1);
+        size_t level = i == 0 ? (size_t)INTR_LEVELS - 1 : lowest_bit(i);
         o->hcca->intr_table[i] = le((uint32_t)o->skel[level]->dma);
     }
 
