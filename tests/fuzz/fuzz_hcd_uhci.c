@@ -58,7 +58,9 @@
 #define OP_SIZE 6
 #define MAX_OPS 64
 #define SLOTS 8
-#define BUFFER 2048
+// Each slot's buffer starts at a place of the input's choosing in an area of
+// two pages, across the page boundary or not.
+#define AREA 8192
 #define PACKETS 16
 #define HUB_PORTS 4
 #define MAX_DEVICES 16
@@ -112,7 +114,7 @@ static struct model_hub hub;
 static struct model_device *models[MODELS];
 static size_t place[MODELS];
 static struct slot slots[SLOTS];
-static uint8_t high[SLOTS][BUFFER];
+static uint8_t high[SLOTS][AREA];
 // Memory below 4 GiB, which transfers reach without a bounce buffer.
 static uint8_t *low;
 static uint64_t time_left;
@@ -389,10 +391,12 @@ static void control_setup(
 }
 
 // A transfer on a slot that is free: the device and endpoint picked, its
-// length, its buffer, below 4 GiB or not, its flags, and for a control or
-// isochronous transfer, what `dev_pick` and `ep_pick` give besides.
+// length, its buffer, below 4 GiB or not and where in its area, its flags, and
+// for a control or isochronous transfer, what `dev_pick` and `ep_pick` give
+// besides.
 static void submit(uint8_t slot, uint8_t dev_pick, uint8_t ep_pick, uint8_t a, uint8_t b) {
     struct slot *s = &slots[slot % SLOTS];
+    size_t n = (size_t)(s - slots);
     struct tendril_device *dev = pick_device(dev_pick);
     if (s->busy || dev == NULL) {
         return;
@@ -400,9 +404,9 @@ static void submit(uint8_t slot, uint8_t dev_pick, uint8_t ep_pick, uint8_t a, u
     struct tendril_endpoint *ep = pick_endpoint(dev, ep_pick);
     struct tendril_transfer *xfer = &s->xfer;
     size_t length = (size_t)a | (size_t)(b & 7) << 8;
-    uint8_t *buffer = (b & 0x08) != 0 ? low + (size_t)(s - slots) * BUFFER : high[s - slots];
+    uint8_t *area = (b & 0x08) != 0 ? low + n * AREA : high[n];
     tendril_transfer_init(xfer, ep);
-    xfer->buffer = buffer;
+    xfer->buffer = area + (size_t)(slot >> 3) * 120;
     xfer->length = length;
     xfer->callback = slot_done;
     xfer->context = s;
@@ -636,7 +640,7 @@ static void sleep_op(uint8_t a, uint8_t b, uint8_t c) {
     if (tendril_hc_suspend(emu.hc, (a & 1) != 0) != TENDRIL_OK) {
         return;
     }
-    switch (b % 4) {
+    switch (b % 6) {
         case 0: {
             break;
         }
@@ -646,6 +650,15 @@ static void sleep_op(uint8_t a, uint8_t b, uint8_t c) {
         }
         case 2: {
             (void)emu_uhci_wake(&emu, root_port(c));
+            break;
+        }
+        case 3: {
+            emu_uhci_vanish(&emu);
+            break;
+        }
+        case 4: {
+            emu.never_run = true;
+            lies = true;
             break;
         }
         default: {
@@ -712,8 +725,11 @@ static void step(struct input *in) {
         }
         case 10: {
             glue_fail_alloc((size_t)a % 64);
-            glue_map_split((b & 0x80) != 0 ? (size_t)(b & 0x7f) * 16 + 16 : 0);
+            size_t split = (b & 0x40) != 0 ? 4096 : (size_t)(b & 0x3f) * 64 + 64;
+            glue_map_split((b & 0x80) != 0 ? split : 0);
             glue_map_fail((size_t)c % 8);
+            glue_map_overrun((c & 0x40) != 0);
+            glue_dma_high((c & 0x80) != 0);
             break;
         }
         case 11: {
@@ -792,7 +808,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (low == NULL) {
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT;
-        void *p = mmap(NULL, SLOTS * BUFFER, PROT_READ | PROT_WRITE, flags, -1, 0);
+        void *p = mmap(NULL, SLOTS * AREA, PROT_READ | PROT_WRITE, flags, -1, 0);
         if (p == MAP_FAILED) {
             die("no memory below 4 GiB");
         }
@@ -820,6 +836,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         glue_fail_alloc(0);
         glue_map_split(0);
         glue_map_fail(0);
+        glue_map_overrun(false);
+        glue_dma_high(false);
         emu_uhci_clear_faults(&emu);
         for (size_t p = 1; p <= emu.num_ports; p++) {
             emu.ports[p - 1].read_set = 0;
