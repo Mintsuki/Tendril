@@ -1039,6 +1039,10 @@ static bool xhci_seeds(const char *dir) {
         0, 0x02, 0, 0,
         0, 0, 0, 0, 1, 2, 4, 255, 4, 255, 1, 0, 1, 2, 4, 100
     };
+    // A controller gone before it starts.
+    static const uint8_t gone[] = {
+        0, 0, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "wake", wake, sizeof(wake));
     ok &= write_file(dir, "missed", missed, sizeof(missed));
@@ -1048,6 +1052,7 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "faults", faults, sizeof(faults));
     ok &= write_file(dir, "sleep", sleep, sizeof(sleep));
     ok &= write_file(dir, "iso", iso, sizeof(iso));
+    ok &= write_file(dir, "gone", gone, sizeof(gone));
     return ok;
 }
 

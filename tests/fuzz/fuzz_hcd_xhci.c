@@ -1244,6 +1244,9 @@ static void shape_controller(void) {
     } else if (id == 0xff) {
         vendor = next16();
         device = next16();
+    } else if (id == 0xfe) {
+        // Gone before it starts: every register reads as all ones.
+        emu->gone = true;
     }
     put16(&emu->pci[0], vendor);
     put16(&emu->pci[2], device);
