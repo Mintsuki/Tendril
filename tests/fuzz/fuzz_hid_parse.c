@@ -77,6 +77,15 @@ static void use_fields(
         (void)tendril_hid_find(rd, (int)(odd % 4), usage + odd, NULL);
         (void)tendril_hid_array_usage(f, (int32_t)usage);
         (void)tendril_hid_report_size(rd, (int)(odd % 4), (uint8_t)(f->report_id + odd));
+        // The field as an embedder may make one, its usages a range, which may
+        // run the wrong way.
+        struct tendril_hid_field g = *f;
+        g.usages = NULL;
+        g.num_usages = 0;
+        g.usage_min = f->usage_max + odd;
+        g.usage_max = f->usage_min;
+        (void)tendril_hid_field_usage(&g, past);
+        (void)tendril_hid_array_usage(&g, (int32_t)((uint32_t)odd * 0x01010101));
     }
 }
 
