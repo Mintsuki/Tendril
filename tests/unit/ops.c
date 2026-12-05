@@ -274,31 +274,41 @@ static void alt_changing(void) {
     fake_hc_remove(hc);
 }
 
-// The device goes as the controller sets the new setting's endpoints up: the
+// The device goes as the controller sets the new setting's endpoints up, or as
+// it goes back to the old one's after SET_INTERFACE failed: either way, the
 // interface lists the endpoints the controller has open, for the teardown to
 // close.
 static void alt_gone(void) {
-    struct tendril_hc *hc = start();
-    struct tendril_interface *intf = interface0(hc);
-    struct tendril_device *dev = device(hc);
-    struct op op = { false, 0 };
-    if (intf == NULL || dev == NULL) {
-        return;
+    for (size_t back = 0; back < 2; back++) {
+        struct tendril_hc *hc = start();
+        struct tendril_interface *intf = interface0(hc);
+        struct tendril_device *dev = device(hc);
+        struct op op = { false, 0 };
+        if (intf == NULL || dev == NULL) {
+            return;
+        }
+        CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == 0);
+        tendril_device_ref(dev);
+        struct model_rule *r = rule(&loop.device, INTF_OUT, TENDRIL_REQ_SET_INTERFACE, 0, 1, 0);
+        r->status = TENDRIL_ERR_STALL;
+        CHECK(tendril_interface_set_alt(intf, back != 0 ? 0 : 1, op_done, &op) == TENDRIL_OK);
+        if (back != 0) {
+            CHECK(fake_hc_run_until(hc, rule_seen, r, 1000));
+        }
+        tendril_device_disconnect(dev);
+        CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_NO_DEVICE);
+        size_t n = tendril_interface_num_endpoints(intf);
+        CHECK(n == 3);
+        for (size_t i = 0; i < n; i++) {
+            CHECK(tendril_interface_endpoint(intf, i)->open);
+        }
+        fake_hc_plug(hc, 1, NULL);
+        fake_hc_run(hc, 100);
+        tendril_device_unref(dev);
+        model_rules_clear();
+        loop.device.intercept = NULL;
+        fake_hc_remove(hc);
     }
-    CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == TENDRIL_OK);
-    tendril_device_ref(dev);
-    CHECK(tendril_interface_set_alt(intf, 1, op_done, &op) == TENDRIL_OK);
-    tendril_device_disconnect(dev);
-    CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_NO_DEVICE);
-    size_t n = tendril_interface_num_endpoints(intf);
-    CHECK(n == 3);
-    for (size_t i = 0; i < n; i++) {
-        CHECK(tendril_interface_endpoint(intf, i)->open);
-    }
-    fake_hc_plug(hc, 1, NULL);
-    fake_hc_run(hc, 100);
-    tendril_device_unref(dev);
-    fake_hc_remove(hc);
 }
 
 // SET_INTERFACE refused: by a device of one setting, which may; by one of
