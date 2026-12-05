@@ -799,7 +799,7 @@ static bool cmd_queue(
     uint32_t status,
     uint32_t control
 ) {
-    struct xhci_dev *xd = cmd->dev != NULL ? cmd->dev->hcd : NULL;
+    struct xhci_dev *xd = cmd->dev->hcd;
     if (hc->dead || (xd != NULL && xd->disabling)) {
         return false;
     }
