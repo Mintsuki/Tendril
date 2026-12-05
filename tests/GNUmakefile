@@ -165,10 +165,10 @@ $(OUT)/%.o: %.c GNUmakefile
 	mkdir -p "$(dir $@)"
 	$(CC) $(TEST_CFLAGS) $(CPPFLAGS) -c $< -o $@
 
-# Link rules for the unit tests, those of the controller drivers over the
-# emulators first, as GNU make before 3.82 takes the first pattern that matches
-# rather than the most specific, the fuzzers, their replayers, and the seed
-# maker.
+# Link rules for the unit tests, the fuzzers, and their replayers, those of the
+# controller drivers over the emulators first, as GNU make before 3.82 takes
+# the first pattern that matches rather than the most specific, and for the
+# seed maker.
 $(OUT)/bin/hcd_%: $(OUT)/unit/hcd_%.o $(HCD_HOST_OBJ) $(FULL_LIB_OBJ)
 	mkdir -p "$(dir $@)"
 	$(CC) $(LDFLAGS) $^ -o $@
@@ -177,9 +177,17 @@ $(OUT)/bin/%: $(OUT)/unit/%.o $(HOST_OBJ) $(LIB_OBJ)
 	mkdir -p "$(dir $@)"
 	$(CC) $(LDFLAGS) $^ -o $@
 
+$(OUT)/fuzz/bin/fuzz_hcd_%: $(OUT)/fuzz/fuzz_hcd_%.o $(HCD_HOST_OBJ) $(FULL_LIB_OBJ)
+	mkdir -p "$(dir $@)"
+	$(CC) $(LDFLAGS) -fsanitize=fuzzer $^ -o $@
+
 $(OUT)/fuzz/bin/%: $(OUT)/fuzz/%.o $(HOST_OBJ) $(LIB_OBJ)
 	mkdir -p "$(dir $@)"
 	$(CC) $(LDFLAGS) -fsanitize=fuzzer $^ -o $@
+
+$(OUT)/replay/fuzz_hcd_%: $(OUT)/fuzz/fuzz_hcd_%.o $(OUT)/fuzz/replay.o $(HCD_HOST_OBJ) $(FULL_LIB_OBJ)
+	mkdir -p "$(dir $@)"
+	$(CC) $(LDFLAGS) $^ -o $@
 
 $(OUT)/replay/%: $(OUT)/fuzz/%.o $(OUT)/fuzz/replay.o $(HOST_OBJ) $(LIB_OBJ)
 	mkdir -p "$(dir $@)"
