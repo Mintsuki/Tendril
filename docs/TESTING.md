@@ -20,9 +20,11 @@ make -j8 coverage # line coverage of src/, in build/cov/
 make clean
 ```
 
-The builds run as many jobs as make is given, and `make fuzz` runs each
-fuzzer in as many processes, logging to `build/fuzz-logs/` where there are
-several.
+The builds, the unit tests, and the replays run as many jobs at once as make
+is given, and `make fuzz` runs each fuzzer in as many processes, logging to
+`build/fuzz-logs/` where there are several. Each unit test keeps its output in
+`build/<variant>/logs/<test>.log`, which `make check` prints for the tests that
+fail once all have ended.
 
 `make check` builds three variants of everything, each in a directory of its
 own under `build/`: `asan-ubsan-clang` and `asan-ubsan-gcc`, with

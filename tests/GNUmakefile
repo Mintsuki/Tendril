@@ -2,7 +2,8 @@
 # controller, and the controller drivers over emulated controllers (the
 # unit/hcd_*.c tests), with sanitisers, fuzzers, and coverage.
 #
-#   make -jN check    unit tests under ASan and UBSan (Clang and GCC) and MSan
+#   make -jN check    unit tests under ASan and UBSan (Clang and GCC) and MSan,
+#                     N at once
 #   make -jN fuzz     every fuzzer for FUZZ_SECONDS, in N processes each
 #   make -jN replay   the fuzzers' corpora replayed under the sanitisers, in N
 #                     processes
@@ -65,7 +66,9 @@ override PARALLELISM = $(or $(call JOBS_IN,'$(call SHESCAPE,$(MAKEFLAGS))'),$(ca
 override REPLAY = find $(BUILD)/seeds/$(2) $(BUILD)/corpus/$(2) -type f 2>/dev/null \
     | $(3) xargs -P $(PARALLELISM) -n 100 $(RUN) $(1) >/dev/null
 
-# Internal compiler and flags of each variant.
+# Internal compiler and flags of each variant, and the environment its unit
+# tests run in.
+override UNIT_ENV :=
 override SANITISE := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 ifeq ($(VARIANT),asan-ubsan-clang)
     override CC := clang
@@ -87,6 +90,7 @@ endif
 ifeq ($(VARIANT),cov)
     override CC := clang
     override VARIANT_FLAGS := -O0 -g -fprofile-instr-generate -fcoverage-mapping
+    override UNIT_ENV = LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-$*-%p.profraw
 endif
 ifeq ($(VARIANT),fuzz)
     override CC := clang
@@ -204,15 +208,32 @@ seeds:
 	mkdir -p $(addprefix $(BUILD)/seeds/,$(FUZZERS))
 	$(RUN) $(BUILD)/asan-ubsan-clang/seeds $(BUILD)/seeds
 
-# Runs every unit test of a variant, and fails if any of them did.
+# Runs every unit test of a variant, as many at once as make has jobs, and
+# fails if any of them did. Each keeps its output in $(OUT)/logs/ and prints
+# one line as it ends, so that none interleave: the logs of those that failed
+# follow once all have ended.
 .PHONY: run-units
-run-units: units
+run-units: $(addprefix run-unit-,$(UNITS))
 	@failed=; \
 	for t in $(UNITS); do \
-		echo "== $(VARIANT) $$t"; \
-		$(RUN) $(OUT)/bin/$$t || { echo "FAIL $(VARIANT) $$t"; failed="$$failed $$t"; }; \
+		if [ -e $(OUT)/logs/$$t.failed ]; then \
+			echo "== $(OUT)/logs/$$t.log"; \
+			cat $(OUT)/logs/$$t.log; \
+			failed="$$failed $$t"; \
+		fi; \
 	done; \
 	test -z "$$failed" || { echo "FAIL $(VARIANT):$$failed"; exit 1; }
+
+.PHONY: $(addprefix run-unit-,$(UNITS))
+$(addprefix run-unit-,$(UNITS)): run-unit-%: $(OUT)/bin/%
+	@mkdir -p $(OUT)/logs; \
+	rm -f $(OUT)/logs/$*.failed; \
+	if $(UNIT_ENV) $(RUN) $< > $(OUT)/logs/$*.log 2>&1; then \
+		echo "PASS $(VARIANT) $*"; \
+	else \
+		touch $(OUT)/logs/$*.failed; \
+		echo "FAIL $(VARIANT) $*"; \
+	fi
 
 .PHONY: check
 check:
@@ -255,10 +276,8 @@ replay: seeds
 .PHONY: coverage
 coverage: seeds
 	rm -rf $(BUILD)/cov/prof
-	$(MAKE) VARIANT=cov units replayers
-	@printf '%s\n' $(UNITS) | xargs -P $(PARALLELISM) -I {} sh -c \
-		'LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-{}-%p.profraw $(RUN) $(BUILD)/cov/bin/{} >/dev/null \
-			|| echo "FAIL cov {}"'
+	$(MAKE) VARIANT=cov replayers
+	-$(MAKE) VARIANT=cov run-units
 	@for f in $(FUZZERS); do \
 		$(call REPLAY,$(BUILD)/cov/replay/$$f,$$f,LLVM_PROFILE_FILE=$(BUILD)/cov/prof/fuzz-$$f-%p.profraw) \
 			|| echo "FAIL cov $$f"; \
