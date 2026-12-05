@@ -1397,13 +1397,16 @@ static const uint8_t stream_config[] = {
 static const uint8_t *const stream_configs[] = { stream_config };
 
 // A SuperSpeedPlus configuration with an isochronous endpoint whose bytes per
-// interval are in its SuperSpeedPlus companion.
+// interval are in its SuperSpeedPlus companion, and a bulk endpoint that asks
+// for more streams than there may be.
 static const uint8_t ssp_config[] = {
-    9, TENDRIL_DT_CONFIGURATION, 39, 0, 1, 1, 0, 0x80, 50,
-    9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_VENDOR, 0, 0, 0,
+    9, TENDRIL_DT_CONFIGURATION, 52, 0, 1, 1, 0, 0x80, 50,
+    9, TENDRIL_DT_INTERFACE, 0, 0, 2, TENDRIL_CLASS_VENDOR, 0, 0, 0,
     7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 0x00, 0x04, 1,
     6, TENDRIL_DT_SS_ENDPOINT_COMPANION, 15, 0x80, 0, 0,
-    8, TENDRIL_DT_SSP_ISO_ENDPOINT_COMPANION, 0, 0, 0x00, 0x00, 0x01, 0x00
+    8, TENDRIL_DT_SSP_ISO_ENDPOINT_COMPANION, 0, 0, 0x00, 0x00, 0x01, 0x00,
+    7, TENDRIL_DT_ENDPOINT, 0x02, TENDRIL_ENDPOINT_XFER_BULK, 0x00, 0x04, 0,
+    6, TENDRIL_DT_SS_ENDPOINT_COMPANION, 15, 0x1f, 0, 0
 };
 
 static const uint8_t *const ssp_configs[] = { ssp_config };
