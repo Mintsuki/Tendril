@@ -854,6 +854,96 @@ static void rearm_scope(void) {
     fake_hc_remove(hc);
 }
 
+// A USB 3 hub, its SuperSpeed half on root port 1 and its USB 2.0 half on root
+// port 2, each with a hub of its kind behind its port 1, and the SuperSpeed
+// half with another behind its port 4. A device given up on behind the
+// SuperSpeed half's port 3 comes up behind the USB 2.0 half's: gone from
+// there, its SuperSpeed port goes back to Rx.Detect, while one gone from
+// behind the USB 2.0 hub one down leaves it, the SuperSpeed hubs one down not
+// being at that hub's place.
+static struct model_hub usb2_half;
+static struct model_hub ss_below;
+static struct model_hub ss_aside;
+static struct model_hub usb2_below;
+
+static void usb3_hub(void) {
+    struct tendril_hc *hc = add(NULL);
+    if (hc == NULL) {
+        return;
+    }
+    model_hub_init(&hub, 4, TENDRIL_SPEED_SUPER);
+    model_hub_init(&usb2_half, 4, TENDRIL_SPEED_HIGH);
+    model_hub_init(&ss_below, 2, TENDRIL_SPEED_SUPER);
+    model_hub_init(&ss_aside, 2, TENDRIL_SPEED_SUPER);
+    model_hub_init(&usb2_below, 2, TENDRIL_SPEED_HIGH);
+    model_hub_plug(&hub, 1, &ss_below.device);
+    model_hub_plug(&hub, 4, &ss_aside.device);
+    model_hub_plug(&usb2_half, 1, &usb2_below.device);
+    fake_hc_plug(hc, 1, &hub.device);
+    fake_hc_plug(hc, 2, &usb2_half.device);
+    CHECK(fake_hc_settle(hc, 20000));
+    fake_hc_fail_op(FAKE_HC_OP_DEVICE_INIT, 1, 3, TENDRIL_ERR_IO, false);
+    model_hub_plug(&hub, 3, &g.device);
+    fake_hc_run(hc, 3000);
+    CHECK(hub.ports[2].link == TENDRIL_SS_LINK_DISABLED);
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    model_hub_plug(&usb2_below, 1, &loop.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    model_hub_plug(&usb2_below, 1, NULL);
+    fake_hc_run(hc, 1000);
+    CHECK(hub.ports[2].link == TENDRIL_SS_LINK_DISABLED);
+    model_hub_plug(&usb2_half, 3, &loop.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    model_hub_plug(&usb2_half, 3, NULL);
+    fake_hc_run(hc, 1000);
+    CHECK(fake_hc_settle(hc, 10000));
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    CHECK(h != NULL && tendril_device_child(h, 3) != NULL);
+    fake_hc_remove(hc);
+}
+
+// SET_ISOCH_DELAY that the controller will not send at enumeration, then held
+// as the controller fails, after a reset and at enumeration: the device is
+// enumerated again, the reset fails, and so does that enumeration.
+static bool isoch_delay_held(void *ctx) {
+    (void)ctx;
+    return model_rules[0].seen != 0;
+}
+
+static void isoch_delay_failures(void) {
+    struct tendril_hc *hc = add(NULL);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_fail_op(FAKE_HC_OP_SUBMIT, 4, 1, TENDRIL_ERR_IO, false);
+    fake_hc_plug(hc, 1, &g.device);
+    CHECK(attached(hc) && glue_logged("SET_ISOCH_DELAY failed"));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        struct model_rule *r = &model_rules[0];
+        r->type = TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_DEVICE;
+        r->request = TENDRIL_REQ_SET_ISOCH_DELAY;
+        r->value = -1;
+        r->index = -1;
+        r->count = SIZE_MAX;
+        r->status = MODEL_PENDING;
+        g.device.intercept = model_rules_intercept;
+        struct op op = { false, 0 };
+        CHECK(tendril_device_reset(dev, op_done, &op) == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, isoch_delay_held, NULL, 5000));
+        fake_hc_fail(hc);
+        CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_NO_DEVICE);
+        r->seen = 0;
+        CHECK(fake_hc_run_until(hc, isoch_delay_held, NULL, 5000));
+        fake_hc_fail(hc);
+        fake_hc_run(hc, 100);
+        model_rules_clear();
+        g.device.intercept = NULL;
+        CHECK(attached(hc));
+    }
+    fake_hc_remove(hc);
+}
+
 // A SuperSpeed device is told its isochronous delay as it is enumerated, and
 // again after a reset: a link's for each hop, and each hub's wHubDelay (USB
 // 3.2 revision 1.1, 9.4.11).
@@ -1020,6 +1110,8 @@ static const struct check_case cases[] = {
     { "given_up", given_up },
     { "failures_apart", failures_apart },
     { "rearm_scope", rearm_scope },
+    { "usb3_hub", usb3_hub },
+    { "isoch_delay_failures", isoch_delay_failures },
     { "ss_hub", ss_hub },
     { "ss_hub_limits", ss_hub_limits },
     { "power", power }
