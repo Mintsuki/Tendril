@@ -3744,7 +3744,9 @@ static int submit_isoc(struct tendril_hc *hc, struct xhci_ep *xep, struct tendri
 
 static int xhci_submit(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     struct xhci_ep *xep = xep_of(xfer->endpoint);
-    if (xep == NULL) {
+    // A device not yet given a slot has no endpoint to run a transfer on, and
+    // its memory goes without waiting for commands about it.
+    if (xep == NULL || xdev(xep->dev)->slot == 0) {
         return TENDRIL_ERR_INVALID;
     }
     struct xhci_ring *ring = &xep->ring;

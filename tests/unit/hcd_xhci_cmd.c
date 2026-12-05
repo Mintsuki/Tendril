@@ -482,6 +482,36 @@ static void dead_halts_first(void) {
     done(0);
 }
 
+static bool slot_asked(void *ctx) {
+    (void)ctx;
+    return emu.commands[EMU_XHCI_ENABLE_SLOT] != 0;
+}
+
+// A transfer on endpoint 0 of a device whose Enable Slot has yet to complete,
+// which has no slot to run it on.
+static void transfer_before_slot(void) {
+    emu_xhci_init(&emu, 2, 2);
+    if (add()) {
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_ENABLE_SLOT, 0, EMU_XHCI_HANG);
+        model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+        emu_xhci_plug(&emu, 1, &loop.device);
+        CHECK(emu_xhci_run_until(&emu, slot_asked, NULL, 2000));
+        struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+        CHECK(dev != NULL);
+        if (dev != NULL) {
+            uint8_t buf[18];
+            struct tendril_transfer xfer;
+            prepare(&xfer, tendril_device_ep0(dev), buf, sizeof(buf));
+            xfer.setup.request_type = TENDRIL_DIR_IN;
+            xfer.setup.request = TENDRIL_REQ_GET_DESCRIPTOR;
+            xfer.setup.value = tendril_le16(TENDRIL_DT_DEVICE << 8);
+            xfer.setup.length = tendril_le16(sizeof(buf));
+            CHECK(tendril_transfer_submit(&xfer) == TENDRIL_ERR_INVALID);
+        }
+    }
+    done(0);
+}
+
 // Rings full
 
 #define BIG_DEVICES 9
@@ -1046,6 +1076,7 @@ static const struct check_case cases[] = {
     { "cmd_abort", cmd_abort },
     { "abort_64bit", abort_64bit },
     { "dead_halts_first", dead_halts_first },
+    { "transfer_before_slot", transfer_before_slot },
     { "cmd_dead", cmd_dead },
     { "cmd_ring_full", cmd_ring_full },
     { "event_ring_full", event_ring_full },
