@@ -1097,8 +1097,17 @@ static void refusing_disconnect(struct tendril_interface *intf) {
     (void)intf;
 }
 
+// Set to have the refusing driver take the hub away, and poll, before it
+// refuses.
+static bool refusing_unplugs;
+
 static bool refusing_suspend(struct tendril_interface *intf) {
-    (void)intf;
+    if (refusing_unplugs) {
+        refusing_unplugs = false;
+        struct tendril_hc *hc = tendril_device_hc(tendril_interface_device(intf));
+        fake_hc_plug(hc, 1, NULL);
+        (void)tendril_hc_poll(hc);
+    }
     return false;
 }
 
@@ -1135,6 +1144,142 @@ static void suspend_refused(void) {
     fake_hc_remove(hc);
 }
 
+// The same hub taken away as the driver is asked: it is left stopped, not
+// taken up again.
+static void refused_gone(void) {
+    tendril_driver_register(&refusing);
+    model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
+    hub.configs[0] = hub_function_config;
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    if (CHECK(h != NULL)) {
+        struct op op = { false, 0 };
+        tendril_device_ref(h);
+        refusing_unplugs = true;
+        CHECK(tendril_device_suspend(h, false, op_done, &op) == TENDRIL_ERR_BUSY);
+        CHECK(!refusing_unplugs && tendril_device_gone(h) && !h->hub->suspended);
+        tendril_device_unref(h);
+    }
+    fake_hc_remove(hc);
+}
+
+// A device behind the translator whose transfer fails as its hub is being
+// taken away, seen from within the driver of the device before it on the hub:
+// there is no translator left to clear, and the device's transfers wait for
+// nothing.
+static bool nested_polls;
+
+static bool nested_probe(struct tendril_interface *intf) {
+    struct tendril_device *dev = tendril_interface_device(intf);
+    return tendril_interface_descriptor(intf)->interface_class == TENDRIL_CLASS_VENDOR
+        && tendril_device_speed(dev) == TENDRIL_SPEED_FULL
+        && tendril_device_parent(dev) != NULL;
+}
+
+static void nested_disconnect(struct tendril_interface *intf) {
+    if (nested_polls) {
+        nested_polls = false;
+        fake_hc_absent_silent(false);
+        (void)tendril_hc_poll(tendril_device_hc(tendril_interface_device(intf)));
+    }
+}
+
+static struct tendril_driver nested = {
+    .name = "nested",
+    .probe = nested_probe,
+    .disconnect = nested_disconnect
+};
+
+static uint8_t nested_buf[64];
+static struct tendril_transfer nested_xfer;
+static int nested_status;
+
+static void nested_done(struct tendril_transfer *xfer) {
+    nested_status = xfer->status;
+}
+
+static void tt_hub_going(void) {
+    tendril_driver_register(&nested);
+    model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
+    model_loop_init(&loop, TENDRIL_SPEED_FULL);
+    model_loop_init(&slow, TENDRIL_SPEED_FULL);
+    model_hub_plug(&hub, 1, &loop.device);
+    model_hub_plug(&hub, 2, &slow.device);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &hub.device);
+    CHECK(fake_hc_settle(hc, 10000));
+    struct tendril_device *dev = child(hc);
+    struct op op = { false, 0 };
+    if (CHECK(dev != NULL)) {
+        // Configuration 2: bulk IN 0x81 alone.
+        CHECK(finish(hc, &op, tendril_device_set_configuration(dev, 2, op_done, &op)) == 0);
+        struct tendril_interface *intf = tendril_device_find_interface(dev, 0);
+        struct tendril_endpoint *ep = intf != NULL ? tendril_interface_endpoint(intf, 0) : NULL;
+        if (CHECK(ep != NULL)) {
+            tendril_transfer_init(&nested_xfer, ep);
+            nested_xfer.buffer = nested_buf;
+            nested_xfer.length = sizeof(nested_buf);
+            nested_xfer.callback = nested_done;
+            nested_status = -1;
+            CHECK(tendril_transfer_submit(&nested_xfer) == TENDRIL_OK);
+            fake_hc_run(hc, 10);
+            fake_hc_absent_silent(true);
+            nested_polls = true;
+            fake_hc_plug(hc, 1, NULL);
+            fake_hc_run(hc, 500);
+            CHECK(!nested_polls && nested_status == TENDRIL_ERR_IO);
+        }
+    }
+    fake_hc_remove(hc);
+}
+
+// A reset asked for as the port reads a change that turns out to be the
+// device's going: the port answers that it has no device.
+static void reset_gone(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_device *dev = child(hc);
+    if (CHECK(dev != NULL)) {
+        struct op op = { false, 0 };
+        hub.hold_status = true;
+        model_hub_plug(&hub, 2, NULL);
+        fake_hc_run(hc, 300);
+        CHECK(tendril_device_reset(dev, op_done, &op) == TENDRIL_OK);
+        fake_hc_run(hc, 100);
+        hub.hold_status = false;
+        CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_NO_DEVICE);
+    }
+    fake_hc_remove(hc);
+}
+
+// A hub let go of after its removal while one of its ports still has work
+// queued, as from a callback that runs before it: the work goes with the hub.
+static void freed_with_work(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_device *h = tendril_hc_port_device(hc, 1);
+    if (CHECK(h != NULL)) {
+        tendril_device_ref(h);
+        fake_hc_plug(hc, 1, NULL);
+        fake_hc_run(hc, 500);
+        struct tendril_port *port = &h->hub->ports[0];
+        hc_lock(hc);
+        tendril_port_kick(port);
+        bool queued = list_linked(&port->async.work.node);
+        hc_unlock(hc);
+        CHECK(tendril_device_gone(h) && queued);
+        tendril_device_unref(h);
+        fake_hc_run(hc, 100);
+    }
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "wake_through_hub", wake_through_hub },
     { "suspend_hub", suspend_hub },
@@ -1160,7 +1305,11 @@ static const struct check_case cases[] = {
     { "tt_direction", tt_direction },
     { "tt_hold", tt_hold },
     { "gone_in_setup", gone_in_setup },
-    { "suspend_refused", suspend_refused }
+    { "suspend_refused", suspend_refused },
+    { "refused_gone", refused_gone },
+    { "tt_hub_going", tt_hub_going },
+    { "reset_gone", reset_gone },
+    { "freed_with_work", freed_with_work }
 };
 
 int main(int argc, char **argv) {
