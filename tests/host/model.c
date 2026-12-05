@@ -312,10 +312,6 @@ static int answer_control(
             model->halted = 0;
             return TENDRIL_OK;
         }
-        case TENDRIL_REQ_GET_CONFIGURATION: {
-            *actual = give(data, length, &model->configuration, 1);
-            return TENDRIL_OK;
-        }
         case TENDRIL_REQ_SET_INTERFACE: {
             if (setup->index >= 32 || model->configuration == 0) {
                 return TENDRIL_ERR_STALL;
@@ -323,13 +319,6 @@ static int answer_control(
             model->alts[setup->index] = (uint8_t)setup->value;
             model->halted = 0;
             break;
-        }
-        case TENDRIL_REQ_GET_INTERFACE: {
-            if (setup->index >= 32) {
-                return TENDRIL_ERR_STALL;
-            }
-            *actual = give(data, length, &model->alts[setup->index], 1);
-            return TENDRIL_OK;
         }
         case TENDRIL_REQ_GET_STATUS: {
             uint8_t status[] = { 0, 0 };
@@ -359,7 +348,6 @@ static int answer_control(
             }
             break;
         }
-        case TENDRIL_REQ_SET_SEL:
         case TENDRIL_REQ_SET_ISOCH_DELAY: {
             return TENDRIL_OK;
         }
