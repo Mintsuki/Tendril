@@ -682,7 +682,7 @@ static void disk_read(struct model_msc *m, uint8_t *out, size_t n) {
     size_t off = m->cur.dev_pos % bs;
     while (n != 0) {
         size_t k = smaller(n, bs - off);
-        if (lba < u->store_blocks) {
+        if (u->store != NULL && lba < u->store_blocks) {
             memcpy(out, u->store + (size_t)lba * bs + off, k);
         } else {
             for (size_t i = 0; i < k; i++) {
@@ -696,12 +696,30 @@ static void disk_read(struct model_msc *m, uint8_t *out, size_t n) {
     }
 }
 
+// The blocks kept are made at the first write, holding model_msc_pattern().
+static void make_store(struct model_msc_lun *u, size_t lun) {
+    size_t bs = u->block_size;
+    u->store = malloc(u->store_blocks * bs);
+    if (u->store == NULL) {
+        fprintf(stderr, "model_msc: out of host memory\n");
+        abort();
+    }
+    for (size_t b = 0; b < u->store_blocks; b++) {
+        for (size_t i = 0; i < bs; i++) {
+            u->store[b * bs + i] = model_msc_pattern(lun, b, i);
+        }
+    }
+}
+
 static void disk_write(struct model_msc *m, const uint8_t *in, size_t n) {
     if (n == 0) {
         return;
     }
     struct model_msc_lun *u = &m->luns[m->cur.lun];
     size_t bs = u->block_size;
+    if (u->store == NULL && u->store_blocks != 0) {
+        make_store(u, m->cur.lun);
+    }
     uint64_t lba = m->cur.lba + m->cur.dev_pos / bs;
     size_t off = m->cur.dev_pos % bs;
     while (n != 0) {
@@ -1472,14 +1490,13 @@ static int get_max_lun(struct model_msc *m, uint8_t *data, size_t length, size_t
     return TENDRIL_OK;
 }
 
-static int msc_control(
-    struct model_device *model,
+static int control_answer(
+    struct model_msc *m,
     const struct model_setup *setup,
     uint8_t *data,
     size_t length,
     size_t *actual
 ) {
-    struct model_msc *m = model->ctx;
     uint8_t type = setup->request_type;
     bool in = (type & TENDRIL_DIR_IN) != 0;
     if (type == (TENDRIL_DIR_OUT | TENDRIL_TYPE_STANDARD | TENDRIL_RECIP_INTERFACE)
@@ -1538,15 +1555,30 @@ static int msc_control(
     return TENDRIL_ERR_STALL;
 }
 
-static int msc_transfer(
+static int msc_control(
     struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    struct model_msc *m = model->ctx;
+    int st = control_answer(m, setup, data, length, actual);
+    if (m->hook != NULL && st != MODEL_PENDING) {
+        bool in = (setup->request_type & TENDRIL_DIR_IN) != 0;
+        st = m->hook(m, 0, in, data, length, actual, st);
+    }
+    return st;
+}
+
+static int transfer_answer(
+    struct model_msc *m,
     uint8_t address,
     uint16_t stream,
     uint8_t *data,
     size_t length,
     size_t *actual
 ) {
-    struct model_msc *m = model->ctx;
     if (m->pause) {
         return MODEL_PENDING;
     }
@@ -1565,6 +1597,22 @@ static int msc_transfer(
         return bbb_transfer(m, address, data, length, actual);
     }
     return cbi_transfer(m, address, data, length, actual);
+}
+
+static int msc_transfer(
+    struct model_device *model,
+    uint8_t address,
+    uint16_t stream,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    struct model_msc *m = model->ctx;
+    int st = transfer_answer(m, address, stream, data, length, actual);
+    if (m->hook != NULL && st != MODEL_PENDING) {
+        st = m->hook(m, address, (address & 0x80) != 0, data, length, actual, st);
+    }
+    return st;
 }
 
 static void msc_reset(struct model_device *model) {
@@ -1861,18 +1909,6 @@ void model_msc_lun(
         uint64_t room = MODEL_MSC_STORE / block_size;
         u->store_blocks = (size_t)(blocks < room ? blocks : room);
     }
-    if (u->store_blocks != 0) {
-        u->store = malloc(u->store_blocks * block_size);
-        if (u->store == NULL) {
-            fprintf(stderr, "model_msc: out of host memory\n");
-            abort();
-        }
-        for (size_t b = 0; b < u->store_blocks; b++) {
-            for (size_t i = 0; i < block_size; i++) {
-                u->store[b * block_size + i] = model_msc_pattern(lun, b, i);
-            }
-        }
-    }
     if (lun >= msc->num_luns) {
         msc->num_luns = lun + 1;
     }
@@ -1910,7 +1946,7 @@ uint8_t model_msc_pattern(size_t lun, uint64_t lba, size_t offset) {
 
 uint8_t model_msc_byte(struct model_msc *msc, size_t lun, uint64_t lba, size_t offset) {
     struct model_msc_lun *u = &msc->luns[lun];
-    if (lba < u->store_blocks) {
+    if (u->store != NULL && lba < u->store_blocks) {
         return u->store[(size_t)lba * u->block_size + offset];
     }
     return model_msc_pattern(lun, lba, offset);

@@ -102,6 +102,16 @@ promise a caller is checked: each `done` once, from within
 nothing called after it, the calls refused that must be, and what the
 accessors give and the callbacks receive.
 
+`fuzz_msc` describes a mass storage device of the mass storage model from its
+input: its transport, speed, interface, quirks (through a row of the quirk
+table its IDs match), logical units, and faults. It then runs the operations
+the input lists, the embedder's calls with the input's arguments among them,
+some from within the driver's callbacks, while the rest of the input changes
+the model's answers: stalled, failed, held, cut short, or replaced. Requests
+must complete once each, in order, before their unit detaches, a read that
+nothing disturbed must give the device's data, and everything must again have
+been given back.
+
 The seeds come from the models: `make seeds` runs each through the same
 three seconds with its answers recorded in the stream's format, so that each
 seed takes its device as far as the model does. A seed that a stream replays

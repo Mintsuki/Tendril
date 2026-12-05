@@ -319,6 +319,19 @@ struct model_msc {
     bool pause;
     // The power that configurations 1 and 2 draw, in units of 2 mA.
     uint8_t max_power[2];
+    // Sees each answer the model gives to a transfer on an endpoint but
+    // endpoint 0, and to a class or vendor request, at `address` 0, but for
+    // MODEL_PENDING, and gives the status to answer with instead: it may
+    // change the IN data, up to `length`, and *actual.
+    int (*hook)(
+        struct model_msc *msc,
+        uint8_t address,
+        bool in,
+        uint8_t *data,
+        size_t length,
+        size_t *actual,
+        int status
+    );
     struct model_msc_fault faults[MODEL_MSC_FAULTS];
     size_t num_faults;
     // Private to the model.

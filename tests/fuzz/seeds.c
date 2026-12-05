@@ -247,6 +247,116 @@ static bool class_seeds(const char *dir) {
     return ok;
 }
 
+// An input for fuzz_msc, whose layout it gives: a disk of 64 blocks of 512
+// bytes, its medium present, with `quirks` and `faults`, put through `script`,
+// and every fourth answer changed where `changes`.
+static bool msc_fuzz_seed(
+    const char *dir,
+    const char *name,
+    uint8_t device,
+    uint32_t quirks,
+    const uint8_t *faults,
+    size_t num_faults,
+    const uint8_t *script,
+    size_t script_size,
+    uint8_t reactions,
+    bool changes
+) {
+    // From the interface override to the unit's flags.
+    static const uint8_t middle[] = {
+        0, 0, 0, 0, 0, 0, 0x05, 0x80, 36, 18, 0, 0, 0, 0, 0
+    };
+    uint8_t in[512];
+    size_t n = 0;
+    in[n++] = device;
+    in[n++] = (uint8_t)quirks;
+    in[n++] = (uint8_t)(quirks >> 8);
+    in[n++] = (uint8_t)(quirks >> 16);
+    memcpy(in + n, middle, sizeof(middle));
+    n += sizeof(middle);
+    in[n++] = (uint8_t)num_faults;
+    for (size_t i = 0; i < num_faults * 8; i++) {
+        in[n++] = faults[i];
+    }
+    in[n++] = 0;
+    in[n++] = reactions;
+    in[n++] = (uint8_t)script_size;
+    in[n++] = (uint8_t)(script_size >> 8);
+    memcpy(in + n, script, script_size);
+    n += script_size;
+    // Stalled, failed, held, and cut short in turn.
+    for (size_t k = 0; changes && k < 64; k++) {
+        in[n++] = (uint8_t)(k % 4 == 3 ? 4 + k / 4 % 4 : 0);
+    }
+    return write_file(dir, name, in, n);
+}
+
+// A disk on each transport and speed, with the operations run from the
+// callbacks, with its answers changed, with each quirk, and with reads that
+// meet a unit becoming ready, one that wants START STOP UNIT, and, over UAS
+// with streams, a full task set.
+static bool msc_fuzz_seeds(const char *dir) {
+    // Requests, a command, a medium check, and the busy hooks.
+    static const uint8_t script[] = {
+        0, 255, 1, 0, 0, 5, 2, 0, 0, 5, 3, 0, 5, 0, 6, 0x12, 0, 0, 0, 36, 0, 1, 36, 6, 0, 0, 0,
+        255, 19, 0, 21, 200
+    };
+    // Four reads at once.
+    static const uint8_t reads[] = {
+        0, 255, 1, 0, 0, 5, 1, 0, 0x0e, 5, 1, 0, 0x16, 5, 1, 0, 0x1e, 5, 0, 255
+    };
+    // Faults of the first READ (10): NOT READY, becoming ready; NOT READY,
+    // START STOP UNIT wanted; and, of the second, TASK SET FULL.
+    static const uint8_t faults[][8] = {
+        { 0, 7, 0, 1, 0x02, 0x01, 0x04, 0 },
+        { 0, 7, 0, 1, 0x02, 0x02, 0x04, 0 },
+        { 1, 7, 1, 1, 0x00, 0x28, 0x00, 0 }
+    };
+    static const struct {
+        const char *name;
+        uint8_t device;
+        uint8_t reactions;
+        bool changes;
+    } disks[] = {
+        { "bbb", 0x04, 0, false },
+        { "bbb-super", 0x08, 0, false },
+        { "cbi", 0x01, 0, false },
+        { "cb", 0x02, 0, false },
+        { "uas", 0x07, 0, false },
+        { "uas-streams", 0x0b, 0, false },
+        { "bbb-reacting", 0x04, 0x1f, false },
+        { "bbb-changed", 0x04, 0, true }
+    };
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(disks) / sizeof(disks[0]); i++) {
+        ok &= msc_fuzz_seed(
+            dir, disks[i].name, disks[i].device, 0, NULL, 0, script, sizeof(script),
+            disks[i].reactions, disks[i].changes
+        );
+    }
+    for (size_t q = 0; q < 21; q++) {
+        char name[16];
+        snprintf(name, sizeof(name), "quirk-%zu", q);
+        ok &= msc_fuzz_seed(
+            dir, name, 0x04, (uint32_t)1 << q, NULL, 0, script, sizeof(script), 0, false
+        );
+    }
+    static const struct {
+        const char *name;
+        uint8_t device;
+    } faulty[] = {
+        { "becoming-ready", 0x04 },
+        { "start-wanted", 0x04 },
+        { "task-set-full", 0x0b }
+    };
+    for (size_t i = 0; i < sizeof(faulty) / sizeof(faulty[0]); i++) {
+        ok &= msc_fuzz_seed(
+            dir, faulty[i].name, faulty[i].device, 0, faults[i], 1, reads, sizeof(reads), 0, false
+        );
+    }
+    return ok;
+}
+
 static bool parse_seeds(const char *dir) {
     bool ok = write_file(dir, "keyboard", model_hid_keyboard_desc, model_hid_keyboard_desc_size);
     ok &= write_file(dir, "mouse", model_hid_mouse_desc, model_hid_mouse_desc_size);
@@ -311,5 +421,7 @@ int main(int argc, char **argv) {
     ok &= ops_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_comm", argv[1]);
     ok &= comm_script_seeds(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_msc", argv[1]);
+    ok &= msc_fuzz_seeds(dir);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
