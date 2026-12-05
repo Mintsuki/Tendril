@@ -291,6 +291,10 @@ bool emu_ohci_wake(struct emu_ohci *emu, uint8_t port);
 void emu_ohci_fail(struct emu_ohci *emu);
 // The controller loses power and comes back as a hardware reset leaves it.
 void emu_ohci_power_loss(struct emu_ohci *emu);
+// While `*lawful` is false, the controller was led to break the specification,
+// which may take it past the driver's memory: an access there reads zeros and
+// writes nothing, rather than stop the run. NULL for always lawful.
+void emu_ohci_lawful(const bool *lawful);
 // Adds a fault for transactions to come (see struct emu_ohci_injection).
 void emu_ohci_inject(
     struct emu_ohci *emu,

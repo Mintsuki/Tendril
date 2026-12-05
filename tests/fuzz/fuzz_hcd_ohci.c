@@ -1219,6 +1219,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     w.plan_head = 0;
     w.plan_count = 0;
     w.lawful = true;
+    emu_ohci_lawful(&w.lawful);
     w.wrong_hcca = 0;
     struct tendril_hc_config config = { 0 };
     hardware(&in, &config);

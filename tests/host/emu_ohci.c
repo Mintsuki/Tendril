@@ -158,10 +158,22 @@
 
 // Memory, by bus address
 
+// See emu_ohci_lawful(); and what stands in for memory past the driver's.
+static const bool *lawful_flag;
+static uint8_t stray[4];
+
 // As an IOMMU lets the controller reach it: only within the driver's DMA
 // memory and mappings not yet given back.
 static uint8_t *mem(uint32_t address, size_t size) {
-    return glue_dma_reach("emu_ohci", address, size);
+    if (lawful_flag == NULL || *lawful_flag) {
+        return glue_dma_reach("emu_ohci", address, size);
+    }
+    uint8_t *p = glue_dma_host(address, size);
+    if (p == NULL) {
+        memset(stray, 0, sizeof(stray));
+        return stray;
+    }
+    return p;
 }
 
 static uint32_t load32(uint32_t address) {
@@ -1794,6 +1806,10 @@ void emu_ohci_over_current(struct emu_ohci *emu, uint8_t port, bool on) {
     } else {
         emu->rh_status &= ~RHS_OCI;
     }
+}
+
+void emu_ohci_lawful(const bool *lawful) {
+    lawful_flag = lawful;
 }
 
 void emu_ohci_port_error(struct emu_ohci *emu, uint8_t port) {
