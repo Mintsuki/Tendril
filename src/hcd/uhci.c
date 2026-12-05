@@ -632,11 +632,11 @@ fail:
     return st;
 }
 
-// Rewrites the data toggles from `td` on, after packets queued earlier did not
-// all happen. None of them is skipped: a bulk or interrupt transfer that skips
-// some is retired at once.
+// Rewrites the data toggles from `td` on to the dummy that ends the queue,
+// after packets queued earlier did not all happen. None of them is skipped: a
+// bulk or interrupt transfer that skips some is retired at once.
 static void retoggle(struct uhci_qh *qh, struct uhci_td *td, uint32_t toggle) {
-    for (; td != NULL && td != qh->dummy; td = td->sw_next) {
+    for (; td != qh->dummy; td = td->sw_next) {
         uint32_t token = le(td->token) & ~TOKEN_D;
         td->token = le(token | (toggle != 0 ? TOKEN_D : 0));
         toggle ^= 1;
@@ -852,13 +852,13 @@ static void iso_unlink_td(struct tendril_hc *hc, struct uhci_td *td) {
         u->frame_iso[idx] = td->frame_next;
         u->frame_list[idx] = td->link;
     } else {
-        for (struct uhci_td *p = u->frame_iso[idx]; p != NULL; p = p->frame_next) {
-            if (p->frame_next == td) {
-                p->frame_next = td->frame_next;
-                p->link = td->link;
-                break;
-            }
+        // It is in its frame's chain, behind others.
+        struct uhci_td *p = u->frame_iso[idx];
+        while (p->frame_next != td) {
+            p = p->frame_next;
         }
+        p->frame_next = td->frame_next;
+        p->link = td->link;
     }
     dma_barrier();
 }
@@ -1037,7 +1037,7 @@ static void scan_all(struct tendril_hc *hc) {
 // Queue heads waiting on frames
 
 static void close_done(struct tendril_hc *hc, struct uhci_close *close) {
-    if (close != NULL && --close->remaining == 0) {
+    if (--close->remaining == 0) {
         tendril_async_complete(hc, close->async, close->status);
         tendril_free(close, sizeof(struct uhci_close));
     }
@@ -1221,9 +1221,7 @@ static void close_endpoint(
     struct uhci_qh *qh = hcd;
     qh->closing = true;
     qh->close = close;
-    if (close != NULL) {
-        close->remaining++;
-    }
+    close->remaining++;
     if (qh->linked) {
         unlink_qh(qh);
     }
