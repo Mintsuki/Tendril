@@ -27,17 +27,35 @@
 // Runs a fuzz target over the files given, and the files of the directories
 // given, without libFuzzer: for the sanitiser and coverage builds.
 
+// For sigaction().
+#define _POSIX_C_SOURCE 200809L
+
 #include <dirent.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+// The CPU time an input may take: the slowest take tens of seconds under the
+// sanitisers, so only one that hangs runs out of it.
+#define CPU_LIMIT_S 300
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 static size_t runs;
+// What to say of the input running, should it run out of time.
+static char out_of_time_message[4200];
+
+static void out_of_time(int sig) {
+    (void)sig;
+    (void)write(2, out_of_time_message, strlen(out_of_time_message));
+    abort();
+}
 
 static void run_file(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -59,7 +77,16 @@ static void run_file(const char *path) {
     if (data == NULL) {
         abort();
     }
+    snprintf(
+        out_of_time_message, sizeof(out_of_time_message),
+        "replay: %s ran out of its %d s of CPU time\n",
+        path, CPU_LIMIT_S
+    );
+    struct itimerval limit = { { 0, 0 }, { CPU_LIMIT_S, 0 } };
+    setitimer(ITIMER_PROF, &limit, NULL);
     LLVMFuzzerTestOneInput(data, size);
+    struct itimerval off = { { 0, 0 }, { 0, 0 } };
+    setitimer(ITIMER_PROF, &off, NULL);
     free(data);
     runs++;
 }
@@ -90,6 +117,10 @@ static void run_path(const char *path) {
 }
 
 int main(int argc, char **argv) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(struct sigaction));
+    sa.sa_handler = out_of_time;
+    sigaction(SIGPROF, &sa, NULL);
     for (size_t i = 1; i < (size_t)argc; i++) {
         run_path(argv[i]);
     }

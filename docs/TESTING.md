@@ -45,6 +45,8 @@ every port operation.
 The fuzzers keep what they find in `build/corpus/` and write the inputs that
 crash in `build/`, as libFuzzer names them;
 `build/asan-ubsan-clang/replay/<fuzzer> <file>` replays one without libFuzzer.
+A replay fails at an input that runs for over 300 s of CPU time, taken for a
+hang, and names it.
 
 ## What runs
 
