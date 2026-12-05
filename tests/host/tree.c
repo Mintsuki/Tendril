@@ -118,6 +118,7 @@ struct tree {
     uint64_t ran_ms;
     bool slept;
     bool shifted;
+    bool cancels_hang;
 };
 
 static struct tree t;
@@ -776,7 +777,9 @@ static void fail_op(void) {
 
 static void sleep_wake(void) {
     bool remote = (take() & 1) != 0;
-    if (t.slept) {
+    // A system sleep waits for what it cancels, which a controller that loses
+    // its cancelled transfers never completes.
+    if (t.slept || t.cancels_hang) {
         return;
     }
     t.slept = true;
@@ -839,7 +842,8 @@ static void fake(void) {
             break;
         }
         case 3: {
-            fake_hc_cancel_hangs((value & 1) != 0);
+            t.cancels_hang = (value & 1) != 0;
+            fake_hc_cancel_hangs(t.cancels_hang);
             break;
         }
         default: {
