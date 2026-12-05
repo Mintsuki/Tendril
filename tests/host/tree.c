@@ -751,8 +751,10 @@ static void look(void) {
         broken("a PCI controller of no type");
     }
     (void)tendril_pci_hc_quirks(code, (uint16_t)(j << 8 | k), (uint16_t)(k << 8 | b));
-    if ((tendril_hc_port_device(t.hc, i) != NULL && (i == 0 || i > 2))
-     || tendril_hc_num_ports(t.hc) != 2
+    // A controller that failed to restart is left without its ports.
+    size_t ports = tendril_hc_num_ports(t.hc);
+    if ((tendril_hc_port_device(t.hc, i) != NULL && (i == 0 || i > ports))
+     || (ports != 2 && (ports != 0 || !t.hc->dead))
      || tendril_hc_type(t.hc) != TENDRIL_HC_XHCI) {
         broken("the controller is not as added");
     }
