@@ -1449,6 +1449,16 @@ static void ncm_setup(void) {
     fake_hc_run(hc, 20);
     CHECK(seen.frames == 1 && seen.lens[0] == 9004);
     finish(hc);
+    // As long where the NTBs the function takes leave room for shorter ones.
+    model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
+    model.max_datagram = 9000;
+    model.ntb.out_max = 2048;
+    model_net_receive(&model, frame, 9004, 0);
+    hc = start(&model);
+    fake_hc_run(hc, 20);
+    CHECK(seen.net != NULL && tendril_net_max_frame(seen.net) == 2014);
+    CHECK(seen.frames == 1 && seen.lens[0] == 9004);
+    finish(hc);
     model_net_init(&model, MODEL_NET_NCM, 0, HIGH);
     struct model_net_fault one = {
         MODEL_NET_ON_REQUEST, MODEL_NET_GET_MAX_DATAGRAM, 0, MODEL_NET_FAULT_SHORT, 1, 0, 0

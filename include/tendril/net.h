@@ -68,7 +68,9 @@ struct tendril_net_callbacks {
     // second, 0 if unknown.
     void (*link)(struct tendril_net *net, bool up, uint32_t rx_bps, uint32_t tx_bps);
     // A received frame, valid only during the call. Over ECM and NCM, a frame
-    // may be 4 bytes, an 802.1Q tag, longer than tendril_net_max_frame().
+    // may be 4 bytes, an 802.1Q tag, longer than tendril_net_max_frame(), and
+    // over NCM, where the blocks the function takes leave too little room for
+    // its own largest frame, as long as that and a tag: 16388 bytes at most.
     void (*receive)(struct tendril_net *net, const uint8_t *frame, size_t len);
 };
 
