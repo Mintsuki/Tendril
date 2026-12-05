@@ -757,6 +757,91 @@ static void iso_cancel(void) {
     done(0);
 }
 
+// An isochronous ring that runs dry, with TDs on it, while it stops or is
+// reset: that stop or reset is left to go on alone.
+static void iso_dry_busy(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x02, TENDRIL_ENDPOINT_XFER_ISOC, 192, 1, 0, 0, 0, 0, 0, 0, 0 }
+    };
+    struct tendril_device *dev = dev_setup(TENDRIL_SPEED_FULL, eps, 1);
+    if (dev != NULL) {
+        struct tendril_endpoint *out = dev_ep(dev, 0x02);
+        uint8_t slot = emu_xhci_slot(&emu, &dev_model.device);
+        uint32_t ev = (uint32_t)EMU_XHCI_TRANSFER_EVENT << 10 | (uint32_t)4 << 16
+                    | (uint32_t)slot << 24;
+        uint32_t underrun = (uint32_t)EMU_XHCI_CC_RING_UNDERRUN << 24;
+        struct tendril_transfer first;
+        struct tendril_transfer second;
+        iso_prepare(&first, out, iso_buf, packets, 2, 192);
+        first.flags = 0;
+        first.start_frame = tendril_hc_frame_number(hc) + 300;
+        iso_prepare(&second, out, iso_buf + 2 * 192, packets + 2, 2, 192);
+        CHECK(tendril_transfer_submit(&first) == TENDRIL_OK);
+        CHECK(tendril_transfer_submit(&second) == TENDRIL_OK);
+        emu_xhci_run(&emu, 5);
+        size_t stops = emu.commands[EMU_XHCI_STOP_ENDPOINT];
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_RUN)->delay = 20 * 1000000;
+        tendril_transfer_cancel(&second);
+        emu_xhci_run(&emu, 5);
+        emu_xhci_post(&emu, 0, underrun, ev);
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &second, 1000));
+        CHECK(emu.commands[EMU_XHCI_STOP_ENDPOINT] == stops + 1);
+        size_t resets = emu.commands[EMU_XHCI_RESET_ENDPOINT];
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_RESET_ENDPOINT, 0, EMU_XHCI_RUN)->delay = 20 * 1000000;
+        emu_xhci_post(&emu, 0, (uint32_t)EMU_XHCI_CC_STALL << 24, ev);
+        emu_xhci_run(&emu, 5);
+        emu_xhci_post(&emu, 0, underrun, ev);
+        emu_xhci_run(&emu, 50);
+        CHECK(emu.commands[EMU_XHCI_RESET_ENDPOINT] == resets + 1);
+        CHECK(emu.commands[EMU_XHCI_STOP_ENDPOINT] == stops + 1);
+        CHECK(!tendril_transfer_done(&first));
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &first, 1000));
+    }
+    done(0);
+}
+
+// Missed Service Errors, and the end of a later TD, that come while the
+// transfer before is cancelled, and a Missed Service Error that names a TRB
+// not on the ring.
+static void iso_missed_cancelled(void) {
+    const struct emu_xhci_dev_ep eps[] = {
+        { 0x02, TENDRIL_ENDPOINT_XFER_ISOC, 192, 1, 0, 0, 0, 0, 0, 0, 0 }
+    };
+    struct tendril_device *dev = dev_setup(TENDRIL_SPEED_FULL, eps, 1);
+    if (dev != NULL) {
+        struct tendril_endpoint *out = dev_ep(dev, 0x02);
+        uint8_t slot = emu_xhci_slot(&emu, &dev_model.device);
+        uint32_t ev = (uint32_t)EMU_XHCI_TRANSFER_EVENT << 10 | (uint32_t)4 << 16
+                    | (uint32_t)slot << 24;
+        uint32_t missed = (uint32_t)EMU_XHCI_CC_MISSED_SERVICE << 24;
+        struct tendril_transfer xfers[3];
+        for (size_t i = 0; i < 3; i++) {
+            iso_prepare(&xfers[i], out, iso_buf + i * 192, packets + i, 1, 192);
+        }
+        xfers[0].flags = 0;
+        xfers[0].start_frame = tendril_hc_frame_number(hc) + 300;
+        for (size_t i = 0; i < 3; i++) {
+            CHECK(tendril_transfer_submit(&xfers[i]) == TENDRIL_OK);
+        }
+        emu_xhci_run(&emu, 5);
+        uint64_t trb = emu.slots[slot].eps[4].ring.deq;
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_RUN)->delay = 50 * 1000000;
+        tendril_transfer_cancel(&xfers[0]);
+        emu_xhci_run(&emu, 2);
+        emu_xhci_post(&emu, 0, missed, ev);
+        emu_xhci_post(&emu, 0, missed, ev);
+        emu_xhci_post(&emu, 0x40, missed, ev);
+        emu_xhci_post(&emu, trb + 32, (uint32_t)EMU_XHCI_CC_SUCCESS << 24, ev);
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &xfers[2], 10));
+        CHECK(xfers[1].status == TENDRIL_OK && packets[1].status == TENDRIL_ERR_MISSED);
+        CHECK(xfers[2].status == TENDRIL_OK && packets[2].status == TENDRIL_OK);
+        CHECK(!tendril_transfer_done(&xfers[0]));
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &xfers[0], 1000));
+        CHECK(xfers[0].status == TENDRIL_ERR_CANCELLED);
+    }
+    done(0);
+}
+
 // An isochronous transfer that goes after the Link TRB, a No Op TRB in the
 // slot before it, cancelled before the controller came to the No Op: the
 // endpoint stops there, before the transfer, of which nothing was passed.
@@ -1623,6 +1708,56 @@ static void stop_bad_deq(void) {
     done(0);
 }
 
+// A transaction error that comes while the endpoint is reset for a halt is not
+// retried.
+static void no_retry_in_recovery(void) {
+    struct tendril_interface *intf = loop_setup(TENDRIL_SPEED_HIGH);
+    if (intf != NULL) {
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        uint8_t slot = emu_xhci_slot(&emu, &loop.device);
+        uint32_t ev = (uint32_t)EMU_XHCI_TRANSFER_EVENT << 10 | (uint32_t)3 << 16
+                    | (uint32_t)slot << 24;
+        static alignas(512) uint8_t buf[512];
+        struct tendril_transfer xfer;
+        prepare(&xfer, in, buf, sizeof(buf));
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        emu_xhci_run(&emu, 5);
+        uint64_t trb = emu.slots[slot].eps[3].ring.deq;
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_RESET_ENDPOINT, 0, EMU_XHCI_RUN)->delay = 20 * 1000000;
+        emu_xhci_post(&emu, 0, (uint32_t)EMU_XHCI_CC_STALL << 24, ev);
+        emu_xhci_post(&emu, trb, (uint32_t)EMU_XHCI_CC_TRANSACTION << 24, ev);
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &xfer, 1000));
+        CHECK(xfer.status == TENDRIL_ERR_IO && emu.tsp_resets == 0);
+    }
+    done(0);
+}
+
+// A clear of the halt that waits for the Stop Endpoint of a cancellation, the
+// transfer cancelled having ended meanwhile.
+static void reset_waits_stop(void) {
+    struct tendril_interface *intf = loop_setup(TENDRIL_SPEED_HIGH);
+    if (intf != NULL) {
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        uint8_t slot = emu_xhci_slot(&emu, &loop.device);
+        uint32_t ev = (uint32_t)EMU_XHCI_TRANSFER_EVENT << 10 | (uint32_t)3 << 16
+                    | (uint32_t)slot << 24;
+        static alignas(512) uint8_t buf[512];
+        struct tendril_transfer xfer;
+        prepare(&xfer, in, buf, sizeof(buf));
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        emu_xhci_run(&emu, 5);
+        uint64_t trb = emu.slots[slot].eps[3].ring.deq;
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_RUN)->delay = 50 * 1000000;
+        tendril_transfer_cancel(&xfer);
+        emu_xhci_post(&emu, trb, (uint32_t)EMU_XHCI_CC_SUCCESS << 24, ev);
+        CHECK(emu_xhci_run_until(&emu, xfer_done, &xfer, 10) && xfer.status == TENDRIL_OK);
+        size_t configures = emu.commands[EMU_XHCI_CONFIGURE_ENDPOINT];
+        CHECK(clear_halt(in) == TENDRIL_OK);
+        CHECK(emu.commands[EMU_XHCI_CONFIGURE_ENDPOINT] == configures + 1);
+    }
+    done(0);
+}
+
 // Transfer events for a transfer queued while the endpoint stops or recovers,
 // which the recovery takes care of once it is over.
 static void events_in_recovery(void) {
@@ -1728,6 +1863,8 @@ static const struct check_case cases[] = {
     { "iso_full", iso_full },
     { "iso_missed", iso_missed },
     { "iso_cancel", iso_cancel },
+    { "iso_dry_busy", iso_dry_busy },
+    { "iso_missed_cancelled", iso_missed_cancelled },
     { "iso_cancel_noop", iso_cancel_noop },
     { "iso_high", iso_high },
     { "iso_super", iso_super },
@@ -1755,6 +1892,8 @@ static const struct check_case cases[] = {
     { "stop_mid_td", stop_mid_td },
     { "stop_bad_deq", stop_bad_deq },
     { "events_in_recovery", events_in_recovery },
+    { "no_retry_in_recovery", no_retry_in_recovery },
+    { "reset_waits_stop", reset_waits_stop },
     { "cancel_last_slot", cancel_last_slot }
 };
 
