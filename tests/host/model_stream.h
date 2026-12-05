@@ -37,6 +37,13 @@
 
 #define MODEL_STREAM_CONFIG 1024
 
+// Input that several streams read in turn, and whatever else reads it.
+struct model_stream_input {
+    const uint8_t *data;
+    size_t size;
+    size_t pos;
+};
+
 struct model_stream {
     struct model_device device;
     uint8_t device_desc[18];
@@ -46,12 +53,28 @@ struct model_stream {
     size_t size;
     size_t pos;
     size_t pending;
+    // Set where the stream reads from that input rather than from `data`.
+    struct model_stream_input *input;
 };
 
 // Input: a speed byte, the 18-byte device descriptor, a little-endian 16-bit
 // length and that many bytes of configuration, then a tape of answers (see
 // model.h). Missing bytes read as 0.
 void model_stream_init(struct model_stream *stream, const uint8_t *data, size_t size);
+
+// A stream of speed `speed` that reads from `input` the answer to every
+// request, the standard ones included, as a tape that models record with
+// tape_all set gives them. It stands in for a hub over the devices put in its
+// device.children, reading from `input` the routes to them (see
+// model_route()), and resets the device behind a port it says it resets.
+void model_stream_init_all(
+    struct model_stream *stream,
+    struct model_stream_input *input,
+    int speed
+);
+
+// The next byte of `input`, or 0 once there are none left.
+uint8_t model_stream_next(struct model_stream_input *input);
 
 // Builds such an input's head into `out`, of room `room`; the bytes written.
 size_t model_stream_head(

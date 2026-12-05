@@ -140,7 +140,8 @@ override LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/lib/%.o,$(LIB_SRC))
 override FULL_LIB_OBJ := $(LIB_OBJ) $(OUT)/lib/hcd/xhci.o
 override HOST_OBJ := $(patsubst %.c,$(OUT)/%.o,$(HOST_SRC))
 override HCD_HOST_OBJ := $(filter-out \
-    $(OUT)/host/fake_hc.o $(OUT)/host/exercise.o $(OUT)/host/comm_script.o,$(HOST_OBJ))
+    $(OUT)/host/fake_hc.o $(OUT)/host/exercise.o $(OUT)/host/comm_script.o \
+    $(OUT)/host/tree.o,$(HOST_OBJ))
 override TEST_OBJ := \
     $(addprefix $(OUT)/unit/,$(addsuffix .o,$(UNITS))) \
     $(addprefix $(OUT)/fuzz/,$(addsuffix .o,$(FUZZERS) replay seeds))

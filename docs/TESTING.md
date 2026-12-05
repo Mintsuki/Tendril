@@ -163,14 +163,28 @@ transfer and operation and give everything back, and where the controller
 kept to the specification throughout, the driver must have broken none of the
 emulator's rules.
 
+`fuzz_tree` (`host/tree.c`) runs one tape that holds both what the test does
+and what every device answers, in the order taken: the controller's options,
+its PCI IDs among them, then operations that plug devices into the root ports
+and into the ports of devices plugged before, unplug them, and put them
+through every call of the core with arguments the tape gives, and that fail
+allocations, DMA mappings, the controller's operations, and the controller
+itself, or move the clock ahead. Every device is a stream that answers every
+request, the standard ones included, from the same tape, and a stream that
+the core takes for a hub answers which of its ports pass transfers on to the
+devices plugged into them. What the calls report, and what the accessors give
+back, is checked as it comes, and at the end everything must have been given
+back and every call must have reported once.
+
 The seeds come from the models: `make seeds` runs each through the same three
 seconds with its answers recorded in the stream's format, so that each seed
 takes its device as far as the model does. A seed that a stream replays
 differently from its model is reported as it is written. `fuzz_ops`,
 `fuzz_hcd_ehci`, and `fuzz_hcd_xhci` start from a few sequences of operations,
 `fuzz_comm` from the adapters of each kind and chip the models make, each under
-a script for its class, and `fuzz_hcd_ohci` from a few controllers and the
-events to put them through.
+a script for its class, `fuzz_hcd_ohci` from a few controllers and the events
+to put them through, and `fuzz_tree` from trees of models run through scripts,
+every answer recorded.
 
 ## Writing tests
 

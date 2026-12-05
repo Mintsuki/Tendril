@@ -52,6 +52,12 @@ static void tape_put(struct model_tape *tape, uint8_t byte) {
     tape->data[tape->size++] = byte;
 }
 
+void model_tape_byte(struct model_tape *tape, uint8_t byte) {
+    if (!tape->full) {
+        tape_put(tape, byte);
+    }
+}
+
 static void record(
     struct model_device *model,
     int status,
@@ -63,18 +69,22 @@ static void record(
     if (tape == NULL || tape->full) {
         return;
     }
+    // A tape that several models share keeps a run for each of them, as each
+    // stream replaying one counts its own.
+    bool *in_run = model->tape_all ? &model->tape_in_run : &tape->in_run;
+    size_t *run = model->tape_all ? &model->tape_run : &tape->run;
     if (status == MODEL_PENDING) {
-        if (tape->in_run && tape->data[tape->run] != 0xff) {
-            tape->data[tape->run]++;
+        if (*in_run && tape->data[*run] != 0xff) {
+            tape->data[*run]++;
             return;
         }
         tape_put(tape, MODEL_TAPE_PENDING | MODEL_TAPE_LONG);
         tape_put(tape, 0);
-        tape->in_run = !tape->full;
-        tape->run = tape->size - 1;
+        *in_run = !tape->full;
+        *run = tape->size - 1;
         return;
     }
-    tape->in_run = false;
+    *in_run = false;
     if (status == TENDRIL_ERR_STALL) {
         tape_put(tape, MODEL_TAPE_STALL);
     } else if (status != TENDRIL_OK) {
@@ -103,7 +113,9 @@ static int delegate_control(
     if (model->ops != NULL && model->ops->control != NULL) {
         st = model->ops->control(model, setup, data, length, actual);
     }
-    record(model, st, (setup->request_type & TENDRIL_DIR_IN) != 0, data, *actual);
+    if (!model->tape_all) {
+        record(model, st, (setup->request_type & TENDRIL_DIR_IN) != 0, data, *actual);
+    }
     return st;
 }
 
@@ -171,7 +183,9 @@ static int get_descriptor(
                 break;
             }
             int st = string_descriptor(model, index, data, length, actual);
-            record(model, st, true, data, *actual);
+            if (!model->tape_all) {
+                record(model, st, true, data, *actual);
+            }
             return st;
         }
         case TENDRIL_DT_BOS: {
@@ -259,7 +273,7 @@ static bool self_powered(struct model_device *model) {
     return false;
 }
 
-int model_control(
+static int answer_control(
     struct model_device *model,
     const struct model_setup *setup,
     uint8_t *data,
@@ -267,8 +281,6 @@ int model_control(
     size_t *actual
 ) {
     int st;
-    *actual = 0;
-    model->requests++;
     if (model->intercept != NULL) {
         st = model->intercept(model, setup, data, length, actual);
         if (st != MODEL_PASS) {
@@ -367,6 +379,29 @@ other:
     return st;
 }
 
+// What a hub tells of its ports may change once it answers anything.
+static void route_stale(struct model_device *model) {
+    model->routes_known = 0;
+    model->sleeps_known = 0;
+}
+
+int model_control(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    *actual = 0;
+    model->requests++;
+    route_stale(model);
+    int st = answer_control(model, setup, data, length, actual);
+    if (model->tape_all) {
+        record(model, st, (setup->request_type & TENDRIL_DIR_IN) != 0, data, *actual);
+    }
+    return st;
+}
+
 int model_transfer(
     struct model_device *model,
     uint8_t address,
@@ -376,6 +411,7 @@ int model_transfer(
     size_t *actual
 ) {
     *actual = 0;
+    route_stale(model);
     if ((model->halted & model_halt_bit(address)) != 0) {
         return TENDRIL_ERR_STALL;
     }
@@ -387,6 +423,23 @@ int model_transfer(
     if (st == TENDRIL_ERR_STALL) {
         model->halted |= model_halt_bit(address);
     }
+    return st;
+}
+
+int model_iso(
+    struct model_device *model,
+    uint8_t address,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    *actual = 0;
+    route_stale(model);
+    int st = MODEL_PENDING;
+    if (model->ops != NULL && model->ops->transfer != NULL) {
+        st = model->ops->transfer(model, address, 0, data, length, actual);
+    }
+    record(model, st, (address & 0x80) != 0, data, *actual);
     return st;
 }
 
@@ -868,4 +921,68 @@ void model_hub_over_current(struct model_hub *hub, size_t port, bool on) {
         p->powered = false;
         p->enabled = false;
     }
+}
+
+// Routes through hubs
+
+// Whether port `port` of `hub` passes transfers on, or is suspended for
+// `sleep`: what a model standing in for a hub reads, or what a model_hub says,
+// recorded as one byte where it records everything. Either tells it once until
+// the model next answers.
+static bool port_told(struct model_device *hub, size_t port, bool sleep) {
+    uint32_t bit = (uint32_t)1 << port;
+    uint32_t *known = sleep ? &hub->sleeps_known : &hub->routes_known;
+    uint32_t *on = sleep ? &hub->sleeps_on : &hub->routes_open;
+    if ((*known & bit) != 0) {
+        return (*on & bit) != 0;
+    }
+    bool value;
+    if (hub->route_answer != NULL) {
+        value = hub->route_answer(hub);
+    } else {
+        const struct model_hub_port *p = &hub->hub->ports[port - 1];
+        value = sleep ? p->suspended : p->enabled && p->child != NULL;
+    }
+    if (hub->tape_all && hub->tape != NULL) {
+        model_tape_byte(hub->tape, value ? 1 : 0);
+    }
+    *known |= bit;
+    *on = value ? *on | bit : *on & ~bit;
+    return value;
+}
+
+struct model_device *model_route(struct model_device *hub, size_t port) {
+    if (port == 0 || port > MODEL_HUB_PORTS) {
+        return NULL;
+    }
+    if (hub->route_answer != NULL) {
+        return port_told(hub, port, false) ? hub->children[port] : NULL;
+    }
+    if (hub->hub == NULL || port > hub->hub->num_ports) {
+        return NULL;
+    }
+    if (!hub->tape_all) {
+        return model_hub_child(hub->hub, port);
+    }
+    return port_told(hub, port, false) ? hub->hub->ports[port - 1].child : NULL;
+}
+
+bool model_route_asleep(struct model_device *hub, size_t port) {
+    if (port == 0 || port > MODEL_HUB_PORTS) {
+        return false;
+    }
+    if (hub->route_answer != NULL) {
+        return port_told(hub, port, true);
+    }
+    if (hub->hub == NULL || port > hub->hub->num_ports) {
+        return false;
+    }
+    if (!hub->tape_all) {
+        return model_hub_suspended(hub->hub, port);
+    }
+    return port_told(hub, port, true);
+}
+
+void model_route_forget(struct model_device *hub) {
+    route_stale(hub);
 }

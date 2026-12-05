@@ -48,6 +48,7 @@
 #include <host/model_net.h>
 #include <host/model_serial.h>
 #include <host/model_stream.h>
+#include <host/tree.h>
 
 #define ROOM 65536
 
@@ -1034,6 +1035,10 @@ static bool xhci_seeds(const char *dir) {
     return ok;
 }
 
+static bool write_seed(void *ctx, const char *name, const uint8_t *data, size_t size) {
+    return write_file(ctx, name, data, size);
+}
+
 // Writes each fuzzer's seeds into the directory of its name under the one
 // given.
 int main(int argc, char **argv) {
@@ -1065,5 +1070,7 @@ int main(int argc, char **argv) {
     ok &= ehci_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_hcd_xhci", argv[1]);
     ok &= xhci_seeds(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_tree", argv[1]);
+    ok &= tree_seeds(write_seed, dir);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

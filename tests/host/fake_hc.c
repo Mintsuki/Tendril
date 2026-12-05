@@ -198,10 +198,10 @@ static struct model_device *model_of(struct tendril_device *dev) {
         return fake.ports[n - 1].model;
     }
     struct model_device *hub = model_of(dev->parent);
-    if (hub == NULL || hub->hub == NULL) {
+    if (hub == NULL) {
         return NULL;
     }
-    return model_hub_child(hub->hub, dev->port->number);
+    return model_route(hub, dev->port->number);
 }
 
 // Whether the port of `dev`, or of a hub on its way, is suspended.
@@ -212,7 +212,7 @@ static bool asleep(struct tendril_device *dev) {
             return n != 0 && n <= fake.num_ports && fake.ports[n - 1].suspended;
         }
         struct model_device *hub = model_of(dev->parent);
-        if (hub != NULL && hub->hub != NULL && model_hub_suspended(hub->hub, dev->port->number)) {
+        if (hub != NULL && model_route_asleep(hub, dev->port->number)) {
             return true;
         }
     }
@@ -362,15 +362,13 @@ static void run_isoc(
         struct tendril_iso_packet *pkt = &xfer->iso_packets[i];
         pkt->status = TENDRIL_OK;
         pkt->actual = in ? 0 : pkt->length;
-        if (model->ops != NULL && model->ops->transfer != NULL) {
-            size_t got = 0;
-            int st = model->ops->transfer(model, ep->address, 0, data + off, pkt->length, &got);
-            if (st == TENDRIL_OK) {
-                pkt->actual = got + fake.overreport;
-            } else if (st != MODEL_PENDING) {
-                pkt->status = st;
-                pkt->actual = 0;
-            }
+        size_t got = 0;
+        int st = model_iso(model, ep->address, data + off, pkt->length, &got);
+        if (st == TENDRIL_OK) {
+            pkt->actual = got + fake.overreport;
+        } else if (st != MODEL_PENDING) {
+            pkt->status = st;
+            pkt->actual = 0;
         }
         actual += pkt->actual;
         off += pkt->length;

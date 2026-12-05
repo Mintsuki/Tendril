@@ -97,6 +97,8 @@ struct model_tape {
 
 struct model_hub;
 
+#define MODEL_HUB_PORTS 15
+
 struct model_device {
     const struct model_ops *ops;
     void *ctx;
@@ -131,10 +133,42 @@ struct model_device {
         size_t length,
         size_t *actual
     );
+    // Set to record on `tape` the answers of the standard handling and the
+    // routes through hubs too (see model_route()), as a stream that answers
+    // everything replays them; the models of a tree share their tape. The
+    // pending run that the model's last answer joined is its own.
+    bool tape_all;
+    bool tape_in_run;
+    size_t tape_run;
+    // Set for a model that stands in for a hub without a model_hub, as such a
+    // stream does: the devices behind its ports, from 1, and what tells
+    // model_route() whether a port passes transfers on, or is suspended.
+    struct model_device *children[MODEL_HUB_PORTS + 1];
+    bool (*route_answer)(struct model_device *model);
+    // What model_route() and model_route_asleep() told of each port since the
+    // model last answered, bit n for port n, where they keep it.
+    uint32_t routes_known;
+    uint32_t routes_open;
+    uint32_t sleeps_known;
+    uint32_t sleeps_on;
 };
+
+// The device behind port `port` of `hub` that a transfer reaches, or NULL
+// where the port passes none on, being disabled or empty. A model_hub's ports
+// pass transfers on while enabled. One that records everything, or that stands
+// in for a hub, tells it once until it next answers anything or
+// model_route_forget(), and a model_hub that records everything records it.
+struct model_device *model_route(struct model_device *hub, size_t port);
+// Whether port `port` of `hub` is suspended, told as model_route() tells.
+bool model_route_asleep(struct model_device *hub, size_t port);
+// Forgets what model_route() told of `hub`, after a test changed its ports.
+void model_route_forget(struct model_device *hub);
 
 // The total length of a configuration descriptor.
 size_t model_config_length(const uint8_t *config);
+
+// Puts a byte on `tape`, as a test that records more than answers does.
+void model_tape_byte(struct model_tape *tape, uint8_t byte);
 
 // A canned answer that model_rules_intercept() gives: to the requests of
 // `model`, or of any model where NULL, of bmRequestType `type` and bRequest
@@ -189,11 +223,18 @@ int model_transfer(
     size_t length,
     size_t *actual
 );
+// An isochronous packet on endpoint `address`, which halts nothing; a status,
+// or MODEL_PENDING for one the model leaves empty.
+int model_iso(
+    struct model_device *model,
+    uint8_t address,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+);
 void model_reset(struct model_device *model);
 // The bit of endpoint `address` in `halted`.
 uint32_t model_halt_bit(uint8_t address);
-
-#define MODEL_HUB_PORTS 15
 
 struct model_hub_port {
     struct model_device *child;
