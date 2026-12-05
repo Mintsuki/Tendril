@@ -130,6 +130,17 @@ the descriptors. Every transfer must complete once and everything be given
 back, and where the controller kept to the specification, the emulator must
 have seen the driver do so too.
 
+`fuzz_hcd_uhci` runs the UHCI driver over its emulator, with the hardware as
+its input has it: the controller's PCI identity, legacy support, ports, and
+the state firmware left it in, then operations that plug devices in and out,
+behind a hub too, queue and cancel transfers of every type on them, and have
+the controller misbehave: status raised of its own accord, TDs written back
+wrong, passed over, or done without a transaction, frames skipped, ports that
+read wrong, lost interrupts, sleep, power loss, and failures. The rest of the
+input is a device of the stream's. Every transfer must complete once, the
+registers must be accessed as they ask, the data toggles must hold where the
+hardware kept to its rules, and everything must have been given back.
+
 The seeds come from the models: `make seeds` runs each through the same three
 seconds with its answers recorded in the stream's format, so that each seed
 takes its device as far as the model does. A seed that a stream replays
