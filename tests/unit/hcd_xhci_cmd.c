@@ -282,6 +282,21 @@ static void configure_kept(void) {
     done(0);
 }
 
+// A Configure Endpoint completing with a code that commands never complete
+// with, Short Packet: it failed, and the endpoints it was to drop stay.
+static void configure_odd_code(void) {
+    struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
+    struct tendril_interface *intf = data_interface(dev);
+    if (intf != NULL) {
+        emu_xhci_cmd_fail(&emu, EMU_XHCI_CONFIGURE_ENDPOINT, 0, EMU_XHCI_CC_SHORT_PACKET);
+        struct op op = { false, 0 };
+        int st = tendril_interface_set_alt(intf, 0, op_done, &op);
+        CHECK(finish(&op, st) == TENDRIL_ERR_CONTROLLER);
+        CHECK(tendril_interface_num_endpoints(intf) == 3 && store(dev));
+    }
+    done(0);
+}
+
 // The controller refusing the hub's fields.
 static void hub_fails(void) {
     emu_xhci_init(&emu, 2, 2);
@@ -1246,6 +1261,7 @@ static const struct check_case cases[] = {
     { "enum_failures", enum_failures },
     { "configure_fails", configure_fails },
     { "configure_kept", configure_kept },
+    { "configure_odd_code", configure_odd_code },
     { "hub_fails", hub_fails },
     { "disable_fails", disable_fails },
     { "halt_while_disabling", halt_while_disabling },

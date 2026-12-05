@@ -755,6 +755,17 @@ static int cc_status(int code) {
     }
 }
 
+// A command's completion code: only Success is success, and a code that
+// commands never complete with, such as Short Packet, is the controller's
+// fault.
+static int cmd_status(int code) {
+    if (code == CC_SUCCESS) {
+        return TENDRIL_OK;
+    }
+    int st = cc_status(code);
+    return st == TENDRIL_OK ? TENDRIL_ERR_CONTROLLER : st;
+}
+
 static void controller_died(struct tendril_hc *hc, const char *why);
 static void port_timer_work(struct tendril_work *work);
 
@@ -959,7 +970,7 @@ static void cmd_async_done(
     struct xhci_trb *ev
 ) {
     (void)ev;
-    tendril_async_complete(hc, cmd->async, code == CC_SUCCESS ? TENDRIL_OK : cc_status(code));
+    tendril_async_complete(hc, cmd->async, cmd_status(code));
 }
 
 // Transfer bookkeeping
@@ -2683,7 +2694,7 @@ static void enable_slot_done(
     struct xhci_dev *xd = xdev(dev);
 
     if (code != CC_SUCCESS) {
-        tendril_async_complete(hc, cmd->async, cc_status(code));
+        tendril_async_complete(hc, cmd->async, cmd_status(code));
         return;
     }
     uint8_t slot = (uint8_t)(trb_d(ev, 3) >> 24);
@@ -2829,7 +2840,7 @@ static void address_done(
     if (code == CC_SUCCESS) {
         dev->address = (uint8_t)(ctx_get(out_slot(hc, xdev(dev)), 3) & 0xff);
     }
-    tendril_async_complete(hc, cmd->async, code == CC_SUCCESS ? TENDRIL_OK : cc_status(code));
+    tendril_async_complete(hc, cmd->async, cmd_status(code));
 }
 
 static int xhci_device_address(
@@ -2868,7 +2879,7 @@ static void reset_device_done(
         }
         ring_reset(&xd->eps[1]->ring);
     }
-    tendril_async_complete(hc, cmd->async, code == CC_SUCCESS ? TENDRIL_OK : cc_status(code));
+    tendril_async_complete(hc, cmd->async, cmd_status(code));
 }
 
 // Reset Device takes the slot of a device whose port was reset to the Default
@@ -2982,7 +2993,7 @@ static void configure_done(
         ep_free(hc, nep);
     }
     tendril_free(cc, sizeof(struct config_change));
-    tendril_async_complete(hc, cmd->async, code == CC_SUCCESS ? TENDRIL_OK : cc_status(code));
+    tendril_async_complete(hc, cmd->async, cmd_status(code));
 }
 
 static int xhci_configure(
