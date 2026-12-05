@@ -648,16 +648,16 @@ static void queue_restart(struct uhci_qh *qh, struct uhci_td *td) {
     dma_barrier();
 }
 
-// The pipe halted (USB 2.0 5.3.2): the transfers queued behind the one that
-// failed are retired without having run, with the queue stopped.
-static void retire_queued(struct tendril_hc *hc, struct tendril_endpoint *ep) {
+// Retires the transfers on a stopped queue without their having run, with
+// `status`, or with their cancellation's.
+static void retire_queued(struct tendril_hc *hc, struct tendril_endpoint *ep, int status) {
     while (!list_empty(&ep->transfers)) {
         struct tendril_transfer *xfer = CONTAINER_OF(
             ep->transfers.next, struct tendril_transfer, internal.node
         );
         int st = (xfer->internal.hcd_data[XD_FLAGS] & XF_CANCEL) != 0
                ? xfer->internal.cancel_status
-               : TENDRIL_ERR_HALTED;
+               : status;
         free_xfer_tds(hc, xfer);
         tendril_transfer_complete(hc, xfer, st, 0);
     }
@@ -701,8 +701,9 @@ static bool scan_queue_xfer(
                 queue_restart(qh, next);
                 free_xfer_tds(hc, xfer);
                 tendril_transfer_complete(hc, xfer, st, actual);
+                // The pipe halted (USB 2.0 5.3.2), with the queue stopped.
                 if (halt) {
-                    retire_queued(hc, xfer->endpoint);
+                    retire_queued(hc, xfer->endpoint, TENDRIL_ERR_HALTED);
                 }
                 return true;
             }
@@ -1041,20 +1042,9 @@ static void close_done(struct tendril_hc *hc, struct uhci_close *close) {
     }
 }
 
-static void fail_queue(struct tendril_hc *hc, struct uhci_qh *qh, int status) {
-    struct tendril_endpoint *ep = qh->ep;
-    while (!list_empty(&ep->transfers)) {
-        struct tendril_transfer *xfer = CONTAINER_OF(
-            ep->transfers.next, struct tendril_transfer, internal.node
-        );
-        free_xfer_tds(hc, xfer);
-        tendril_transfer_complete(hc, xfer, status, 0);
-    }
-}
-
 static void free_qh(struct tendril_hc *hc, struct uhci_qh *qh) {
     struct uhci_close *close = qh->close;
-    fail_queue(hc, qh, TENDRIL_ERR_NO_DEVICE);
+    retire_queued(hc, qh->ep, TENDRIL_ERR_NO_DEVICE);
     list_del(&qh->node);
     td_free(hc, qh->dummy);
     qh_free(hc, qh);
@@ -1163,15 +1153,15 @@ static void uhci_cancel(struct tendril_hc *hc, struct tendril_transfer *xfer) {
         return;
     }
     struct uhci_qh *qh = ep->hcd;
-    if (hc->dead || qh == NULL) {
-        if (qh != NULL) {
-            free_xfer_tds(hc, xfer);
-        }
+    if (hc->dead) {
+        free_xfer_tds(hc, xfer);
         tendril_transfer_complete(hc, xfer, xfer->internal.cancel_status, 0);
         return;
     }
     xfer->internal.hcd_data[XD_FLAGS] |= XF_CANCEL;
-    if (!qh->waiting) {
+    // A closed endpoint's queue retires it with the rest once it is off the
+    // schedule.
+    if (qh != NULL && !qh->waiting) {
         if (qh->linked) {
             unlink_qh(qh);
         }
@@ -1612,7 +1602,7 @@ static void fail_everything(struct tendril_hc *hc) {
         finish_wait(hc, CONTAINER_OF(it, struct uhci_qh, wait_node));
     }
     LIST_FOR_EACH(it, &u->qhs) {
-        fail_queue(hc, CONTAINER_OF(it, struct uhci_qh, node), TENDRIL_ERR_NO_DEVICE);
+        retire_queued(hc, CONTAINER_OF(it, struct uhci_qh, node)->ep, TENDRIL_ERR_NO_DEVICE);
     }
     while (!list_empty(&u->iso_active)) {
         struct uhci_iso_xfer *ix = CONTAINER_OF(u->iso_active.next, struct uhci_iso_xfer, node);

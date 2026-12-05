@@ -1271,9 +1271,23 @@ static void controller_dies(void) {
     stop();
 }
 
+// Opens or closes `ep` on device 1, directly.
+static bool configure(struct tendril_endpoint *ep, bool open) {
+    struct tendril_hc *hc = emu.hc;
+    struct tendril_endpoint *eps[] = { ep };
+    asyncs = 0;
+    hc_lock(hc);
+    int st = open
+           ? hc->ops->configure(hc, device(1), NULL, 0, eps, 1, &async)
+           : hc->ops->configure(hc, device(1), eps, 1, NULL, 0, &async);
+    hc_unlock(hc);
+    return st == TENDRIL_OK && emu_uhci_run_until(&emu, asyncs_done, NULL, 1000)
+        && async.status == TENDRIL_OK;
+}
+
 // What the core never does, asked of the driver directly: an endpoint closed
 // while a cancellation waits on frames, and a transfer on it cancelled once it
-// is closed.
+// is closed, which the closing queue gives back with its TDs.
 static void closing_endpoints(void) {
     iso_gadget(TENDRIL_SPEED_FULL);
     if (start_loop()) {
@@ -1291,8 +1305,21 @@ static void closing_endpoints(void) {
         hc_unlock(hc);
         tendril_transfer_cancel(&b);
         CHECK(wait_xfer(&b) == TENDRIL_ERR_CANCELLED);
-        CHECK(wait_xfer(&a) == TENDRIL_ERR_NO_DEVICE);
+        CHECK(wait_xfer(&a) == TENDRIL_ERR_CANCELLED);
         CHECK(emu_uhci_run_until(&emu, asyncs_done, NULL, 1000));
+        CHECK(run(bulk_out, sent, 64, 0) == TENDRIL_OK);
+        // Over and over, past what a chunk of the TD pool holds.
+        size_t outstanding = glue_outstanding();
+        for (size_t i = 0; i < 100; i++) {
+            CHECK(configure(bulk_in, true));
+            CHECK(submit(&b, bulk_in, got, 64, 0) == TENDRIL_OK);
+            hc_lock(hc);
+            CHECK(hc->ops->configure(hc, device(1), drop, 1, NULL, 0, &async) == TENDRIL_OK);
+            hc_unlock(hc);
+            tendril_transfer_cancel(&b);
+            CHECK(wait_xfer(&b) == TENDRIL_ERR_CANCELLED && asyncs == 2);
+        }
+        CHECK(glue_outstanding() == outstanding);
         CHECK(run(bulk_out, sent, 64, 0) == TENDRIL_OK);
         // An isochronous endpoint closed under a transfer, which still runs.
         static struct iso t;
