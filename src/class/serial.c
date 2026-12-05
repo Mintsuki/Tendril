@@ -1987,7 +1987,7 @@ static void ch_line(struct tendril_serial *port, struct serial_op *op) {
     uint8_t divisor;
     uint32_t max = port->chip == CH_343 ? 6000000 : 2000000;
 
-    if (c->baud == 0 || c->baud > max) {
+    if (c->baud > max) {
         op->status = TENDRIL_ERR_INVALID;
         return;
     }
@@ -2451,9 +2451,6 @@ static void intr_done(struct tendril_transfer *xfer) {
             // END FreeBSD sys/dev/usb/serial/uchcom.c
             break;
         }
-        default: {
-            break;
-        }
     }
     if (!port->stopped && !port->suspended) {
         intr_submit(port);
@@ -2595,16 +2592,13 @@ static void tx_kick(struct tendril_serial *port) {
 
 static struct tendril_driver serial_driver;
 
+// Setup carries on past failed requests, so it ends well unless the port
+// stopped.
 static void port_ready(void *ctx, int st) {
     struct tendril_serial *port = ctx;
-    if (port->stopped || st == TENDRIL_ERR_NO_DEVICE) {
+    (void)st;
+    if (port->stopped) {
         return;
-    }
-    if (st != TENDRIL_OK) {
-        LOG_WARN(
-            "serial: setting up interface %u failed: %s",
-            port->intf->number, tendril_status_str(st)
-        );
     }
     port->attached = true;
     const char *kind = "CP210x";
@@ -3040,14 +3034,16 @@ static bool serial_probe(struct tendril_interface *intf) {
     return true;
 }
 
+// The core calls the hooks below only for an interface that serial_probe()
+// took, which has its port as its data.
 static bool serial_busy(struct tendril_interface *intf) {
     struct tendril_serial *port = tendril_interface_data(intf);
-    return port != NULL && !port->attached && !port->stopped;
+    return !port->attached && !port->stopped;
 }
 
 static bool serial_suspend(struct tendril_interface *intf) {
     struct tendril_serial *port = tendril_interface_data(intf);
-    if (port == NULL || port->stopped) {
+    if (port->stopped) {
         return true;
     }
     // Still being set up, writing, or changing settings; the modem status poll
@@ -3065,7 +3061,7 @@ static bool serial_suspend(struct tendril_interface *intf) {
 
 static void serial_resume(struct tendril_interface *intf) {
     struct tendril_serial *port = tendril_interface_data(intf);
-    if (port == NULL || !port->suspended) {
+    if (!port->suspended) {
         return;
     }
     port->suspended = false;
@@ -3088,9 +3084,6 @@ static void serial_resume(struct tendril_interface *intf) {
 
 static void serial_disconnect(struct tendril_interface *intf) {
     struct tendril_serial *port = tendril_interface_data(intf);
-    if (port == NULL) {
-        return;
-    }
     port->stopped = true;
     hc_lock(port->hc);
     tendril_timer_cancel(port->hc, &port->timer);

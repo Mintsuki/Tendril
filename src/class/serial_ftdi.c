@@ -269,14 +269,11 @@ static uint64_t miss(uint64_t target, uint32_t d8, uint32_t rate) {
 
 // The SET_BAUD_RATE value of a 3 MHz or 12 MHz reference (FTDI AN_120 Version
 // 1.2, 3, 4.3, and 4.4): the divisor that comes nearest the rate, unless it
-// misses by more than 3%.
+// misses by more than 3%. A line's rate is never 0, which
+// tendril_serial_configure() refuses.
 static bool encode_baud(int chip, uint32_t rate, uint32_t *encoded) {
     // Fraction codes by eighths (FTDI AN_120 Version 1.2, 4.3).
     static const uint8_t frac_code[8] = { 0, 3, 2, 4, 1, 5, 6, 7 };
-
-    if (rate == 0) {
-        return false;
-    }
 
     // BEGIN FreeBSD sys/dev/usb/serial/uftdi.c
     // The 12 MHz reference from 1200 baud on, marked by bit 17, as FreeBSD's
@@ -324,23 +321,17 @@ static bool encode_baud(int chip, uint32_t rate, uint32_t *encoded) {
     return true;
 }
 
-static bool data_value(const struct tendril_serial *port, uint16_t *value) {
+// A line's fields are within their ranges, which tendril_serial_configure()
+// holds them to.
+static uint16_t data_value(const struct tendril_serial *port) {
     const struct tendril_serial_config *config = &port->config;
-
-    if (config->data_bits < 5
-     || config->data_bits > 8
-     || config->parity > TENDRIL_SERIAL_PARITY_SPACE
-     || config->stop_bits > TENDRIL_SERIAL_STOP_2) {
-        return false;
-    }
-
     uint32_t v = (uint32_t)config->data_bits | (uint32_t)config->parity << 8
                | (uint32_t)config->stop_bits << 11;
+
     if (port->in_break) {
         v |= FTDI_DATA_BREAK;
     }
-    *value = (uint16_t)v;
-    return true;
+    return (uint16_t)v;
 }
 
 void tendril_serial_ftdi_setup(struct tendril_serial *port, struct serial_op *op) {
@@ -354,7 +345,6 @@ void tendril_serial_ftdi_setup(struct tendril_serial *port, struct serial_op *op
 
 void tendril_serial_ftdi_line(struct tendril_serial *port, struct serial_op *op) {
     uint32_t divisor;
-    uint16_t data;
 
     // The UARTs take 7 or 8 data bits and 1 or 2 stop bits (the features of
     // FTDI's DS_FT232R version 2.16, DS_FT2232D version 2.05, and DS_FT232H
@@ -363,8 +353,7 @@ void tendril_serial_ftdi_line(struct tendril_serial *port, struct serial_op *op)
         op->status = TENDRIL_ERR_UNSUPPORTED;
         return;
     }
-    if (!encode_baud(port->chip, port->config.baud, &divisor)
-     || !data_value(port, &data)) {
+    if (!encode_baud(port->chip, port->config.baud, &divisor)) {
         op->status = TENDRIL_ERR_INVALID;
         return;
     }
@@ -383,7 +372,7 @@ void tendril_serial_ftdi_line(struct tendril_serial *port, struct serial_op *op)
     }
 
     ftdi_req(op, FTDI_SET_BAUD_RATE, (uint16_t)(divisor & (uint32_t)0xffff), baud_index);
-    ftdi_req(op, FTDI_SET_DATA, data, req_index(port, 0));
+    ftdi_req(op, FTDI_SET_DATA, data_value(port), req_index(port, 0));
     ftdi_req(op, FTDI_SET_FLOW_CTRL, 0, req_index(port, flow));
 }
 
@@ -400,13 +389,7 @@ void tendril_serial_ftdi_lines(struct tendril_serial *port, struct serial_op *op
 }
 
 void tendril_serial_ftdi_break(struct tendril_serial *port, struct serial_op *op) {
-    uint16_t data;
-
-    if (!data_value(port, &data)) {
-        op->status = TENDRIL_ERR_INVALID;
-        return;
-    }
-    ftdi_req(op, FTDI_SET_DATA, data, req_index(port, 0));
+    ftdi_req(op, FTDI_SET_DATA, data_value(port), req_index(port, 0));
 }
 
 // The modem and line status bytes (clean-room specification).
@@ -442,12 +425,9 @@ static uint32_t status_bits(uint8_t modem, uint8_t line) {
 
 // Every packet starts with two status bytes (FTDI AN232B-04 Version 1.1, 3.1).
 void tendril_serial_ftdi_receive(struct tendril_serial *port, const uint8_t *buf, size_t len) {
+    // The core gives no bulk endpoint a packet size of 0.
     size_t chunk = port->in_ep->max_packet;
     size_t off = 0;
-
-    if (chunk == 0) {
-        chunk = len;
-    }
 
     while (off < len && !port->stopped) {
         size_t n = MIN(chunk, len - off);

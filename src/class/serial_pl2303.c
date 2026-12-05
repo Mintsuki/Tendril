@@ -278,13 +278,14 @@ static uint32_t nearest_quotient(uint64_t divisor) {
     return (uint32_t)((DIVISOR_BASE + divisor / 2) / divisor);
 }
 
+// A line's rate is never 0, which tendril_serial_configure() refuses.
 static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
     uint32_t max;
 
     // The G series takes every rate as it is, and the TA no more than the HX
     // (clean-room specification).
     if (chip == PL2303_HXN) {
-        if (rate == 0 || rate > 12000000) {
+        if (rate > 12000000) {
             return false;
         }
         *out = rate;
@@ -308,7 +309,7 @@ static bool encode_rate(int chip, uint32_t rate, uint32_t *out) {
             break;
         }
     }
-    if (rate == 0 || rate > max) {
+    if (rate > max) {
         return false;
     }
     if (rate_listed(rate)) {
@@ -356,9 +357,7 @@ void tendril_serial_pl2303_line(struct tendril_serial *port, struct serial_op *o
     uint32_t rate;
     uint8_t coding[7];
 
-    if (config->data_bits < 5 || config->data_bits > 8
-     || config->parity > TENDRIL_SERIAL_PARITY_SPACE || config->stop_bits > TENDRIL_SERIAL_STOP_2
-     || !encode_rate(port->chip, config->baud, &rate)) {
+    if (!encode_rate(port->chip, config->baud, &rate)) {
         op->status = TENDRIL_ERR_INVALID;
         return;
     }
