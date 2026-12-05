@@ -1221,6 +1221,62 @@ static void setup_allocations(void) {
     stop();
 }
 
+// The TD pool full as an endpoint is opened, directly, and the pool cannot
+// grow for the TD that ends its queue: the queue head is given back.
+static void endpoint_allocations(void) {
+    static struct tendril_transfer queued[400];
+    setup();
+    wide_gadget();
+    if (start(&gadget.device)) {
+        struct tendril_hc *hc = emu.hc;
+        struct tendril_endpoint *in = endpoint(interface(1, 0, 0), 0x81);
+        size_t count = 0;
+        size_t grown = 0;
+        size_t chunk = 0;
+        // As in setup_allocations(), until the pool is full.
+        while (count < 400 && grown < 2) {
+            size_t before = glue_allocations();
+            CHECK(submit(&queued[count], in, low + 64 * count, 64, 0) == TENDRIL_OK);
+            count++;
+            chunk++;
+            if (glue_allocations() != before) {
+                grown++;
+                chunk = grown == 2 ? chunk : 0;
+            }
+        }
+        for (size_t i = 1; i < chunk && count < 400; i++) {
+            CHECK(submit(&queued[count], in, low + 64 * count, 64, 0) == TENDRIL_OK);
+            count++;
+        }
+        struct tendril_endpoint extra;
+        memset(&extra, 0, sizeof(struct tendril_endpoint));
+        extra.dev = device(1);
+        extra.type = TENDRIL_ENDPOINT_XFER_BULK;
+        extra.address = 0x05;
+        extra.max_packet = 64;
+        list_init(&extra.transfers);
+        struct tendril_endpoint *add[] = { &extra };
+        size_t outstanding = glue_outstanding();
+        tendril_async_init(&async, async_done);
+        asyncs = 0;
+        // The first allocation is the operation's own, the second the pool's.
+        glue_fail_alloc(2);
+        hc_lock(hc);
+        CHECK(hc->ops->configure(hc, device(1), NULL, 0, add, 1, &async) == TENDRIL_OK);
+        hc_unlock(hc);
+        glue_fail_alloc(0);
+        CHECK(emu_uhci_run_until(&emu, asyncs_done, NULL, 1000));
+        CHECK(async.status == TENDRIL_ERR_NO_MEMORY && extra.hcd == NULL);
+        CHECK(glue_outstanding() == outstanding);
+        gadget.in_size[1] = 64;
+        gadget.in_left[1] = SIZE_MAX;
+        for (size_t i = 0; i < count; i++) {
+            CHECK(wait_xfer(&queued[i]) == TENDRIL_OK);
+        }
+    }
+    stop();
+}
+
 // A device unplugged as allocations fail in turn, its endpoints' queue heads
 // still waiting on frames to be freed: the device outlasts them.
 static void free_allocations(void) {
@@ -1353,6 +1409,7 @@ static const struct check_case cases[] = {
     { "iso_limits", iso_limits },
     { "configure_allocations", configure_allocations },
     { "setup_allocations", setup_allocations },
+    { "endpoint_allocations", endpoint_allocations },
     { "free_allocations", free_allocations },
     { "controller_dies", controller_dies },
     { "closing_endpoints", closing_endpoints }
