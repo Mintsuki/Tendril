@@ -1072,6 +1072,7 @@ static void hc_reset(struct emu_xhci *emu) {
         emu->hcrst_while_running = true;
         violation(emu, "HCRST while the controller runs");
     }
+    emu->frozen = false;
     emu->resets++;
     clear_state(emu);
     emu->usbcmd = USBCMD_HCRST;
@@ -1145,7 +1146,7 @@ static void started(struct emu_xhci *emu) {
 }
 
 static uint32_t mfindex(struct emu_xhci *emu) {
-    if (running(emu)) {
+    if (running(emu) && !emu->frozen) {
         uint64_t now = glue_time();
         uint64_t ticks = (now - emu->mfindex_time) / MICROFRAME_NS;
         emu->mfindex = (uint32_t)((emu->mfindex + ticks) & 0x3fff);
@@ -1154,8 +1155,12 @@ static uint32_t mfindex(struct emu_xhci *emu) {
     return emu->mfindex;
 }
 
-// The changes that time brings.
+// The changes that time brings, which one that stopped without a word sees
+// none of.
 static void tick(struct emu_xhci *emu) {
+    if (emu->frozen) {
+        return;
+    }
     uint64_t now = glue_time();
     if (emu->hcrst_end != 0 && now >= emu->hcrst_end) {
         emu->hcrst_end = 0;
@@ -1766,7 +1771,7 @@ static void run_commands(struct emu_xhci *emu) {
 // at the next.
 static void abort_commands(struct emu_xhci *emu) {
     emu->aborts++;
-    if (emu->abort_mode == EMU_XHCI_ABORT_IGNORED || !emu->crr) {
+    if (emu->abort_mode == EMU_XHCI_ABORT_IGNORED || !emu->crr || emu->frozen) {
         return;
     }
     run_commands(emu);
@@ -2445,7 +2450,7 @@ static void run_transfers(struct emu_xhci *emu) {
 void emu_xhci_service(struct emu_xhci *emu) {
     tick(emu);
     emu->kicked = false;
-    if (!running(emu) || emu->gone) {
+    if (!running(emu) || emu->gone || emu->frozen) {
         return;
     }
     run_commands(emu);
@@ -2457,7 +2462,7 @@ void emu_xhci_service(struct emu_xhci *emu) {
 
 static void doorbell(struct emu_xhci *emu, size_t index, uint32_t v) {
     // A halted controller ignores its doorbells.
-    if (!running(emu)) {
+    if (!running(emu) || emu->frozen) {
         return;
     }
     emu->kicked = true;
@@ -2591,6 +2596,9 @@ static void command_write(struct emu_xhci *emu, uint32_t v) {
         return;
     }
     emu->usbcmd = (old & USBCMD_HCRST) | (v & USBCMD_RW);
+    if (emu->frozen) {
+        return;
+    }
     if ((v & USBCMD_RS) != 0 && (old & USBCMD_RS) == 0) {
         if ((emu->usbsts & USBSTS_CNR) != 0) {
             violation(emu, "Run/Stop set before the controller was ready");
@@ -3101,7 +3109,13 @@ void emu_xhci_fail(struct emu_xhci *emu, uint32_t error) {
     stopped(emu);
 }
 
+void emu_xhci_freeze(struct emu_xhci *emu) {
+    emu_xhci_service(emu);
+    emu->frozen = true;
+}
+
 void emu_xhci_power_loss(struct emu_xhci *emu) {
+    emu->frozen = false;
     emu->usbcmd = 0;
     emu->usbsts = USBSTS_HCH;
     emu->crcr = 0;
@@ -3165,6 +3179,9 @@ struct emu_xhci_xfer_fault *emu_xhci_xfer_fail(
 
 static uint64_t next_due(struct emu_xhci *emu, uint64_t now) {
     uint64_t next = UINT64_MAX;
+    if (emu->frozen) {
+        return next;
+    }
     // A doorbell rung since the controller last ran has it run at once.
     if (emu->kicked) {
         return now;

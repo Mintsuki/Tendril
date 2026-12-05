@@ -318,6 +318,8 @@ struct emu_xhci {
     bool cmd_hold;
     // Neither are the transfer rings.
     bool xfer_hold;
+    // It stopped without a word (see emu_xhci_freeze()).
+    bool frozen;
     // Stop Endpoint reports the TD under way with this code, part way through
     // it where it has several TRBs, and leaves no dequeue pointer in the
     // endpoint's context.
@@ -502,6 +504,12 @@ void emu_xhci_port_error(struct emu_xhci *emu, uint8_t port);
 void emu_xhci_config_error(struct emu_xhci *emu, uint8_t port);
 // Raises EMU_XHCI_HSE or EMU_XHCI_HCE.
 void emu_xhci_fail(struct emu_xhci *emu, uint32_t error);
+// It stops without a word, as on an error it never reports: it runs no more
+// commands or transfers, posts no event, moves no port or MFINDEX on, heeds no
+// doorbell, abort, Run/Stop, or state save, and raises no interrupt, while its
+// registers read as they did, HCHalted included. A reset or a loss of power
+// ends it.
+void emu_xhci_freeze(struct emu_xhci *emu);
 // The controller loses power, and the state its registers held.
 void emu_xhci_power_loss(struct emu_xhci *emu);
 

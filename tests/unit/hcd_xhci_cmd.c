@@ -502,6 +502,28 @@ static void cmd_dead(void) {
 // complete, which then no longer reach their buffers.
 static bool halted_seen;
 
+// The controller stops without a word, its registers reading as they did, as a
+// transfer times out: the Stop Endpoint of its cancel never completes, so the
+// controller is taken for dead. Still reading as running, it is never reset
+// (xHCI 1.2, 5.4.1), and it is given up on once its restarts fail.
+static void silent_stop(void) {
+    struct tendril_device *dev = start_loop(TENDRIL_SPEED_HIGH);
+    struct tendril_interface *intf = data_interface(dev);
+    if (intf != NULL) {
+        struct tendril_endpoint *in = find_ep(intf, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        uint8_t buf[512];
+        struct tendril_transfer xfer;
+        prepare(&xfer, in, buf, sizeof(buf));
+        xfer.timeout_ms = 10;
+        emu_xhci_freeze(&emu);
+        CHECK(run_xfer(&xfer) == TENDRIL_ERR_CONTROLLER);
+        CHECK(glue_logged("command timed out"));
+        emu_xhci_run(&emu, 1000);
+        CHECK(glue_logged("did not halt") && tendril_hc_port_device(hc, 1) == NULL);
+    }
+    done(0);
+}
+
 static void note_halted(struct tendril_transfer *xfer) {
     (void)xfer;
     halted_seen = (emu.usbsts & 1) != 0;
@@ -1180,6 +1202,7 @@ static const struct check_case cases[] = {
     { "dead_suspending", dead_suspending },
     { "cmd_skipped", cmd_skipped },
     { "cmd_dead", cmd_dead },
+    { "silent_stop", silent_stop },
     { "cmd_ring_full", cmd_ring_full },
     { "event_ring_full", event_ring_full },
     { "stray_events", stray_events },
