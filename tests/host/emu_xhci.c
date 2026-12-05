@@ -1867,8 +1867,16 @@ static void check_td_size(struct emu_xhci *emu, const struct td *td, size_t firs
             violation(emu, "TD Size %zu in TRB %zu of %zu, %zu bytes", size, i, td->count, total);
             return;
         }
-        if (!emu->ac64 && len != 0 && (t->d[3] & TRB_IDT) == 0) {
-            check_address(emu, trb_param(t), "a data buffer");
+        if (len == 0 || (t->d[3] & TRB_IDT) != 0) {
+            continue;
+        }
+        // A data buffer spans no 64 KiB boundary (xHCI 1.2, 6.4.1).
+        uint64_t at = trb_param(t);
+        if ((at & 0xffff) + len > 0x10000) {
+            violation(emu, "a data buffer at %#llx across 64 KiB", (unsigned long long)at);
+        }
+        if (!emu->ac64) {
+            check_address(emu, at, "a data buffer");
         }
     }
 }
