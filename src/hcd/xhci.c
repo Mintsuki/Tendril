@@ -2130,6 +2130,13 @@ static int xhci_start(struct tendril_hc *hc) {
         free_all(hc);
         return TENDRIL_ERR_UNSUPPORTED;
     }
+    // MaxPorts is 1 to 255 (xHCI 1.2, 5.3.3): with none, nothing can be
+    // plugged in.
+    if (x->max_ports == 0) {
+        LOG_ERROR("xHCI: no ports");
+        free_all(hc);
+        return TENDRIL_ERR_UNSUPPORTED;
+    }
 
     x->devs = tendril_zalloc((x->max_slots + 1) * sizeof(struct xhci_dev *));
     x->ports = tendril_zalloc(x->max_ports * sizeof(struct xhci_port_proto));

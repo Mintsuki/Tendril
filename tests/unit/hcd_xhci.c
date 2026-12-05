@@ -198,6 +198,14 @@ static void no_page_size(void) {
     done(0);
 }
 
+// A controller that claims no ports is not taken on.
+static void no_ports(void) {
+    emu_xhci_init(&emu, 2, 2);
+    emu.shown_ports = 0;
+    CHECK(emu_xhci_add(&emu, &hc) == TENDRIL_ERR_UNSUPPORTED && hc == NULL);
+    done(0);
+}
+
 // A controller whose reset, readiness, or start never come, or that runs when
 // it is found.
 static void reset_hangs(void) {
@@ -946,6 +954,7 @@ static const struct check_case cases[] = {
     { "speeds", speeds },
     { "shapes", shapes },
     { "no_page_size", no_page_size },
+    { "no_ports", no_ports },
     { "reset_hangs", reset_hangs },
     { "halt_slow", halt_slow },
     { "small_windows", small_windows },
