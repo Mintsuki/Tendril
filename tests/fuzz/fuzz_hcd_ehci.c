@@ -153,11 +153,9 @@ static struct tendril_hc *hc;
 static bool on_pci;
 static bool with_irq;
 static uint32_t quirks;
-static bool alt_busy;
 // What is left of the time the operations may run the controller for, in
 // milliseconds.
 static uint64_t budget;
-static bool mtt;
 
 // A hub whose TTs, one to a port, are switched on with its alternate setting
 // 1.
@@ -211,12 +209,6 @@ static uint8_t next(struct input *in) {
 static void ignore(void *ctx, int status) {
     (void)ctx;
     (void)status;
-}
-
-static void alt_done(void *ctx, int status) {
-    (void)ctx;
-    (void)status;
-    alt_busy = false;
 }
 
 static uint32_t ones(size_t size) {
@@ -275,14 +267,6 @@ static uint32_t read_hook(
     uint32_t v = value;
     if (pci) {
         glue_set_now(glue_time() + 1000000);
-    }
-    if (alt_busy) {
-        // Nothing takes the device away while it changes setting.
-        return value;
-    }
-    if (!pci && mtt && offset >= register_offset(REG_PORTSC)) {
-        // Nothing takes a hub with multiple TTs away while it is set up.
-        return value;
     }
     if (!pci && offset == 0) {
         // Where the operational registers are is read once, and the emulator
@@ -723,41 +707,14 @@ static void cancel(struct input *in) {
 
 // Operations
 
-static bool alt_settled(void *ctx) {
-    (void)ctx;
-    return !alt_busy;
-}
-
-// The core frees the endpoints of an alternate setting being taken up, which
-// the controller has open, where their device goes meanwhile, or another
-// change of setting comes: so the change waits for the hubs to have reported
-// what changed on their ports, polled every 256 ms at most, and for the
-// controller to settle, and runs to its end with nothing else under way.
 static void set_alt(struct tendril_device *d, uint8_t arg) {
     if (!is_test_device(d)) {
         return;
     }
-    emu_ehci_run(&emu, hc, 300);
-    if (!emu_ehci_settle(&emu, hc, 1000)) {
-        return;
+    struct tendril_interface *intf = tendril_device_find_interface(d, arg & 1);
+    if (intf != NULL) {
+        (void)tendril_interface_set_alt(intf, (arg >> 1) & 1, ignore, NULL);
     }
-    // The device may have gone meanwhile.
-    struct tendril_device *found[16];
-    size_t n = gather(found, 16);
-    bool there = false;
-    for (size_t i = 0; i < n; i++) {
-        there = there || found[i] == d;
-    }
-    struct tendril_interface *intf = there ? tendril_device_find_interface(d, arg & 1) : NULL;
-    if (intf == NULL) {
-        return;
-    }
-    alt_busy = true;
-    if (tendril_interface_set_alt(intf, (arg >> 1) & 1, alt_done, NULL) != TENDRIL_OK) {
-        alt_busy = false;
-        return;
-    }
-    (void)emu_ehci_run_until(&emu, hc, alt_settled, NULL, 1000);
 }
 
 static void device_op(struct input *in) {
@@ -973,10 +930,6 @@ static void sleep_op(struct input *in) {
         }
         (void)emu_ehci_run_until(&emu, hc, none_pending, NULL, 1000);
     }
-    // The core loses the suspend of a device whose port is busy with another
-    // change, such as an over-current, and which then goes, and waits on it
-    // for ever: the controller settles first.
-    (void)emu_ehci_settle(&emu, hc, 1000);
     if (tendril_hc_suspend(hc, (arg & 1) != 0) != TENDRIL_OK) {
         return;
     }
@@ -1064,13 +1017,6 @@ static void write_glitch(struct input *in) {
 
 static void step(struct input *in) {
     uint8_t op = next(in);
-    // A hub with multiple TTs changes its setting as its driver sets it up,
-    // which the core gets wrong where the hub goes meanwhile: the controller
-    // settles first before anything that may take a device away.
-    static const uint32_t removing = 1 << 2 | 1 << 3 | 1 << 7 | 1 << 9;
-    if (mtt && (removing & (uint32_t)1 << (op % 16)) != 0) {
-        (void)emu_ehci_settle(&emu, hc, 1000);
-    }
     switch (op % 16) {
         case 0:
         case 1: {
@@ -1228,8 +1174,8 @@ static void set_up(struct input *in) {
     model_hub_init(&hub, HUB_PORTS, TENDRIL_SPEED_HIGH);
     // Self-powered alone, so that a hub may sit behind it.
     hub.config[7] = 0xc0;
-    mtt = (head[0] & 0x80) != 0;
-    if (mtt) {
+    // Bit 7 gives the hub one TT to a port.
+    if ((head[0] & 0x80) != 0) {
         hub.device_desc[6] = 2;
         hub.configs[0] = mtt_config;
     }
@@ -1240,7 +1186,6 @@ static void set_up(struct input *in) {
     memset(slots, 0, sizeof(slots));
     memset(reads, 0, sizeof(reads));
     memset(writes, 0, sizeof(writes));
-    alt_busy = false;
     budget = BUDGET_MS;
     tendril_set_idle_suspend((uint32_t)(head[15] >> 3) * 20);
     // A device there before the controller starts.
@@ -1283,9 +1228,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         glue_map_fail(0);
         glue_map_overrun(false);
         glue_dma_high(false);
-        if (mtt) {
-            (void)emu_ehci_settle(&emu, hc, 1000);
-        }
         (void)emu_ehci_unplug_all(&emu, hc, 2000);
         tendril_hc_remove(hc);
         hc = NULL;
