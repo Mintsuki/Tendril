@@ -158,18 +158,27 @@ static struct emu_uhci *emu_of(struct glue_device *glue) {
     return (struct emu_uhci *)(void *)((char *)glue - offsetof(struct emu_uhci, glue));
 }
 
-// Bus addresses are host addresses below 4 GiB.
-static uint8_t *bus(uint32_t address) {
-    return (uint8_t *)(uintptr_t)address;
+// Firmware's own frame list, at a bus address that is its host address.
+static uint32_t *firmware_list;
+
+// Memory, by bus address, as an IOMMU lets the controller reach it: only
+// within the driver's DMA memory and mappings not yet given back, or within
+// firmware's frame list, which the IOMMU leaves to firmware.
+static uint8_t *bus(uint32_t address, size_t size) {
+    uintptr_t list = (uintptr_t)firmware_list;
+    if (list != 0 && address >= list && address - list <= FRAMES * 4 - size) {
+        return (uint8_t *)(uintptr_t)address;
+    }
+    return glue_dma_reach("emu_uhci", address, size);
 }
 
 static uint32_t read32(uint32_t address) {
-    const uint8_t *p = bus(address);
+    const uint8_t *p = bus(address, 4);
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
 static void write32(uint32_t address, uint32_t value) {
-    uint8_t *p = bus(address);
+    uint8_t *p = bus(address, 4);
     p[0] = (uint8_t)value;
     p[1] = (uint8_t)(value >> 8);
     p[2] = (uint8_t)(value >> 16);
@@ -363,7 +372,7 @@ static void control_setup(
     if (t->toggle) {
         emu->toggle_errors++;
     }
-    const uint8_t *p = bus(t->buffer);
+    const uint8_t *p = bus(t->buffer, 8);
     dev->request.request_type = p[0];
     dev->request.request = p[1];
     dev->request.value = (uint16_t)(p[2] | p[3] << 8);
@@ -451,7 +460,7 @@ static void control_in(
     }
     take_toggle(emu, dev, 0x80, t->toggle);
     if (n != 0) {
-        memcpy(bus(t->buffer), dev->data + dev->offset, n);
+        memcpy(bus(t->buffer, n), dev->data + dev->offset, n);
         dev->offset += n;
     }
     t->actual = n;
@@ -487,7 +496,7 @@ static void control_out(
     }
     take_toggle(emu, dev, 0x00, t->toggle);
     if (t->length != 0) {
-        memcpy(dev->data + dev->length, bus(t->buffer), t->length);
+        memcpy(dev->data + dev->length, bus(t->buffer, t->length), t->length);
     }
     dev->length += t->length;
     t->actual = t->length;
@@ -519,7 +528,7 @@ static void endpoint_data(
             emu->protocol_errors++;
         }
         if (t->length != 0) {
-            memcpy(data, bus(t->buffer), t->length);
+            memcpy(data, bus(t->buffer, t->length), t->length);
         }
         st = model_transfer(dev->model, address, 0, data, t->length, &actual);
     }
@@ -547,7 +556,7 @@ static void endpoint_data(
         take_toggle(emu, dev, address, t->toggle);
     }
     if (in && actual != 0) {
-        memcpy(bus(t->buffer), data, actual);
+        memcpy(bus(t->buffer, actual), data, actual);
     }
     t->actual = in ? actual : t->length;
     t->result = RESULT_OK;
@@ -1403,11 +1412,10 @@ void emu_uhci_init(struct emu_uhci *emu, size_t num_ports) {
     emu->deadline = UINT64_MAX;
 }
 
-// Firmware's own frame list, which leads nowhere, below 4 GiB as the
-// controller needs it.
+// Firmware's frame list, which leads nowhere, below 4 GiB as the controller
+// needs it.
 static uint32_t firmware_schedule(void) {
-    static uint32_t *list;
-    if (list == NULL) {
+    if (firmware_list == NULL) {
         void *p = mmap(
             NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0
         );
@@ -1415,12 +1423,12 @@ static uint32_t firmware_schedule(void) {
             fprintf(stderr, "emu_uhci: no memory below 4 GiB\n");
             abort();
         }
-        list = p;
+        firmware_list = p;
         for (size_t f = 0; f < FRAMES; f++) {
-            list[f] = LINK_T;
+            firmware_list[f] = LINK_T;
         }
     }
-    return (uint32_t)(uintptr_t)list;
+    return (uint32_t)(uintptr_t)firmware_list;
 }
 
 int emu_uhci_add(struct emu_uhci *emu) {

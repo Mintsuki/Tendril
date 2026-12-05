@@ -277,6 +277,18 @@ void *glue_dma_host(uint64_t bus, size_t size) {
     return NULL;
 }
 
+void *glue_dma_reach(const char *who, uint64_t bus, size_t size) {
+    void *p = glue_dma_host(bus, size);
+    if (p == NULL) {
+        fprintf(
+            stderr, "%s: DMA of %zu bytes at %#llx, outside the driver's memory\n",
+            who, size, (unsigned long long)bus
+        );
+        abort();
+    }
+    return p;
+}
+
 void glue_reset(void) {
     free(table);
     table = NULL;

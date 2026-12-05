@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <tendril/glue.h>
 #include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/check.h>
@@ -781,10 +782,11 @@ static void buffers(void) {
         tendril_transfer_init(&xfer, bulk_out);
         memcpy(low, sent + 1, 64);
         xfer.buffer = low;
-        xfer.dma = (uint64_t)(uintptr_t)low;
+        CHECK(tendril_glue_dma_map(NULL, low, 64, TENDRIL_DMA_TO_DEVICE, &xfer.dma) == 64);
         xfer.length = 64;
         xfer.flags = TENDRIL_XFER_DMA;
         CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK && wait_xfer(&xfer) == TENDRIL_OK);
+        tendril_glue_dma_unmap(NULL, low, 64, TENDRIL_DMA_TO_DEVICE, xfer.dma);
         CHECK(run(bulk_in, got, 64, 0) == TENDRIL_OK && memcmp(got, sent + 1, 64) == 0);
     }
     stop();

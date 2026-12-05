@@ -218,8 +218,13 @@ static void violation(struct emu_xhci *emu, const char *fmt, ...) {
 
 // The driver's memory at bus address `addr`, reached as an IOMMU lets the
 // controller reach it: only within DMA memory or a mapping the driver has not
-// given back. NULL, a violation, where `size` bytes there are not.
+// given back. NULL, a violation, where `size` bytes there are not and the
+// controller was led astray, as it then models hardware that may reach past
+// them.
 static uint8_t *reach(struct emu_xhci *emu, uint64_t addr, size_t size) {
+    if (emu->pristine == NULL || *emu->pristine) {
+        return glue_dma_reach("emu_xhci", addr, size);
+    }
     uint8_t *p = glue_dma_host(addr, size);
     if (p == NULL) {
         violation(

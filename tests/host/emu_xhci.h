@@ -341,6 +341,11 @@ struct emu_xhci {
     bool gone;
     // Violations are counted without a word.
     bool quiet;
+    // Where set, whether the controller has kept to the specification so far,
+    // as the test has it. Once it has not, its DMA past the driver's memory is
+    // a violation, which the IOMMU blocks; otherwise it is the driver's fault,
+    // and stops the run at once.
+    const bool *pristine;
     // What a read of a register gives the driver, from the value the emulator
     // holds. Not asked of the capability registers and PAGESIZE, on which the
     // emulator's own use of the driver's memory rests.

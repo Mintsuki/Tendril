@@ -101,6 +101,10 @@ void glue_iommu(int mode);
 // IOMMU finds them: within DMA memory or a DMA mapping not yet given back, or
 // NULL.
 void *glue_dma_host(uint64_t bus, size_t size);
+// As glue_dma_host(), but where no such memory holds all `size` bytes, the
+// controller that `who` names reached past the driver's memory, and the run
+// stops there.
+void *glue_dma_reach(const char *who, uint64_t bus, size_t size);
 
 // Warnings and errors logged since the reset, and whether a message containing
 // `text` was.

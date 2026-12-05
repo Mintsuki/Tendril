@@ -197,10 +197,25 @@ static size_t count_bits(uint32_t mask) {
     return n;
 }
 
-// Memory the controller reaches by DMA, whose bus addresses are host ones.
-static uint32_t *words(struct emu_ehci *emu, uint32_t link) {
+// Memory the controller reaches by DMA, as an IOMMU lets it: only within the
+// driver's DMA memory and mappings not yet given back. A descriptor is read
+// and written whole, at the size of its 64-bit form (EHCI 1.0, Appendix B).
+#define QH_BYTES 68
+#define QTD_BYTES 52
+#define ITD_BYTES 92
+#define SITD_BYTES 36
+#define FSTN_BYTES 8
+#define LIST_BYTES 4096
+
+static uint32_t *words(struct emu_ehci *emu, uint32_t link, size_t size) {
     uint64_t high = emu->ac64 ? (uint64_t)emu->ctrldsseg << 32 : 0;
-    return (uint32_t *)(uintptr_t)(high | (link & ~(uint32_t)0x1f));
+    return glue_dma_reach("emu_ehci", high | (link & ~(uint32_t)0x1f), size);
+}
+
+// By the type a link gives.
+static size_t link_bytes(uint32_t link) {
+    static const size_t bytes[] = { ITD_BYTES, QH_BYTES, SITD_BYTES, FSTN_BYTES };
+    return bytes[(link >> 1) & 3];
 }
 
 // Copies `n` bytes at `start` of a buffer whose page pointers are `lo` and
@@ -229,7 +244,7 @@ static bool buffer_copy(
         }
         size_t in_page = pos & 0xfff;
         size_t take = min_size(4096 - in_page, n - done);
-        uint8_t *p = (uint8_t *)(uintptr_t)(base + in_page);
+        uint8_t *p = glue_dma_reach("emu_ehci", base + in_page, take);
         if (to_memory) {
             memcpy(p, data + done, take);
         } else {
@@ -778,7 +793,7 @@ static void gather(struct emu_ehci *emu, uint32_t *qh, struct chain *c) {
     uint32_t a = qh[QH_CURRENT];
     c->n = 0;
     for (;;) {
-        uint32_t *q = words(emu, a);
+        uint32_t *q = words(emu, a, QTD_BYTES);
         uint32_t tok = c->n == 0 ? qh[QH_TOKEN] : q[QTD_TOKEN];
         c->addr[c->n] = a & ~(uint32_t)0x1f;
         c->qtd[c->n] = q;
@@ -788,7 +803,7 @@ static void gather(struct emu_ehci *emu, uint32_t *qh, struct chain *c) {
         if ((tok & TOK_IOC) != 0 || c->n == CHAIN_MAX || (q[QTD_NEXT] & LINK_T) != 0) {
             return;
         }
-        if ((words(emu, q[QTD_NEXT])[QTD_TOKEN] & TOK_ACTIVE) == 0) {
+        if ((words(emu, q[QTD_NEXT], QTD_BYTES)[QTD_TOKEN] & TOK_ACTIVE) == 0) {
             return;
         }
         a = q[QTD_NEXT];
@@ -835,7 +850,7 @@ static bool advance(struct emu_ehci *emu, uint32_t *qh) {
     if ((next & LINK_T) != 0) {
         return false;
     }
-    const uint32_t *q = words(emu, next);
+    const uint32_t *q = words(emu, next, QTD_BYTES);
     if ((q[QTD_TOKEN] & TOK_ACTIVE) == 0) {
         return false;
     }
@@ -1559,14 +1574,14 @@ static void run_periodic(struct emu_ehci *emu, uint32_t uf) {
         violation(emu, "a periodic schedule run with no frame list");
         return;
     }
-    const uint32_t *list = words(emu, emu->periodic_base);
+    const uint32_t *list = words(emu, emu->periodic_base, LIST_BYTES);
     uint32_t link = list[(emu->frindex >> 3) & 0x3ff];
     for (size_t n = 0; (link & LINK_T) == 0; n++) {
         if (n == WALK_MAX) {
             violation(emu, "a periodic schedule that loops");
             return;
         }
-        uint32_t *d = words(emu, link);
+        uint32_t *d = words(emu, link, link_bytes(link));
         uint32_t desc = link & ~(uint32_t)0x1f;
         switch ((link >> 1) & 3) {
             case TYPE_ITD: {
@@ -1600,7 +1615,7 @@ static void run_async(struct emu_ehci *emu) {
     bool whole = emu->async_budget == 0;
     size_t budget = whole ? WALK_MAX : emu->async_budget;
     for (size_t n = 0; n < budget; n++) {
-        uint32_t *qh = words(emu, at);
+        uint32_t *qh = words(emu, at, QH_BYTES);
         if ((qh[QH_CHAR] & CHAR_H) != 0 && (emu->cmd & EMU_EHCI_IAAD) != 0) {
             emu->doorbell_head = true;
         }
@@ -2150,7 +2165,7 @@ static bool qh_busy(struct emu_ehci *emu, const uint32_t *qh) {
     if ((tok & TOK_BYTES_MASK) != 0 && (qh[QH_ALT] & LINK_T) == 0) {
         next = qh[QH_ALT];
     }
-    return (next & LINK_T) == 0 && (words(emu, next)[QTD_TOKEN] & TOK_ACTIVE) != 0;
+    return (next & LINK_T) == 0 && (words(emu, next, QTD_BYTES)[QTD_TOKEN] & TOK_ACTIVE) != 0;
 }
 
 #define BUSY_NONE 0
@@ -2170,7 +2185,7 @@ static int busy(struct emu_ehci *emu) {
     if ((emu->cmd & CMD_ASE) != 0 && emu->async_addr != 0) {
         uint32_t at = emu->async_addr;
         for (size_t n = 0; n < WALK_MAX; n++) {
-            const uint32_t *qh = words(emu, at);
+            const uint32_t *qh = words(emu, at, QH_BYTES);
             if (qh_busy(emu, qh)) {
                 return BUSY_ASYNC;
             }
@@ -2191,11 +2206,11 @@ static int busy(struct emu_ehci *emu) {
             return BUSY_PERIODIC;
         }
     }
-    const uint32_t *list = words(emu, emu->periodic_base);
+    const uint32_t *list = words(emu, emu->periodic_base, LIST_BYTES);
     for (size_t f = 0; f < 1024; f++) {
         uint32_t link = list[f];
         for (size_t n = 0; n < WALK_MAX && (link & LINK_T) == 0; n++) {
-            const uint32_t *d = words(emu, link);
+            const uint32_t *d = words(emu, link, link_bytes(link));
             uint32_t type = (link >> 1) & 3;
             if (type == TYPE_ITD) {
                 for (size_t t = 0; t < 8; t++) {

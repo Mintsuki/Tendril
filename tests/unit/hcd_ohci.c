@@ -35,6 +35,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <tendril/glue.h>
 #include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/check.h>
@@ -493,12 +494,14 @@ static void buffer_layouts(void) {
         a = mem + 0x10ff0;
         fill(a, 100, 17);
         prepare(&xfer, out, a, 100, TENDRIL_XFER_DMA);
-        xfer.dma = (uint64_t)(uintptr_t)a;
+        CHECK(tendril_glue_dma_map(NULL, a, 100, TENDRIL_DMA_TO_DEVICE, &xfer.dma) == 100);
         CHECK(run(&xfer) == TENDRIL_OK);
+        tendril_glue_dma_unmap(NULL, a, 100, TENDRIL_DMA_TO_DEVICE, xfer.dma);
         b = mem + 0x12fc0;
         prepare(&xfer, in, b, 100, TENDRIL_XFER_DMA);
-        xfer.dma = (uint64_t)(uintptr_t)b;
+        CHECK(tendril_glue_dma_map(NULL, b, 100, TENDRIL_DMA_FROM_DEVICE, &xfer.dma) == 100);
         CHECK(run(&xfer) == TENDRIL_OK && memcmp(a, b, 100) == 0);
+        tendril_glue_dma_unmap(NULL, b, 100, TENDRIL_DMA_FROM_DEVICE, xfer.dma);
     }
     stop();
 }
@@ -676,7 +679,7 @@ static void stray_writeback(struct emu_ohci *e, uint32_t ed, uint32_t td, int ki
     (void)e;
     (void)td;
     if (kind == EMU_OHCI_WB_TD && stray_head != 0) {
-        uint8_t *p = (uint8_t *)(uintptr_t)(ed + 8);
+        uint8_t *p = glue_dma_reach("hcd_ohci", ed + 8, 4);
         for (size_t i = 0; i < 4; i++) {
             p[i] = (uint8_t)(stray_head >> (8 * i));
         }

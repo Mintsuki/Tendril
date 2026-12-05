@@ -494,7 +494,9 @@ static void cmd_skipped(void) {
         // The Reset Endpoint and the Disable Slot queued after it. The
         // controller, which never disabled the slot, goes on reading its ring,
         // no longer the driver's memory.
+        static const bool pristine = false;
         emu.quiet = true;
+        emu.pristine = &pristine;
         emu_xhci_post(&emu, stop + 16, ok, cmd_ev);
         emu_xhci_post(&emu, stop + 32, ok, cmd_ev);
         emu_xhci_run(&emu, 100);

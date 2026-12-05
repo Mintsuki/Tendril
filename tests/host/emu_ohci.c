@@ -158,17 +158,19 @@
 
 // Memory, by bus address
 
-static uint8_t *mem(uint32_t address) {
-    return (uint8_t *)(uintptr_t)address;
+// As an IOMMU lets the controller reach it: only within the driver's DMA
+// memory and mappings not yet given back.
+static uint8_t *mem(uint32_t address, size_t size) {
+    return glue_dma_reach("emu_ohci", address, size);
 }
 
 static uint32_t load32(uint32_t address) {
-    const uint8_t *p = mem(address);
+    const uint8_t *p = mem(address, 4);
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
 static void store32(uint32_t address, uint32_t value) {
-    uint8_t *p = mem(address);
+    uint8_t *p = mem(address, 4);
     p[0] = (uint8_t)value;
     p[1] = (uint8_t)(value >> 8);
     p[2] = (uint8_t)(value >> 16);
@@ -176,12 +178,12 @@ static void store32(uint32_t address, uint32_t value) {
 }
 
 static uint16_t load16(uint32_t address) {
-    const uint8_t *p = mem(address);
+    const uint8_t *p = mem(address, 2);
     return (uint16_t)(p[0] | p[1] << 8);
 }
 
 static void store16(uint32_t address, uint16_t value) {
-    uint8_t *p = mem(address);
+    uint8_t *p = mem(address, 2);
     p[0] = (uint8_t)value;
     p[1] = (uint8_t)(value >> 8);
 }
@@ -500,13 +502,13 @@ static uint32_t buffer_at(uint32_t cbp, uint32_t be, size_t offset) {
 
 static void buffer_read(uint32_t cbp, uint32_t be, size_t offset, uint8_t *out, size_t n) {
     for (size_t i = 0; i < n; i++) {
-        out[i] = *mem(buffer_at(cbp, be, offset + i));
+        out[i] = *mem(buffer_at(cbp, be, offset + i), 1);
     }
 }
 
 static void buffer_write(uint32_t cbp, uint32_t be, size_t offset, const uint8_t *in, size_t n) {
     for (size_t i = 0; i < n; i++) {
-        *mem(buffer_at(cbp, be, offset + i)) = in[i];
+        *mem(buffer_at(cbp, be, offset + i), 1) = in[i];
     }
 }
 
@@ -857,7 +859,7 @@ static void serve_packet(struct emu_ohci *emu, uint32_t ed, uint32_t td, size_t 
             for (size_t i = 0; !in && i < size; i++) {
                 size_t v = start + i;
                 uint32_t page = (v & 0x1000) != 0 ? be & ~(uint32_t)0xfff : bp0;
-                buf[i] = *mem(page | (uint32_t)(v & 0xfff));
+                buf[i] = *mem(page | (uint32_t)(v & 0xfff), 1);
             }
             int st = model_transfer(model, address, 0, buf, size, &actual);
             if (st == TENDRIL_OK && in) {
@@ -872,7 +874,7 @@ static void serve_packet(struct emu_ohci *emu, uint32_t ed, uint32_t td, size_t 
             for (size_t i = 0; in && i < actual; i++) {
                 size_t v = start + i;
                 uint32_t page = (v & 0x1000) != 0 ? be & ~(uint32_t)0xfff : bp0;
-                *mem(page | (uint32_t)(v & 0xfff)) = buf[i];
+                *mem(page | (uint32_t)(v & 0xfff), 1) = buf[i];
             }
         }
     }
