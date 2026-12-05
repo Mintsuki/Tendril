@@ -213,6 +213,20 @@ static void start_failures(void) {
         CHECK(tendril_hc_num_ports(emu.hc) == 2);
     }
     stop();
+    // So is one too short for a frame's overhead, which would leave
+    // FSLargestDataPacket negative; a longer one is kept.
+    static const uint32_t intervals[][2] = { { 100, 11999 }, { 210, 11999 }, { 12002, 12002 } };
+    for (size_t i = 0; i < sizeof(intervals) / sizeof(intervals[0]); i++) {
+        setup(EMU_OHCI_HCFS_RESET);
+        emu.boot_fm_interval = intervals[i][0];
+        if (add() != NULL) {
+            uint32_t fi = intervals[i][1];
+            CHECK((emu.fm_interval & 0x3fff) == fi);
+            CHECK((emu.fm_interval >> 16 & 0x7fff) == (fi - 210) * 6 / 7);
+            CHECK((emu.fm_interval & 0x80000000) != 0);
+        }
+        stop();
+    }
 }
 
 // Interrupts route completions and port changes, and the driver claims only

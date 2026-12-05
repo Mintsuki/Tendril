@@ -2010,8 +2010,10 @@ static int ohci_start(struct tendril_hc *hc) {
     }
 
     take_ownership(hc);
+    // FrameInterval as firmware left it, unless too short for the overhead, as
+    // 0 is.
     uint32_t fi = reg_read(hc, REG_FM_INTERVAL) & FI_MASK;
-    if (fi == 0) {
+    if (fi <= MAX_OVERHEAD) {
         fi = FI_DEFAULT;
     }
     reg_write(hc, REG_COMMAND_STATUS, CMD_HCR);
