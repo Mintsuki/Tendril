@@ -588,25 +588,19 @@ static size_t fill_qtd_buffers(
     uint64_t pages[5];
     size_t n = 0;
 
+    // Past the cursor's end, pages have no room and read as 0.
     while (n < 5 && total < want) {
         uint64_t a = cursor_addr(&probe);
-        size_t room = cursor_page_room(&probe);
-        if (room == 0) {
-            break;
-        }
         // After the first page, data has to start on a page boundary.
         if (n != 0 && (a & 0xfff) != 0) {
             break;
         }
         pages[n++] = a;
-        size_t take = MIN(room, want - total);
+        size_t take = MIN(cursor_page_room(&probe), want - total);
         total += take;
         cursor_advance(&probe, take);
-        if (take < room) {
-            break;
-        }
     }
-    if (total < want && total >= mps) {
+    if (total < want) {
         total -= total % mps;
     }
     for (size_t i = 0; i < 5; i++) {
@@ -877,7 +871,7 @@ static void start_unlink(struct tendril_hc *hc, struct ehci_qh *qh) {
     qh->unlinking = true;
     list_add_tail(&e->unlinking, &qh->unlink_node);
     qh->iaa_again = false;
-    if (!qh->periodic && !e->iaa_pending && !hc->dead) {
+    if (!qh->periodic && !e->iaa_pending) {
         e->iaa_pending = true;
         e->iaa_start = tendril_now();
         op_write(hc, OP_USBCMD, op_read(hc, OP_USBCMD) | CMD_IAAD);
@@ -1314,9 +1308,7 @@ static void process_unlinks(struct tendril_hc *hc, bool iaa) {
     uint32_t frame = current_frame(hc);
     bool again = false;
 
-    if (e->iaa_pending
-     && (iaa || hc->dead
-      || tendril_now() - e->iaa_start > IAA_TIMEOUT_MS * NS_PER_MS)) {
+    if (e->iaa_pending && (iaa || tendril_now() - e->iaa_start > IAA_TIMEOUT_MS * NS_PER_MS)) {
         e->iaa_pending = false;
         iaa = true;
     }
@@ -1324,8 +1316,7 @@ static void process_unlinks(struct tendril_hc *hc, bool iaa) {
         struct ehci_qh *qh = CONTAINER_OF(it, struct ehci_qh, unlink_node);
         bool safe;
         if (qh->periodic) {
-            safe = hc->dead
-                || ((frame - qh->unlink_frame) & (FRAMES - 1)) >= 2;
+            safe = ((frame - qh->unlink_frame) & (FRAMES - 1)) >= 2;
         } else if (qh->iaa_again) {
             safe = false;
             again = true;
@@ -1336,7 +1327,7 @@ static void process_unlinks(struct tendril_hc *hc, bool iaa) {
             finish_unlink(hc, qh);
         }
     }
-    if (again && !e->iaa_pending && !hc->dead) {
+    if (again && !e->iaa_pending) {
         LIST_FOR_EACH(it, &e->unlinking) {
             CONTAINER_OF(it, struct ehci_qh, unlink_node)->iaa_again = false;
         }
@@ -1548,9 +1539,7 @@ static int build_sitds(
     size_t frame_step = MAX(ep->interval / 8, (uint32_t)1);
     struct cursor c;
 
-    if (dev->tt_hub == NULL) {
-        return TENDRIL_ERR_UNSUPPORTED;
-    }
+    // open_endpoint() took the endpoint as its device has a TT.
     ix->count = xfer->num_iso_packets;
     ix->descs = tendril_zalloc(ix->count * sizeof(void *));
     if (ix->descs == NULL) {
@@ -1802,7 +1791,7 @@ static void scan_iso(struct tendril_hc *hc) {
         if (cancelled && !past) {
             continue;
         }
-        if (!iso_collect(hc, ix, past || cancelled)) {
+        if (!iso_collect(hc, ix, past)) {
             continue;
         }
         if (!past) {
@@ -1830,9 +1819,6 @@ static void cancel_iso(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     struct ehci_iso_xfer *ix = iso_state(xfer);
     xfer->internal.hcd_data[ED_FLAGS] |= EF_CANCEL;
     for (size_t i = 0; i < ix->count; i++) {
-        if (ix->descs[i] == NULL) {
-            continue;
-        }
         if (ix->high_speed) {
             struct ehci_itd *itd = ix->descs[i];
             iso_unlink(hc, &itd->iso);
@@ -2108,20 +2094,13 @@ static void port_timer_work(struct tendril_work *work) {
     struct ehci *e = CONTAINER_OF(work, struct ehci, port_timer.work);
     struct tendril_hc *hc = e->hc;
     hc_lock(hc);
-    bool again = false;
+    // Armed anew as each resume starts, the timer comes once the last to start
+    // is over, and the others with it.
     for (size_t p = 1; !hc->dead && p <= e->num_ports; p++) {
-        if (!e->resuming[p - 1]) {
-            continue;
-        }
-        advance_resume(hc, (uint8_t)p, op_read(hc, OP_PORTSC(p)));
         if (e->resuming[p - 1]) {
-            again = true;
-        } else {
+            advance_resume(hc, (uint8_t)p, op_read(hc, OP_PORTSC(p)));
             tendril_roothub_changed(hc, (uint8_t)p);
         }
-    }
-    if (again) {
-        tendril_timer_arm(hc, &e->port_timer, 2 * NS_PER_MS);
     }
     hc_unlock(hc);
 }
@@ -2349,9 +2328,6 @@ static void fail_everything(struct tendril_hc *hc) {
 }
 
 static void controller_died(struct tendril_hc *hc, const char *why) {
-    if (hc->dead) {
-        return;
-    }
     LOG_ERROR("EHCI: controller failed: %s", why);
     hc->dead = true;
     op_write(hc, OP_USBCMD, op_read(hc, OP_USBCMD) & ~CMD_RS);
