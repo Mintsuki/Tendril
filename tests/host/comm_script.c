@@ -1119,6 +1119,45 @@ static bool net_seeds(const char *dir) {
         model_net_receive(&net, frame, sizeof(frame), 300);
         ok &= record(dir, adapters[i].name, &net.device, net_script, sizeof(net_script));
     }
+    // Each malformed framing the models make, a frame to a transfer.
+    static const struct {
+        const char *name;
+        int kind;
+        uint32_t layout;
+        int first;
+        int last;
+    } bad[] = {
+        {
+            "net-ncm-bad", MODEL_NET_NCM, 0, MODEL_NET_BAD_NTH_SIGNATURE,
+            MODEL_NET_BAD_DATAGRAM_OVERLAP
+        },
+        {
+            "net-ncm-bad-more", MODEL_NET_NCM, 0, MODEL_NET_BAD_NDP_INDEX_PAST,
+            MODEL_NET_BAD_DATAGRAM_PAST
+        },
+        {
+            "net-rndis-bad", MODEL_NET_RNDIS, 0, MODEL_NET_BAD_TYPE,
+            MODEL_NET_BAD_DATA_LENGTH
+        },
+        {
+            "net-ecm-bad-crc", MODEL_NET_ECM, MODEL_NET_CRC32, MODEL_NET_BAD_CRC,
+            MODEL_NET_BAD_CRC
+        }
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        model_net_init(&net, bad[i].kind, bad[i].layout, TENDRIL_SPEED_HIGH);
+        model_net_link(&net, true, 0);
+        for (size_t b = (size_t)bad[i].first; b <= (size_t)bad[i].last; b++) {
+            net.rx_bad = (int)b;
+            model_net_receive(&net, frame, sizeof(frame), 20);
+        }
+        ok &= record(dir, bad[i].name, &net.device, net_script, sizeof(net_script));
+    }
+    // An RNDIS device that loses its filters, which a keepalive finds, and the
+    // reset after it sets again.
+    model_net_init(&net, MODEL_NET_RNDIS, 0, TENDRIL_SPEED_HIGH);
+    model_net_lose_state(&net, 1000);
+    ok &= record(dir, "net-rndis-lost", &net.device, net_script, sizeof(net_script));
     return ok;
 }
 
