@@ -416,6 +416,8 @@ void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t
     uint64_t given = (uint64_t)(uintptr_t)ptr;
     if ((uintptr_t)ptr == map_shifted) {
         given += 0x100;
+        // The memory's next mapping is not shifted.
+        map_shifted = 0;
     }
     if (dma != given) {
         die("unmap of an address the mapping did not give", (uintptr_t)ptr, size);
