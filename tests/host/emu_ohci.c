@@ -191,7 +191,9 @@ static void fault(struct emu_ohci *emu, const char *what, uint32_t address) {
         snprintf(emu->fault, sizeof(emu->fault), "%s (%#x)", what, address);
     }
     emu->faults++;
-    fprintf(stderr, "emu_ohci: %s (%#x)\n", what, address);
+    if (!emu->quiet) {
+        fprintf(stderr, "emu_ohci: %s (%#x)\n", what, address);
+    }
 }
 
 static uint64_t now(void) {
@@ -327,7 +329,9 @@ static uint32_t step_toggle(
     uint32_t device = (t->bits & bit) != 0 ? 1 : 0;
     if (device != toggle) {
         emu->toggle_errors++;
-        fprintf(stderr, "emu_ohci: data toggle out of step on endpoint %02x\n", address);
+        if (!emu->quiet) {
+            fprintf(stderr, "emu_ohci: data toggle out of step on endpoint %02x\n", address);
+        }
     }
     uint32_t next = toggle ^ (uint32_t)(packets & 1);
     if (next != 0) {
@@ -359,7 +363,13 @@ static bool injected(struct emu_ohci *emu, uint8_t address, uint8_t endpoint, ui
 // Interrupts and the done queue
 
 static void raise(struct emu_ohci *emu, uint32_t bits) {
-    emu->status |= bits;
+    emu->status |= bits & ~emu->status_drop;
+}
+
+static void written_back(struct emu_ohci *emu, uint32_t ed, uint32_t td, int kind) {
+    if (emu->writeback != NULL) {
+        emu->writeback(emu, ed, td, kind);
+    }
 }
 
 static void port_change(struct emu_ohci *emu, struct emu_ohci_port *p, uint32_t bits) {
@@ -399,6 +409,7 @@ static void retire_td(
     }
     store32(ed + 8, head);
     retire(emu, td, flags);
+    written_back(emu, ed, td, EMU_OHCI_WB_TD);
 }
 
 static bool retried(uint32_t cc) {
@@ -426,6 +437,7 @@ static void fail_td(struct emu_ohci *emu, uint32_t ed, uint32_t td, uint32_t cc,
     if (retried(cc) && ec < 2) {
         flags &= ~((uint32_t)0xf << TD_CC_SHIFT | (uint32_t)3 << TD_EC_SHIFT);
         store32(td, flags | cc << TD_CC_SHIFT | (ec + 1) << TD_EC_SHIFT);
+        written_back(emu, ed, td, EMU_OHCI_WB_PARTIAL);
         return;
     }
     retire_td(emu, ed, td, cc, retried(cc) ? 3 : 0, toggle);
@@ -746,6 +758,7 @@ static bool general_ed(struct emu_ohci *emu, uint32_t ed, int list) {
         store32(td + 4, buffer_at(cbp, be, v.moved));
         tdf &= ~TD_STATE_MASK;
         store32(td, tdf | CC_FRESH << TD_CC_SHIFT | (2 | next) << TD_T_SHIFT);
+        written_back(emu, ed, td, EMU_OHCI_WB_PARTIAL);
         return true;
     }
     uint32_t done = EMU_OHCI_CC_NOERROR;
@@ -770,6 +783,7 @@ static void retire_itd(struct emu_ohci *emu, uint32_t ed, uint32_t td, uint32_t 
     uint32_t head = load32(ed + 8);
     store32(ed + 8, (load32(td + 8) & ED_PTR_MASK) | (head & ED_CARRY));
     retire(emu, td, flags);
+    written_back(emu, ed, td, EMU_OHCI_WB_ITD);
 }
 
 static void serve_packet(struct emu_ohci *emu, uint32_t ed, uint32_t td, size_t r) {
@@ -832,6 +846,8 @@ static void serve_packet(struct emu_ohci *emu, uint32_t ed, uint32_t td, size_t 
     store16(td + 16 + 2 * (uint32_t)r, psw);
     if (r == fc) {
         retire_itd(emu, ed, td, EMU_OHCI_CC_NOERROR);
+    } else {
+        written_back(emu, ed, td, EMU_OHCI_WB_PACKET);
     }
 }
 
@@ -984,7 +1000,9 @@ static bool observe_ed(struct emu_ohci *emu, uint32_t ed) {
     } else if (r->frame + 1 == frame && (r->flags & ED_SKIP) == 0 && (r->head & ED_HALTED) == 0
             && r->head != head) {
         emu->head_writes++;
-        fprintf(stderr, "emu_ohci: HeadP changed under an active descriptor (%#x)\n", ed);
+        if (!emu->quiet) {
+            fprintf(stderr, "emu_ohci: HeadP changed under an active descriptor (%#x)\n", ed);
+        }
     }
     r->frame = frame;
     r->flags = flags;
@@ -1501,12 +1519,12 @@ static uint32_t emu_read(struct glue_device *dev, uint32_t offset, size_t size) 
             return emu->rh_b;
         }
         case REG_RH_STATUS: {
-            return emu->rh_status;
+            return emu->rh_status ^ emu->rh_status_flip;
         }
         default: {
             size_t n = (offset - REG_RH_PORT) / 4 + 1;
             if (offset >= REG_RH_PORT && n <= num_ports(emu)) {
-                return port_read(emu, n);
+                return port_read(emu, n) ^ emu->port_flip[n - 1];
             }
             return 0;
         }
@@ -1804,6 +1822,10 @@ bool emu_ohci_interrupting(struct emu_ohci *emu) {
 
 void emu_ohci_advance(struct emu_ohci *emu, uint64_t ms) {
     glue_set_now(now() + ms * NS_PER_MS);
+    sync(emu, now());
+}
+
+void emu_ohci_sync(struct emu_ohci *emu) {
     sync(emu, now());
 }
 

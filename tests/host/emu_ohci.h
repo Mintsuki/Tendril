@@ -91,6 +91,14 @@ struct model_device;
 #define EMU_OHCI_SMM_RELEASE 0
 #define EMU_OHCI_SMM_KEEP 1
 
+// What the controller just wrote back, for a writeback hook: a general TD
+// retired, one served part way or failed short of retiring, an isochronous TD
+// retired, and one of its packets served short of that.
+#define EMU_OHCI_WB_TD 0
+#define EMU_OHCI_WB_PARTIAL 1
+#define EMU_OHCI_WB_ITD 2
+#define EMU_OHCI_WB_PACKET 3
+
 struct emu_ohci_port {
     struct model_device *model;
     bool powered;
@@ -189,6 +197,18 @@ struct emu_ohci {
     size_t td_packets;
     size_t td_budget;
     size_t skip_periodic;
+    // Out of the specification, for the fuzzer: `writeback` is called with
+    // each descriptor the controller writes back (EMU_OHCI_WB_*), and whatever
+    // it changes in the TD and in HeadP stands; interrupt status bits in
+    // `status_drop` are never raised, and bits in `rh_status_flip` and
+    // `port_flip` read inverted in HcRhStatus and each HcRhPortStatus. Quiet,
+    // nothing it sees against the specification is printed.
+    void (*writeback)(struct emu_ohci *emu, uint32_t ed, uint32_t td, int kind);
+    void *ctx;
+    uint32_t status_drop;
+    uint32_t rh_status_flip;
+    uint32_t port_flip[EMU_OHCI_PORTS];
+    bool quiet;
 
     // Registers.
     uint32_t control;
@@ -282,6 +302,8 @@ bool emu_ohci_interrupting(struct emu_ohci *emu);
 // Moves the clock on by `ms`, the controller running and the library not
 // looking, as when it is slow to poll.
 void emu_ohci_advance(struct emu_ohci *emu, uint64_t ms);
+// Runs whatever fell due by now, before a test changes the state directly.
+void emu_ohci_sync(struct emu_ohci *emu);
 
 // Runs the controller for `ms` of fake time: in irq mode, polling only on an
 // interrupt that tendril_hc_irq() takes, or when the last poll asked to be
