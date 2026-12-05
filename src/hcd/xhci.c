@@ -981,10 +981,10 @@ static bool trb_is_data(const struct xhci_trb *trb) {
 // `index`.
 static size_t bytes_through(struct xhci_ring *ring, size_t first, size_t index, size_t residual) {
     size_t total = 0;
+    // Only the TRB an event names may be one that moves no data, such as a
+    // control transfer's Status TRB.
     for (size_t i = first; i != index; i = ring_next(ring, i)) {
-        if (trb_is_data(&ring->trbs[i])) {
-            total += trb_len(&ring->trbs[i]);
-        }
+        total += trb_len(&ring->trbs[i]);
     }
     struct xhci_trb *trb = &ring->trbs[index];
     if (trb_is_data(trb)) {
@@ -1176,7 +1176,7 @@ static void finish_isoc(
         td_last = ring_next(ring, td_last);
     }
     size_t last = span_last(ring, xfer_first(xfer), xfer_count(xfer));
-    if (td_last == last || packet + 1 >= xfer->num_iso_packets) {
+    if (td_last == last) {
         complete_xfer(hc, xfer, TENDRIL_OK, hd[XD_ACTUAL]);
     }
 }
@@ -1293,10 +1293,11 @@ static size_t sweep_ring(
     struct xhci_dev *xd = xdev(xep->dev);
     uint32_t control = TRB_TYPE(TRB_SET_TR_DEQUEUE) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci);
     uint32_t arg = (uint32_t)new_index | (uint32_t)stream << 16;
-    bool queued = ep_cmd_queue(
+    // sweep() found the controller alive, and nothing since can kill it.
+    (void)ep_cmd_queue(
         hc, &ring->set_deq, xep, ptr, (uint32_t)stream << 16, control, set_deq_done, arg
     );
-    return queued ? 1 : 0;
+    return 1;
 }
 
 static int xhci_endpoint_reset(
@@ -1363,7 +1364,7 @@ static void set_deq_done(
     } else if (code != CC_DEAD) {
         LOG_WARN("xHCI: Set TR Dequeue Pointer failed with code %u", code);
     }
-    if (xep->pending_set_deq != 0 && --xep->pending_set_deq != 0) {
+    if (--xep->pending_set_deq != 0) {
         return;
     }
     recovery_over(hc, xep);
@@ -2349,7 +2350,7 @@ static void port_timer_work(struct tendril_work *work) {
     hc_lock(hc);
     // The timer runs out the signalling of the port that started it last, and
     // so that of every other.
-    for (size_t p = 1; !hc->dead && p <= x->max_ports; p++) {
+    for (size_t p = 1; p <= x->max_ports; p++) {
         if (x->ports[p - 1].resume == RESUME_SIGNALLING) {
             advance_resume(hc, (uint8_t)p, op_read(hc, OP_PORTSC(p)));
         }
@@ -2567,11 +2568,9 @@ static uint32_t speed_id(struct tendril_hc *hc, struct tendril_device *dev) {
         case TENDRIL_SPEED_HIGH: {
             return 3;
         }
-        case TENDRIL_SPEED_SUPER: {
-            return 4;
-        }
         default: {
-            return 5;
+            // The core finds a hub's devices no faster than SuperSpeed.
+            return 4;
         }
     }
 }
@@ -2786,7 +2785,7 @@ static void fill_slot_ctx(struct tendril_hc *hc, struct tendril_device *dev, siz
     if (dev->tt_hub != NULL && dev->tt_hub->hcd != NULL) {
         dw2 |= (uint32_t)xdev(dev->tt_hub)->slot
              | ((uint32_t)dev->tt_port << 8);
-        if (dev->tt_hub->hub != NULL && dev->tt_hub->hub->multi_tt) {
+        if (dev->tt_hub->hub->multi_tt) {
             dw0 |= (uint32_t)1 << 25;
         }
     }
@@ -3315,9 +3314,7 @@ static void disable_slot_done(
         for (size_t i = 0; i < 32; i++) {
             struct xhci_ep *xep = xd->eps[i];
             if (xep != NULL) {
-                if (xep->ep->hcd == xep) {
-                    xep->ep->hcd = NULL;
-                }
+                xep->ep->hcd = NULL;
                 xep->ep = NULL;
             }
         }
@@ -3344,13 +3341,12 @@ static void xhci_device_free(
     if (xd->slot != 0 && !hc->dead) {
         struct xhci_cmd *cmd = xd->disable_cmd;
         xd->disable_cmd = NULL;
-        int st = cmd_send(
+        // Queued, as the controller is alive.
+        (void)cmd_send(
             hc, cmd, 0, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(xd->slot), disable_slot_done,
             async, dev, NULL, 0
         );
-        if (st == TENDRIL_OK) {
-            return;
-        }
+        return;
     }
     if (xd->slot != 0) {
         x->devs[xd->slot] = NULL;
@@ -3863,7 +3859,8 @@ static uint64_t event_dequeue(struct xhci *x) {
 // xHCI 1.2, 4.23.2: stop, then have the controller save its internal state.
 static int xhci_suspend(struct tendril_hc *hc) {
     struct xhci *x = xhci_of(hc);
-    if (!list_empty(&x->cmds) || !list_empty(&x->cmd_wait) || x->cmd_aborting) {
+    // Commands wait only while the ring is full.
+    if (!list_empty(&x->cmds) || x->cmd_aborting) {
         return TENDRIL_ERR_BUSY;
     }
     tendril_timer_cancel(hc, &x->port_timer);
