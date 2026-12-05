@@ -1249,6 +1249,13 @@ static bool xhci_seeds(const char *dir) {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 13, 16, 3, 0, 5, 0, 0, 0,
         0, 0, 12, 7, 0, 26, 0, 0xf4, 1, 6, 0, 0, 4, 0, 0, 0, 2, 4, 4, 9, 0, 5, 0, 16, 2, 1, 4, 100
     };
+    // Events naming a TRB 8 bytes into a transfer ring, and into the command
+    // ring.
+    static const uint8_t event_misaligned[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 18, 3, 0, 0, 8, 0, 6, 0,
+        0, 4, 0, 0, 0, 2, 4, 1, 0x88, 20, 0, 3, 0, 0, 0, 0, 0, 8, 0, 0x88, 1, 0, 0, 0, 0, 0, 0, 0,
+        8, 0, 4, 10
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1282,6 +1289,7 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "reset-held", reset_held, sizeof(reset_held));
     ok &= write_file(dir, "reconfig-held", reconfig_held, sizeof(reconfig_held));
     ok &= write_file(dir, "reset-wait-nomem", reset_wait_nomem, sizeof(reset_wait_nomem));
+    ok &= write_file(dir, "event-misaligned", event_misaligned, sizeof(event_misaligned));
     return ok;
 }
 

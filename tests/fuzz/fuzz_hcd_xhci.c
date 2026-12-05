@@ -78,11 +78,12 @@
 // add to an input's work: a step repeated takes 1, and a transfer 1 for each
 // 64 KiB it moves and 1 more.
 #define WORK 4096
-// The operations of more() and hub_op() take operation bytes of their own,
-// ones that no input of the corpus held, so that its inputs keep their
-// meaning.
+// The operations of more(), hub_op(), and events naming TRBs by the byte take
+// operation bytes of their own, ones that inputs of the corpus all but never
+// held, so that they keep their meaning.
 #define OP_MORE 0xa5
 #define OP_HUB 0xb4
+#define OP_EVENT 0x88
 #define PENDING 16
 #define HOOKS 4
 // The fake time an input may run for, in ms.
@@ -809,21 +810,22 @@ static uint8_t pick_address(size_t m, uint8_t pick) {
 }
 
 // A TRB the event may name: in the command ring, or in an endpoint's ring, as
-// the emulator's dequeue pointers place them, or anywhere.
-static uint64_t pick_trb(uint8_t how, size_t slot, size_t dci) {
-    int64_t step = (int8_t)next8();
+// the emulator's dequeue pointers place them, `unit` bytes a step from them,
+// or anywhere.
+static uint64_t pick_trb(uint8_t how, size_t slot, size_t dci, int64_t unit) {
+    int64_t step = (int8_t)next8() * unit;
     const struct emu_xhci_ep *ep = &w.emu.slots[slot % (EMU_XHCI_SLOTS + 1)].eps[dci % 32];
     switch (how % 5) {
         case 0: {
-            return w.emu.cmd.deq + (uint64_t)(step * 16);
+            return w.emu.cmd.deq + (uint64_t)step;
         }
         case 1: {
-            return ep->ring.deq + (uint64_t)(step * 16);
+            return ep->ring.deq + (uint64_t)step;
         }
         case 2: {
             if (ep->lsa && ep->num_streams > 1) {
                 return ep->streams[1 + (size_t)next8() % (ep->num_streams - 1)].deq
-                     + (uint64_t)(step * 16);
+                     + (uint64_t)step;
             }
             return 0;
         }
@@ -836,8 +838,9 @@ static uint64_t pick_trb(uint8_t how, size_t slot, size_t dci) {
     }
 }
 
-// An event of the controller's own making.
-static void inject(uint8_t arg) {
+// An event of the controller's own making, naming TRBs a whole TRB apart, or
+// any byte.
+static void inject(uint8_t arg, int64_t unit) {
     static const uint8_t types[] = {
         EMU_XHCI_TRANSFER_EVENT, EMU_XHCI_COMMAND_COMPLETION, EMU_XHCI_PORT_STATUS_CHANGE,
         EMU_XHCI_HOST_CONTROLLER_EVENT, 35, 36, 38, 39, 1, 0
@@ -847,7 +850,7 @@ static void inject(uint8_t arg) {
     uint8_t dci = next8();
     uint8_t code = pick_code(next8());
     uint32_t residual = next32() & 0xffffff;
-    uint64_t trb = pick_trb(arg >> 4, slot, dci);
+    uint64_t trb = pick_trb(arg >> 4, slot, dci, unit);
     if (type == EMU_XHCI_PORT_STATUS_CHANGE) {
         trb = (uint64_t)slot << 24;
     }
@@ -1175,6 +1178,10 @@ static void step(void) {
         hub_op(arg);
         return;
     }
+    if (op == OP_EVENT) {
+        inject(arg, 1);
+        return;
+    }
     switch (op % 20) {
         case 0: {
             plug_root(arg, next8());
@@ -1215,7 +1222,7 @@ static void step(void) {
             break;
         }
         case 11: {
-            inject(arg);
+            inject(arg, 16);
             break;
         }
         case 12: {
