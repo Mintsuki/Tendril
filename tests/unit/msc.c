@@ -1076,6 +1076,32 @@ static void request_order(void) {
     finish(hc, &m);
 }
 
+// A request that ends during the call that submits it waits for
+// tendril_hc_poll() to report it, and one after it that the driver's unbinding
+// ends comes after it, though the unbinding reports it at once.
+static void order_at_unbind(void) {
+    struct model_msc m;
+    struct io ios[2];
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.luns[0].write_protected = true;
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *lun = seen.luns[0];
+    CHECK(tendril_msc_write_protected(lun));
+    // The configuration change refuses the read's transfers, and the device
+    // reset that follows them, until it unbinds the driver.
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(tendril_device_set_configuration(dev, 1, NULL, NULL) == TENDRIL_OK);
+    completions = 0;
+    CHECK(submit(lun, &ios[0], TENDRIL_MSC_FLUSH, 0, 0, NULL) == TENDRIL_OK);
+    CHECK(submit(lun, &ios[1], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(!ios[0].done && !ios[1].done);
+    fake_hc_run(hc, 500);
+    CHECK(ios[0].done && ios[0].order == 1 && ios[0].req.status == TENDRIL_OK);
+    CHECK(ios[1].done && ios[1].order == 2 && ios[1].req.status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(seen.attaches == 2);
+    finish(hc, &m);
+}
+
 // Failed commands of requests: retried, and given up on.
 static void request_retries(void) {
     struct model_msc m;
@@ -3808,6 +3834,7 @@ static const struct check_case cases[] = {
     { "few_callbacks", few_callbacks },
     { "capacity_retries", capacity_retries },
     { "request_order", request_order },
+    { "order_at_unbind", order_at_unbind },
     { "request_retries", request_retries },
     { "request_not_ready", request_not_ready },
     { "medium_changes", medium_changes },

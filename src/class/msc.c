@@ -2880,8 +2880,10 @@ static void done_later(struct tendril_msc *msc) {
     hc_unlock(msc->hc);
 }
 
+// A request waits behind those that wait for done_work, as requests complete
+// in order.
 static void req_finish(struct tendril_msc *msc, struct tendril_msc_request *req) {
-    if (msc->in_call != 0) {
+    if (msc->in_call != 0 || !list_empty(&msc->done_reqs)) {
         list_add_tail(&msc->done_reqs, &req->internal.node);
         done_later(msc);
         return;
