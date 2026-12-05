@@ -198,13 +198,15 @@ struct emu_uhci {
 
     // Misbehaviour: the controller does not halt, does not run, or never ends
     // a reset; Resume Detect never clears; it is gone, its registers reading
-    // as all ones; its interrupt never reaches the line.
+    // as all ones; its interrupt never reaches the line; it stopped without a
+    // word (see emu_uhci_freeze()).
     bool never_halt;
     bool never_run;
     bool never_reset;
     bool rd_stuck;
     bool gone;
     bool irq_lost;
+    bool frozen;
 
     // Registers and PCI configuration space.
     uint16_t cmd;
@@ -292,6 +294,10 @@ void emu_uhci_fail(struct emu_uhci *emu, uint16_t status);
 void emu_uhci_raise(struct emu_uhci *emu, uint16_t status);
 // It is taken away: everything reads as all ones from then on.
 void emu_uhci_vanish(struct emu_uhci *emu);
+// It stops without a word, as on an error it never reports: it runs no more
+// frames, walks no schedule, raises no status, and heeds no Run/Stop, while
+// its registers read as they did, HCHalted included. A reset ends it.
+void emu_uhci_freeze(struct emu_uhci *emu);
 // It loses power, as in system sleep: registers and PCI configuration go back
 // to their defaults, and devices lose their state.
 void emu_uhci_power_loss(struct emu_uhci *emu);

@@ -931,7 +931,7 @@ void emu_uhci_sync(struct emu_uhci *emu) {
             }
         }
     }
-    while (emu->running && now >= emu->frame_start) {
+    while (emu->running && !emu->frozen && now >= emu->frame_start) {
         if (emu->in_frame) {
             end_frame(emu);
         }
@@ -962,6 +962,7 @@ static void note_reset(struct emu_uhci *emu) {
 }
 
 static void reset_registers(struct emu_uhci *emu) {
+    emu->frozen = false;
     emu->running = false;
     emu->in_frame = false;
     emu->frame_sts = 0;
@@ -1046,6 +1047,9 @@ static void write_cmd(struct emu_uhci *emu, uint16_t value) {
         global_reset_end(emu);
     }
     bool run = (emu->cmd & EMU_UHCI_CMD_RS) != 0;
+    if (emu->frozen) {
+        return;
+    }
     if (run && !emu->running) {
         start_running(emu);
     } else if (!run && emu->running && !emu->never_halt) {
@@ -1524,6 +1528,11 @@ void emu_uhci_vanish(struct emu_uhci *emu) {
     emu->running = false;
 }
 
+void emu_uhci_freeze(struct emu_uhci *emu) {
+    emu_uhci_sync(emu);
+    emu->frozen = true;
+}
+
 void emu_uhci_power_loss(struct emu_uhci *emu) {
     emu_uhci_sync(emu);
     reset_registers(emu);
@@ -1588,7 +1597,7 @@ static void step(struct emu_uhci *emu, uint64_t end) {
     }
     uint64_t now = glue_time();
     uint64_t next = end < emu->deadline ? end : emu->deadline;
-    if (emu->running && emu->frame_start < next) {
+    if (emu->running && !emu->frozen && emu->frame_start < next) {
         next = emu->frame_start;
     }
     if (emu->resetting && emu->reset_end > now && emu->reset_end < next) {
