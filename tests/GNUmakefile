@@ -2,109 +2,203 @@
 # controller, and the controller drivers over emulated controllers (the
 # unit/hcd_*.c tests), with sanitisers, fuzzers, and coverage.
 #
-#   make check        unit tests under ASan and UBSan (Clang and GCC) and MSan
-#   make fuzz         every fuzzer for FUZZ_SECONDS seconds each
-#   make replay       the fuzzers' corpora replayed under the sanitisers
-#   make coverage     line coverage of src/ from the tests and the corpora
+#   make -jN check    unit tests under ASan and UBSan (Clang and GCC) and MSan
+#   make -jN fuzz     every fuzzer for FUZZ_SECONDS, in N processes each
+#   make -jN replay   the fuzzers' corpora replayed under the sanitisers
+#   make -jN coverage line coverage of src/ from the tests and the corpora
 #
-# VARIANT=<name> with `units`, `fuzzers`, or `replayers` builds one variant.
-# RUN=<command> runs every test and fuzzer under a command, such as
-# `taskset -c 0-7`.
+# VARIANT=<name> with `units`, `run-units`, `fuzzers`, or `replayers` builds
+# or runs one variant. RUN=<command> runs every test and fuzzer under a
+# command, such as `taskset -c 0-7`.
 
-ROOT := ..
-BUILD := build
-FUZZ_SECONDS ?= 60
-JOBS ?= $(shell nproc)
-RUN ?=
+# Nuke built-in rules.
+.SUFFIXES:
 
-# The library but its xHCI driver, whose operations the fake controller stands
-# in for.
-LIB_SRC := $(wildcard $(ROOT)/src/core/*.c) $(wildcard $(ROOT)/src/class/*.c) \
-	$(filter-out $(ROOT)/src/hcd/xhci.c,$(wildcard $(ROOT)/src/hcd/*.c))
-HOST_SRC := $(wildcard host/*.c)
-UNITS := $(basename $(notdir $(wildcard unit/*.c)))
-LIB_HEADERS := $(wildcard $(ROOT)/include/tendril/*.h $(ROOT)/src/*.h $(ROOT)/src/*/*.h)
-FUZZERS := $(basename $(notdir $(wildcard fuzz/fuzz_*.c)))
+# Delete the target of a failed recipe.
+.DELETE_ON_ERROR:
 
-INC := -I$(ROOT)/include -I.
-WARN := -Wall -Wextra -Werror
-LIB_STD := -std=c99 -pedantic
-TEST_STD := -std=c11 -pedantic
-
-SAN := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-
-ifeq ($(VARIANT),asan-clang)
-CC := clang
-FLAGS := -O1 -g $(SAN)
-else ifeq ($(VARIANT),asan-gcc)
-CC := gcc
-FLAGS := -O1 -g $(SAN)
-else ifeq ($(VARIANT),msan)
-CC := clang
-FLAGS := -O1 -g -fsanitize=memory -fsanitize-memory-track-origins -fno-omit-frame-pointer \
-	-DGLUE_NO_POISON
-else ifeq ($(VARIANT),cov)
-CC := clang
-FLAGS := -O0 -g -fprofile-instr-generate -fcoverage-mapping
-else ifeq ($(VARIANT),fuzz)
-CC := clang
-FLAGS := -O1 -g -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all \
-	-fno-omit-frame-pointer
+# GNU make before 3.81 takes this for an undefined variable.
+ifeq ($(or yes),)
+    $(error GNU make 3.81 or later is required)
 endif
 
-OUT := $(BUILD)/$(VARIANT)
-LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/lib/%.o,$(LIB_SRC))
-HOST_OBJ := $(patsubst %.c,$(OUT)/%.o,$(HOST_SRC))
-# The whole library, for the emulators, and the host objects but the fake
-# controller and what uses it.
-FULL_LIB_OBJ := $(LIB_OBJ) $(OUT)/lib/hcd/xhci.o
-HCD_HOST_OBJ := $(filter-out $(OUT)/host/fake_hc.o $(OUT)/host/exercise.o,$(HOST_OBJ))
+# User controllable build variant: asan-clang, asan-gcc, msan, cov, or fuzz.
+VARIANT := asan-clang
 
-.PHONY: all check fuzz replay coverage seeds units fuzzers replayers clean
+# User controllable time each fuzzer runs for, in seconds.
+FUZZ_SECONDS := 60
+
+# User controllable command that every test and fuzzer runs under. None by
+# default.
+RUN :=
+
+# User controllable C flags, C preprocessor flags, and linker flags, which come
+# after the variant's. None by default.
+CFLAGS :=
+CPPFLAGS :=
+LDFLAGS :=
+
+ifeq ($(filter $(VARIANT),asan-clang asan-gcc msan cov fuzz),)
+    $(error Variant $(VARIANT) not supported)
+endif
+
+override ROOT := ..
+override BUILD := build
+override OUT := $(BUILD)/$(VARIANT)
+
+# Quotes a make variable for the shell, within single quotes.
+override SHESCAPE = $(subst ','\'',$(1))
+
+# The job count among make arguments, given as a quoted shell word: options
+# end at " -- ", and the first word of MAKEFLAGS may lack its dash.
+override JOBS_IN = $(shell printf ' %s\n' $(1) | sed -n -e 's/ -- .*//' -e 's/^ *j/ -j/' -e 's/.* --jobs[= ]\{1,\}\([0-9][0-9]*\).*/\1/p' -e 's/.* -j *\([0-9][0-9]*\).*/\1/p')
+
+# The job count make was given. GNU make 4.2 and later keep it in MAKEFLAGS
+# however it was passed; older ones leave it on their command line, or in the
+# MAKEFLAGS of the environment they started with, which $(shell) still sees.
+override PARALLELISM = $(or $(call JOBS_IN,'$(call SHESCAPE,$(MAKEFLAGS))'),$(call JOBS_IN,"`ps -o args= -p $$PPID`"),$(call JOBS_IN,"$$MAKEFLAGS"),1)
+
+# Internal compiler and flags of each variant.
+override SANITISE := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+ifeq ($(VARIANT),asan-clang)
+    override CC := clang
+    override VARIANT_FLAGS := -O1 -g $(SANITISE)
+endif
+ifeq ($(VARIANT),asan-gcc)
+    override CC := gcc
+    override VARIANT_FLAGS := -O1 -g $(SANITISE)
+endif
+ifeq ($(VARIANT),msan)
+    override CC := clang
+    override VARIANT_FLAGS := \
+        -O1 \
+        -g \
+        -fsanitize=memory \
+        -fsanitize-memory-track-origins \
+        -fno-omit-frame-pointer
+endif
+ifeq ($(VARIANT),cov)
+    override CC := clang
+    override VARIANT_FLAGS := -O0 -g -fprofile-instr-generate -fcoverage-mapping
+endif
+ifeq ($(VARIANT),fuzz)
+    override CC := clang
+    override VARIANT_FLAGS := \
+        -O1 \
+        -g \
+        -fsanitize=fuzzer-no-link,address,undefined \
+        -fno-sanitize-recover=all \
+        -fno-omit-frame-pointer
+endif
+
+# Internal C flags that should not be changed by the user. The library builds
+# as C99, the tests as C11.
+override CFLAGS := \
+    $(VARIANT_FLAGS) \
+    $(CFLAGS) \
+    -Wall \
+    -Wextra \
+    -Werror \
+    -pedantic
+override LIB_CFLAGS := -std=c99 $(CFLAGS)
+override TEST_CFLAGS := -std=c11 $(CFLAGS)
+
+# Internal C preprocessor flags that should not be changed by the user. MSan
+# finds memory the glue poisons uninitialised on its own.
+override CPPFLAGS := \
+    -I $(ROOT)/include \
+    -I . \
+    $(CPPFLAGS) \
+    -MD \
+    -MP
+ifeq ($(VARIANT),msan)
+    override CPPFLAGS += \
+        -DGLUE_NO_POISON
+endif
+
+# Internal linker flags that should not be changed by the user.
+override LDFLAGS := \
+    $(VARIANT_FLAGS) \
+    $(LDFLAGS)
+
+# Use "find" to list the sources: the library's, but its xHCI driver, whose
+# operations the fake controller stands in for, and the tests'.
+override LIB_SRC := $(shell find -L $(ROOT)/src -type f -name '*.c' ! -path '$(ROOT)/src/hcd/xhci.c' 2>/dev/null | LC_ALL=C sort)
+override HOST_SRC := $(shell find -L host -type f -name '*.c' 2>/dev/null | LC_ALL=C sort)
+override UNITS := $(basename $(notdir $(shell find -L unit -type f -name '*.c' 2>/dev/null | LC_ALL=C sort)))
+override FUZZERS := $(basename $(notdir $(shell find -L fuzz -type f -name 'fuzz_*.c' 2>/dev/null | LC_ALL=C sort)))
+
+# The objects, and their header dependencies. The emulators take the whole
+# library, and the host objects but the fake controller and what uses it.
+override LIB_OBJ := $(patsubst $(ROOT)/src/%.c,$(OUT)/lib/%.o,$(LIB_SRC))
+override FULL_LIB_OBJ := $(LIB_OBJ) $(OUT)/lib/hcd/xhci.o
+override HOST_OBJ := $(patsubst %.c,$(OUT)/%.o,$(HOST_SRC))
+override HCD_HOST_OBJ := $(filter-out $(OUT)/host/fake_hc.o $(OUT)/host/exercise.o,$(HOST_OBJ))
+override TEST_OBJ := \
+    $(addprefix $(OUT)/unit/,$(addsuffix .o,$(UNITS))) \
+    $(addprefix $(OUT)/fuzz/,$(addsuffix .o,$(FUZZERS) replay seeds))
+override HEADER_DEPS := $(FULL_LIB_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
+
+# Default target. This must come first, before header dependencies.
+.PHONY: all
+all: check
+
+# Include header dependencies.
+-include $(HEADER_DEPS)
+
 # Objects that pattern rules chain through are kept, not rebuilt every time.
 .SECONDARY:
 
-all: check
+# Compilation rules for the library's files.
+$(OUT)/lib/%.o: $(ROOT)/src/%.c GNUmakefile
+	mkdir -p "$(dir $@)"
+	$(CC) $(LIB_CFLAGS) $(CPPFLAGS) -c $< -o $@
 
-$(OUT)/lib/%.o: $(ROOT)/src/%.c $(LIB_HEADERS)
-	@mkdir -p $(dir $@)
-	$(CC) $(LIB_STD) $(WARN) $(FLAGS) $(INC) -c -o $@ $<
+# Compilation rules for the tests' files.
+$(OUT)/%.o: %.c GNUmakefile
+	mkdir -p "$(dir $@)"
+	$(CC) $(TEST_CFLAGS) $(CPPFLAGS) -c $< -o $@
 
-$(OUT)/%.o: %.c $(wildcard host/*.h) $(LIB_HEADERS)
-	@mkdir -p $(dir $@)
-	$(CC) $(TEST_STD) $(WARN) $(FLAGS) $(INC) -c -o $@ $<
-
+# Link rules for the unit tests, those of the controller drivers over the
+# emulators, the fuzzers, their replayers, and the seed maker.
 $(OUT)/bin/%: $(OUT)/unit/%.o $(HOST_OBJ) $(LIB_OBJ)
-	@mkdir -p $(dir $@)
-	$(CC) $(FLAGS) -o $@ $^
+	mkdir -p "$(dir $@)"
+	$(CC) $(LDFLAGS) $^ -o $@
 
 $(OUT)/bin/hcd_%: $(OUT)/unit/hcd_%.o $(HCD_HOST_OBJ) $(FULL_LIB_OBJ)
-	@mkdir -p $(dir $@)
-	$(CC) $(FLAGS) -o $@ $^
+	mkdir -p "$(dir $@)"
+	$(CC) $(LDFLAGS) $^ -o $@
 
 $(OUT)/fuzz/bin/%: $(OUT)/fuzz/%.o $(HOST_OBJ) $(LIB_OBJ)
-	@mkdir -p $(dir $@)
-	$(CC) $(FLAGS) -fsanitize=fuzzer -o $@ $^
+	mkdir -p "$(dir $@)"
+	$(CC) $(LDFLAGS) -fsanitize=fuzzer $^ -o $@
 
 $(OUT)/replay/%: $(OUT)/fuzz/%.o $(OUT)/fuzz/replay.o $(HOST_OBJ) $(LIB_OBJ)
-	@mkdir -p $(dir $@)
-	$(CC) $(FLAGS) -o $@ $^
+	mkdir -p "$(dir $@)"
+	$(CC) $(LDFLAGS) $^ -o $@
 
 $(OUT)/seeds: $(OUT)/fuzz/seeds.o $(HOST_OBJ) $(LIB_OBJ)
-	@mkdir -p $(dir $@)
-	$(CC) $(FLAGS) -o $@ $^
+	mkdir -p "$(dir $@)"
+	$(CC) $(LDFLAGS) $^ -o $@
+
+.PHONY: units
+units: $(addprefix $(OUT)/bin/,$(UNITS))
+
+.PHONY: fuzzers
+fuzzers: $(addprefix $(OUT)/fuzz/bin/,$(FUZZERS))
+
+.PHONY: replayers
+replayers: $(addprefix $(OUT)/replay/,$(FUZZERS))
 
 # Seed corpora, made from the models.
+.PHONY: seeds
 seeds:
-	$(MAKE) -j$(JOBS) VARIANT=asan-clang $(BUILD)/asan-clang/seeds
+	$(MAKE) VARIANT=asan-clang $(BUILD)/asan-clang/seeds
 	mkdir -p $(addprefix $(BUILD)/seeds/,$(FUZZERS))
 	$(RUN) $(BUILD)/asan-clang/seeds $(BUILD)/seeds
 
-units: $(addprefix $(OUT)/bin/,$(UNITS))
-fuzzers: $(addprefix $(OUT)/fuzz/bin/,$(FUZZERS))
-replayers: $(addprefix $(OUT)/replay/,$(FUZZERS))
-
 # Runs every unit test of a variant, and fails if any of them did.
+.PHONY: run-units
 run-units: units
 	@failed=; \
 	for t in $(UNITS); do \
@@ -113,28 +207,37 @@ run-units: units
 	done; \
 	test -z "$$failed" || { echo "FAIL $(VARIANT):$$failed"; exit 1; }
 
+.PHONY: check
 check:
-	$(MAKE) -j$(JOBS) VARIANT=asan-clang units
 	$(MAKE) VARIANT=asan-clang run-units
-	$(MAKE) -j$(JOBS) VARIANT=asan-gcc units
 	$(MAKE) VARIANT=asan-gcc run-units
-	$(MAKE) -j$(JOBS) VARIANT=msan units
 	$(MAKE) VARIANT=msan run-units
 
+# Each fuzzer in turn, in as many processes as make has jobs, which log to
+# build/fuzz-logs/ where there are several, as libFuzzer has them write there.
+.PHONY: fuzz
 fuzz: seeds
-	$(MAKE) -j$(JOBS) VARIANT=fuzz fuzzers
+	$(MAKE) VARIANT=fuzz fuzzers
 	@for f in $(FUZZERS); do \
-		mkdir -p $(BUILD)/corpus/$$f; \
-		echo "== fuzzing $$f for $(FUZZ_SECONDS) s"; \
-		$(RUN) $(BUILD)/fuzz/fuzz/bin/$$f -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
-			-artifact_prefix=$(BUILD)/crash-$$f- $(BUILD)/corpus/$$f $(BUILD)/seeds/$$f \
+		mkdir -p $(BUILD)/corpus/$$f $(BUILD)/fuzz-logs/$$f; \
+		echo "== fuzzing $$f for $(FUZZ_SECONDS) s in $(PARALLELISM) processes"; \
+		if [ $(PARALLELISM) -gt 1 ]; then \
+			procs="-jobs=$(PARALLELISM) -workers=$(PARALLELISM)"; \
+		else \
+			procs=; \
+		fi; \
+		(cd $(BUILD)/fuzz-logs/$$f && $(RUN) '$(call SHESCAPE,$(CURDIR))/$(BUILD)/fuzz/fuzz/bin/'$$f \
+			$$procs -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
+			-artifact_prefix='$(call SHESCAPE,$(CURDIR))/$(BUILD)/crash-'$$f- \
+			'$(call SHESCAPE,$(CURDIR))/$(BUILD)/corpus/'$$f '$(call SHESCAPE,$(CURDIR))/$(BUILD)/seeds/'$$f) \
 			|| { echo "FAIL fuzzing $$f"; exit 1; }; \
 	done
 
 # Replays the seeds and the corpora under each sanitiser build.
+.PHONY: replay
 replay: seeds
 	@for v in asan-clang msan; do \
-		$(MAKE) -j$(JOBS) VARIANT=$$v replayers || exit 1; \
+		$(MAKE) VARIANT=$$v replayers || exit 1; \
 		for f in $(FUZZERS); do \
 			echo "== $$v replaying $$f"; \
 			$(RUN) $(BUILD)/$$v/replay/$$f $(BUILD)/seeds/$$f $(BUILD)/corpus/$$f \
@@ -142,9 +245,10 @@ replay: seeds
 		done; \
 	done
 
+.PHONY: coverage
 coverage: seeds
 	rm -rf $(BUILD)/cov/prof
-	$(MAKE) -j$(JOBS) VARIANT=cov units replayers
+	$(MAKE) VARIANT=cov units replayers
 	@for t in $(UNITS); do \
 		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-$$t-%p.profraw $(RUN) $(BUILD)/cov/bin/$$t >/dev/null \
 			|| echo "FAIL cov $$t"; \
@@ -166,5 +270,7 @@ coverage: seeds
 		-format=html -output-dir=$(BUILD)/cov/html
 	@echo "coverage: $(BUILD)/cov/report.txt, $(BUILD)/cov/html/index.html"
 
+# Remove everything built, the corpora and the seeds included.
+.PHONY: clean
 clean:
 	rm -rf $(BUILD)

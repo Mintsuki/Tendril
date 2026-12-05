@@ -13,12 +13,16 @@ The tests need GCC, Clang with its sanitisers and libFuzzer, and, for
 coverage, `llvm-profdata` and `llvm-cov`. From `tests/`:
 
 ```sh
-make check        # every unit test under each sanitiser build
-make fuzz         # every fuzzer for FUZZ_SECONDS seconds (60 by default)
-make replay       # the fuzzers' corpora and seeds under the sanitisers
-make coverage     # line coverage of src/, in build/cov/
+make -j8 check    # every unit test under each sanitiser build
+make -j8 fuzz     # every fuzzer for FUZZ_SECONDS seconds (60 by default)
+make -j8 replay   # the fuzzers' corpora and seeds under the sanitisers
+make -j8 coverage # line coverage of src/, in build/cov/
 make clean
 ```
+
+The builds run as many jobs as make is given, and `make fuzz` runs each
+fuzzer in as many processes, logging to `build/fuzz-logs/` where there are
+several.
 
 `make check` builds three variants of everything, each in a directory of its
 own under `build/`: `asan-clang` and `asan-gcc`, with AddressSanitizer and
