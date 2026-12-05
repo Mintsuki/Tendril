@@ -360,27 +360,23 @@ static void qh_free(struct tendril_hc *hc, struct uhci_qh *qh) {
 // Data cursor over a transfer's DMA segments.
 struct cursor {
     const struct tendril_dma_segment *segs;
-    size_t num;
     size_t idx;
     size_t off;
 };
 
 static void cursor_init(struct cursor *c, struct tendril_transfer *xfer) {
     c->segs = xfer->internal.segments;
-    c->num = xfer->internal.num_segments;
     c->idx = 0;
     c->off = 0;
 }
 
-// The address at the cursor, and how many bytes follow it contiguously.
+// The address at the cursor, and how many bytes follow it contiguously. The
+// segments, none empty, cover the data exactly, and bytes are asked for only
+// where some are left.
 static uint64_t cursor_take(struct cursor *c, size_t want, size_t *got) {
-    while (c->idx < c->num && c->off == c->segs[c->idx].len) {
+    if (c->off == c->segs[c->idx].len) {
         c->idx++;
         c->off = 0;
-    }
-    if (c->idx >= c->num) {
-        *got = 0;
-        return 0;
     }
     uint64_t a = c->segs[c->idx].addr + c->off;
     *got = MIN(want, c->segs[c->idx].len - c->off);
@@ -453,9 +449,6 @@ static size_t intr_level(struct tendril_endpoint *ep) {
 // started.
 static void wait_frames(struct tendril_hc *hc, struct uhci_qh *qh) {
     struct uhci *u = uhci_of(hc);
-    if (qh->waiting) {
-        return;
-    }
     qh->waiting = true;
     qh->wait_frame = current_frame(hc);
     list_add_tail(&u->waiting, &qh->wait_node);
@@ -628,12 +621,10 @@ static int submit_queue(struct tendril_hc *hc, struct uhci_qh *qh, struct tendri
 }
 
 // Rewrites the data toggles from `td` on, after packets queued earlier did not
-// all happen.
+// all happen. None of them is skipped: a bulk or interrupt transfer that skips
+// some is retired at once.
 static void retoggle(struct uhci_qh *qh, struct uhci_td *td, uint32_t toggle) {
     for (; td != NULL && td != qh->dummy; td = td->sw_next) {
-        if (td->skipped) {
-            continue;
-        }
         uint32_t token = le(td->token) & ~TOKEN_D;
         td->token = le(token | (toggle != 0 ? TOKEN_D : 0));
         toggle ^= 1;
@@ -764,7 +755,7 @@ static void sweep_qh(struct tendril_hc *hc, struct uhci_qh *qh) {
         oldest = CONTAINER_OF(ep->transfers.next, struct tendril_transfer, internal.node);
     }
     bool restart = false;
-    int toggle = -1;
+    uint32_t toggle = 0;
 
     LIST_FOR_EACH_SAFE(it, tmp, &ep->transfers) {
         struct tendril_transfer *xfer = CONTAINER_OF(it, struct tendril_transfer, internal.node);
@@ -774,6 +765,8 @@ static void sweep_qh(struct tendril_hc *hc, struct uhci_qh *qh) {
         size_t actual = 0;
         if (xfer == oldest) {
             restart = true;
+            // The queue goes on from the first packet that did not happen.
+            toggle = (le(xfer_first(xfer)->token) & TOKEN_D) != 0;
             for (struct uhci_td *td = xfer_first(xfer); td != xfer_last(xfer)->sw_next;
                  td = td->sw_next) {
                 uint32_t s = le(td->status);
@@ -782,14 +775,10 @@ static void sweep_qh(struct tendril_hc *hc, struct uhci_qh *qh) {
                     continue;
                 }
                 if ((s & TD_ACTIVE) != 0) {
-                    if (toggle < 0) {
-                        toggle = (token & TOKEN_D) != 0;
-                    }
                     break;
                 }
                 // A completed packet toggled; one that failed did not.
-                toggle = (int)(((token & TOKEN_D) != 0)
-                             ^ ((s & TD_ERRORS) == 0));
+                toggle = ((token & TOKEN_D) != 0) ^ ((s & TD_ERRORS) == 0);
                 if (!control
                  || (td != xfer_first(xfer) && td != xfer_last(xfer))) {
                     actual += td_moved(s, token);
@@ -822,7 +811,7 @@ static void sweep_qh(struct tendril_hc *hc, struct uhci_qh *qh) {
         );
     }
     if (!control && restart) {
-        retoggle(qh, head, toggle < 0 ? qh->toggle : (unsigned int)toggle);
+        retoggle(qh, head, toggle);
     } else if (!control && !list_empty(&ep->transfers)) {
         // The transfer in flight keeps its toggles; whatever was queued behind
         // it moves up.
@@ -1070,11 +1059,11 @@ static void process_waiting(struct tendril_hc *hc) {
 
     LIST_FOR_EACH_SAFE(it, tmp, &u->waiting) {
         struct uhci_qh *qh = CONTAINER_OF(it, struct uhci_qh, wait_node);
-        if (hc->dead || frame - qh->wait_frame >= 2) {
+        if (frame - qh->wait_frame >= 2) {
             finish_wait(hc, qh);
         }
     }
-    if (!list_empty(&u->waiting) && !hc->dead) {
+    if (!list_empty(&u->waiting)) {
         tendril_timer_arm(hc, &u->timer, NS_PER_MS);
     }
 }
@@ -1125,22 +1114,13 @@ static int uhci_submit(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     if (ep->type == TENDRIL_ENDPOINT_XFER_ISOC) {
         return submit_iso(hc, xfer);
     }
-    struct uhci_qh *qh = ep->hcd;
-    if (qh->closing) {
-        return TENDRIL_ERR_INVALID;
-    }
-    return submit_queue(hc, qh, xfer);
+    return submit_queue(hc, ep->hcd, xfer);
 }
 
 static void uhci_cancel(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     struct tendril_endpoint *ep = xfer->endpoint;
     if (ep->type == TENDRIL_ENDPOINT_XFER_ISOC) {
         struct uhci_iso_xfer *ix = iso_state(xfer);
-        if (hc->dead) {
-            iso_free(hc, xfer);
-            tendril_transfer_complete(hc, xfer, xfer->internal.cancel_status, 0);
-            return;
-        }
         // Inactive TDs are passed over; they come off the frame list once the
         // controller cannot be on them.
         for (struct uhci_td *td = xfer_first(xfer); td != NULL; td = td->sw_next) {
@@ -1153,18 +1133,11 @@ static void uhci_cancel(struct tendril_hc *hc, struct tendril_transfer *xfer) {
         return;
     }
     struct uhci_qh *qh = ep->hcd;
-    if (hc->dead) {
-        free_xfer_tds(hc, xfer);
-        tendril_transfer_complete(hc, xfer, xfer->internal.cancel_status, 0);
-        return;
-    }
     xfer->internal.hcd_data[XD_FLAGS] |= XF_CANCEL;
     // A closed endpoint's queue retires it with the rest once it is off the
     // schedule.
     if (qh != NULL && !qh->waiting) {
-        if (qh->linked) {
-            unlink_qh(qh);
-        }
+        unlink_qh(qh);
         wait_frames(hc, qh);
     }
 }
@@ -1248,11 +1221,8 @@ static void close_endpoint(
     if (qh->linked) {
         unlink_qh(qh);
     }
+    // A controller that died finished every wait, and runs nothing.
     if (hc->dead) {
-        if (qh->waiting) {
-            list_del(&qh->wait_node);
-            qh->waiting = false;
-        }
         free_qh(hc, qh);
         return;
     }
@@ -1451,24 +1421,17 @@ static void advance_resume(struct tendril_hc *hc, uint8_t port) {
     }
 }
 
+// The timer is armed for the resume signalling begun last to have lasted long
+// enough, as has all that began before it.
 static void port_timer_work(struct tendril_work *work) {
     struct uhci *u = CONTAINER_OF(work, struct uhci, port_timer.work);
     struct tendril_hc *hc = u->hc;
     hc_lock(hc);
-    bool again = false;
     for (size_t p = 1; !hc->dead && p <= u->num_ports; p++) {
-        if (!u->resuming[p - 1]) {
-            continue;
-        }
-        advance_resume(hc, (uint8_t)p);
         if (u->resuming[p - 1]) {
-            again = true;
-        } else {
+            advance_resume(hc, (uint8_t)p);
             tendril_roothub_changed(hc, (uint8_t)p);
         }
-    }
-    if (again) {
-        tendril_timer_arm(hc, &u->port_timer, 2 * NS_PER_MS);
     }
     hc_unlock(hc);
 }
@@ -1620,9 +1583,6 @@ static void halt(struct tendril_hc *hc) {
 }
 
 static void controller_died(struct tendril_hc *hc, const char *why) {
-    if (hc->dead) {
-        return;
-    }
     LOG_ERROR("UHCI: controller failed: %s", why);
     hc->dead = true;
     reg_write16(hc, REG_USBINTR, 0);
