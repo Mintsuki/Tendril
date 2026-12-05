@@ -36,7 +36,6 @@
 #include "../core.h"
 
 struct tendril_driver *tendril_drivers;
-static size_t num_drivers;
 
 void tendril_driver_register(struct tendril_driver *driver) {
     struct tendril_driver **p = &tendril_drivers;
@@ -48,11 +47,16 @@ void tendril_driver_register(struct tendril_driver *driver) {
     }
     driver->next = NULL;
     *p = driver;
-    num_drivers++;
 }
 
+// The list is the one record of the drivers, which the tests that take one off
+// it again rely on.
 size_t tendril_driver_count(void) {
-    return num_drivers;
+    size_t n = 0;
+    for (struct tendril_driver *drv = tendril_drivers; drv != NULL; drv = drv->next) {
+        n++;
+    }
+    return n;
 }
 
 bool tendril_interface_claim(struct tendril_interface *intf, struct tendril_driver *driver) {
@@ -145,7 +149,7 @@ void tendril_notify_added(struct tendril_device *dev) {
 void tendril_offer_drivers(struct tendril_hc *hc) {
     for (;;) {
         hc_lock(hc);
-        size_t n = num_drivers;
+        size_t n = tendril_driver_count();
         struct tendril_device *dev = NULL;
         bool behind = false;
         struct tendril_list *it;
