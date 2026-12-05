@@ -958,9 +958,31 @@ void tendril_port_reenumerate(struct tendril_device *dev) {
     struct tendril_port *port = dev->port;
     struct tendril_hc *hc = port_hc(port);
 
+    // A device taken away as it was reset, before it had its address back,
+    // answers at the default one: its port keeps the slot until it has
+    // disabled it, as after an enumeration that failed so.
+    hc_lock(hc);
+    bool unaddressed = hc->enum_dev == dev && hc->ops->device_address == NULL
+                    && !port->superspeed;
+    if (unaddressed) {
+        hc->enum_dev = NULL;
+    }
+    bool busy = port->busy;
+    port->busy = true;
+    hc_unlock(hc);
     disconnect_device(port);
     port->state = PORT_IDLE;
+    if (unaddressed) {
+        port->enum_status = TENDRIL_ERR_IO;
+        if (busy) {
+            port->enum_failed = true;
+            return;
+        }
+        handle_enum_failure(port);
+        return;
+    }
     hc_lock(hc);
+    port->busy = busy;
     tendril_port_kick(port);
     hc_unlock(hc);
 }

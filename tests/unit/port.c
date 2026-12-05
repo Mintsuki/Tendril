@@ -747,8 +747,42 @@ static void default_address(void) {
     fake_hc_remove(hc);
 }
 
+// A reset whose device the controller cannot address again: the device, taken
+// away, answers at the default address, so its port is disabled before the
+// reset reports, and the device is then enumerated anew.
+static bool disabled_as_reported;
+
+static void reset_reported(void *ctx, int status) {
+    struct op *op = ctx;
+    op->done = true;
+    op->status = status;
+    disabled_as_reported = !fake_hc_port(1)->enabled;
+}
+
+static void reset_unaddressed(void) {
+    model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+    struct tendril_hc *hc = fake_hc_add(1);
+    if (hc == NULL) {
+        return;
+    }
+    fake_hc_plug(hc, 1, &loop.device);
+    CHECK(fake_hc_settle(hc, 5000));
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (CHECK(dev != NULL)) {
+        struct op op = { false, 0 };
+        disabled_as_reported = false;
+        fake_hc_fail_op(FAKE_HC_OP_EP0_UPDATE, 1, 1, TENDRIL_ERR_IO, false);
+        CHECK(tendril_device_reset(dev, reset_reported, &op) == TENDRIL_OK);
+        CHECK(fake_hc_run_until(hc, op_finished, &op, 5000));
+        CHECK(op.status == TENDRIL_ERR_NO_DEVICE && disabled_as_reported);
+        CHECK(fake_hc_settle(hc, 5000) && tendril_hc_port_device(hc, 1) != NULL);
+    }
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "default_address", default_address },
+    { "reset_unaddressed", reset_unaddressed },
     { "bouncing", bouncing },
     { "reset_failures", reset_failures },
     { "enumeration_failures", enumeration_failures },
