@@ -183,22 +183,22 @@ static void ignore(void *ctx, int status) {
     (void)status;
 }
 
-// Memory, by bus address, which below 4 GiB is the host's
+// Memory, by bus address, as the controller reaches it
 
 static uint32_t load32(uint32_t address) {
-    const uint8_t *p = (const uint8_t *)(uintptr_t)address;
+    const uint8_t *p = glue_dma_reach("fuzz_hcd_ohci", address, 4);
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
 static void store32(uint32_t address, uint32_t value) {
-    uint8_t *p = (uint8_t *)(uintptr_t)address;
+    uint8_t *p = glue_dma_reach("fuzz_hcd_ohci", address, 4);
     for (size_t i = 0; i < 4; i++) {
         p[i] = (uint8_t)(value >> (8 * i));
     }
 }
 
 static void store16(uint32_t address, uint16_t value) {
-    uint8_t *p = (uint8_t *)(uintptr_t)address;
+    uint8_t *p = glue_dma_reach("fuzz_hcd_ohci", address, 2);
     p[0] = (uint8_t)value;
     p[1] = (uint8_t)(value >> 8);
 }
