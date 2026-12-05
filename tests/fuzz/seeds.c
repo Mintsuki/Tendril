@@ -1325,6 +1325,12 @@ static bool xhci_seeds(const char *dir) {
         9, 0, 1, 6, 0, 0, 4, 0, 0, 0, 2, 9, 0, 5, 0, 9, 64, 0, 9, 0, 2, 9, 0, 1, 4, 100, 12, 3, 0,
         26, 0, 0xf4, 1, 9, 0, 1, 9, 64, 0, 4, 0, 1, 0, 4, 100
     };
+    // The hub's controller setup waiting, as in hub_defer, but failing to
+    // allocate what waits.
+    static const uint8_t hub_defer_nomem[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 3, 1, 26, 0, 0xe8, 3, 0xb4, 64, 0, 4, 0, 4,
+        0xff, 9, 0, 1, 4, 0, 16, 2, 2, 0xb4, 0, 4, 0xff, 4, 0xff
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1370,6 +1376,7 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "caps-psi-edge", caps_psi_edge, sizeof(caps_psi_edge));
     ok &= write_file(dir, "caps-psi-many", caps_psi_many, sizeof(caps_psi_many));
     ok &= write_file(dir, "change-overlap", change_overlap, sizeof(change_overlap));
+    ok &= write_file(dir, "hub-defer-nomem", hub_defer_nomem, sizeof(hub_defer_nomem));
     return ok;
 }
 
