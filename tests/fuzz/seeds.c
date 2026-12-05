@@ -39,6 +39,7 @@
 #include <host/comm_script.h>
 #include <host/exercise.h>
 #include <host/glue.h>
+#include <host/hid_inputs.h>
 #include <host/model.h>
 #include <host/model_hid.h>
 #include <host/model_msc.h>
@@ -417,6 +418,20 @@ static bool parse_seeds(const char *dir) {
     return ok;
 }
 
+// fuzz_hid's seeds, which host/hid_inputs.c makes.
+static bool hid_inputs_seeds(const char *dir) {
+    bool ok = true;
+    for (size_t i = 0; ; i++) {
+        const char *name = NULL;
+        size_t size = hid_inputs_seed(i, seed, ROOM, &name);
+        if (size == 0) {
+            break;
+        }
+        ok &= write_file(dir, name, seed, size);
+    }
+    return ok;
+}
+
 // Operations for fuzz_ops: pairs of an operation and its argument.
 static bool ops_seeds(const char *dir) {
     // The hub on root port 1, a keyboard behind it suspended and woken, then
@@ -460,6 +475,8 @@ int main(int argc, char **argv) {
     ok &= ops_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_comm", argv[1]);
     ok &= comm_script_seeds(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_hid", argv[1]);
+    ok &= hid_inputs_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_msc", argv[1]);
     ok &= msc_fuzz_seeds(dir);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

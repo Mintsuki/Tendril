@@ -105,6 +105,13 @@ promise a caller is checked: each `done` once, from within
 nothing called after it, the calls refused that must be, and what the
 accessors give and the callbacks receive.
 
+`fuzz_hid` makes a HID device of its input, as `host/hid_inputs.h` describes:
+its interfaces, quirks, and report descriptor, the HID driver's callbacks and
+flags, and a script of input reports, answers in place of the device's own,
+calls of the driver's interface, from its callbacks too, and changes of the
+device's power, configuration, and presence. The callbacks are checked against
+what the interface promises, and everything must again have been given back.
+
 `fuzz_msc` describes a mass storage device of the mass storage model from its
 input: its transport, speed, interface, quirks (through a row of the quirk
 table its IDs match), logical units, and faults. It then runs the operations
