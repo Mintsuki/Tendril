@@ -1543,6 +1543,8 @@ static void shape_controller(void) {
     if ((knobs2 & 0x40) != 0) {
         w.start_fails = 1 + (size_t)next8();
     }
+    // The bus addresses the glue gives (see glue_iommu()).
+    glue_iommu((knobs2 & 0x80) != 0 ? GLUE_IOMMU_HIGH : GLUE_IOMMU_MIXED);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
