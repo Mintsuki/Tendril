@@ -1346,10 +1346,11 @@ struct tendril_msc_lun {
     bool started;
     bool probe_pending;
     bool changed;
-    bool old_present;
-    bool old_write_protected;
-    uint64_t old_blocks;
-    size_t old_block_size;
+    // What the probe finds of the medium, given out only once it ends, so that
+    // a probe under way leaves the unit as it was.
+    uint64_t found_blocks;
+    size_t found_block_size;
+    bool found_write_protected;
     uint64_t ready_deadline;
     struct tendril_timer timer;
     // Requests not started yet, and those started, which complete in order.
@@ -2840,10 +2841,9 @@ static void probe_start(struct tendril_msc_lun *lun, bool initial) {
     lun->capacity_tries = 0;
     lun->started = false;
     lun->ready_deadline = 0;
-    lun->old_present = lun->present;
-    lun->old_write_protected = lun->write_protected;
-    lun->old_blocks = lun->blocks;
-    lun->old_block_size = lun->block_size;
+    lun->found_blocks = 0;
+    lun->found_block_size = 0;
+    lun->found_write_protected = lun->write_protected;
     if (!initial) {
         if (block_device(lun)) {
             probe_test(lun);
@@ -2929,14 +2929,17 @@ static void probe_done(struct tendril_msc_lun *lun, bool present) {
     struct tendril_msc *msc = lun->msc;
 
     if (!present) {
-        lun->blocks = 0;
-        lun->block_size = 0;
-        lun->write_protected = false;
+        lun->found_blocks = 0;
+        lun->found_block_size = 0;
+        lun->found_write_protected = false;
     }
+    bool changed = lun->changed || present != lun->present
+                || lun->found_blocks != lun->blocks || lun->found_block_size != lun->block_size
+                || lun->found_write_protected != lun->write_protected;
     lun->present = present;
-    bool changed = lun->changed || present != lun->old_present
-                || lun->blocks != lun->old_blocks || lun->block_size != lun->old_block_size
-                || lun->write_protected != lun->old_write_protected;
+    lun->blocks = lun->found_blocks;
+    lun->block_size = lun->found_block_size;
+    lun->write_protected = lun->found_write_protected;
     lun->changed = false;
     lun->probing = false;
     lun->ready_deadline = 0;
@@ -2967,10 +2970,11 @@ static void probe_capacity_done(struct tendril_msc_lun *lun) {
     // its sync pattern, or 0, of discs with audio tracks, though READ (10)
     // moves 2048-byte blocks of user data.
     if (lun->type == TYPE_CDROM
-     && (lun->block_size == 0 || lun->block_size == 2340 || lun->block_size == 2352)) {
-        lun->block_size = 2048;
+     && (lun->found_block_size == 0 || lun->found_block_size == 2340
+      || lun->found_block_size == 2352)) {
+        lun->found_block_size = 2048;
     }
-    if (lun->block_size == 0 || lun->block_size > 0x10000 || lun->blocks == 0) {
+    if (lun->found_block_size == 0 || lun->found_block_size > 0x10000 || lun->found_blocks == 0) {
         probe_done(lun, false);
         return;
     }
@@ -2978,9 +2982,9 @@ static void probe_capacity_done(struct tendril_msc_lun *lun) {
     // A medium that did not change keeps the protection learned from a write
     // that failed with DATA PROTECT, where the mode parameters cannot tell.
     if (lun->type == TYPE_CDROM) {
-        lun->write_protected = true;
-    } else if (lun->changed || !lun->old_present) {
-        lun->write_protected = false;
+        lun->found_write_protected = true;
+    } else if (lun->changed || !lun->present) {
+        lun->found_write_protected = false;
     }
     // Direct access, optical memory, and RBC units give write protection in
     // their mode parameter headers.
@@ -3108,7 +3112,7 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
                 uint64_t last;
                 if (lun->step == LUN_CAPACITY10) {
                     last = get_be32(b);
-                    lun->block_size = get_be32(b + 4);
+                    lun->found_block_size = get_be32(b + 4);
                     if ((msc->quirks & MQ_READ_CAP_OFF_BY_ONE) != 0) {
                         // BEGIN FreeBSD sys/dev/usb/storage/umass.c (and the condition above)
                         // The block count in place of the last block, which
@@ -3122,9 +3126,9 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
                     }
                 } else {
                     last = get_be64(b);
-                    lun->block_size = get_be32(b + 8);
+                    lun->found_block_size = get_be32(b + 8);
                 }
-                lun->blocks = last + 1;
+                lun->found_blocks = last + 1;
                 probe_capacity_done(lun);
                 return;
             }
@@ -3132,7 +3136,7 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
              && st == TENDRIL_ERR_INVALID) {
                 // Without READ CAPACITY (16), the first 2^32 blocks, of the
                 // length READ CAPACITY (10) gave, are all that can be reached.
-                lun->blocks = (uint64_t)0x100000000;
+                lun->found_blocks = (uint64_t)0x100000000;
                 probe_capacity_done(lun);
                 return;
             }
@@ -3156,8 +3160,8 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
                        || (v == V_RETRY && (st == TENDRIL_ERR_TIMEOUT || lun->tries + 1 >= 2));
             if (v == V_OK) {
                 size_t off = lun->mode_sense10 ? 3 : 2;
-                lun->write_protected = cmd->actual > off
-                                    && (lun->buf[off] & 0x80) != 0;
+                lun->found_write_protected = cmd->actual > off
+                                          && (lun->buf[off] & 0x80) != 0;
             } else if ((v == V_RETRY || v == V_CHANGED) && !failed && ++lun->tries < 2) {
                 probe_mode_sense(lun);
                 return;

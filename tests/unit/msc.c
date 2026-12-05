@@ -639,6 +639,29 @@ static void no_medium(void) {
     finish(hc, &m);
 }
 
+// What a probe finds of a medium is given out only once the probe ends.
+static void probe_unseen(void) {
+    struct model_msc m;
+    struct check c = { false, 0 };
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    m.luns[0].removable = true;
+    m.luns[0].present = false;
+    struct tendril_hc *hc = start(&m);
+    struct tendril_msc_lun *lun = seen.luns[0];
+    CHECK(lun != NULL && !tendril_msc_present(lun));
+    model_msc_change(&m, 0, true);
+    model_msc_fault(&m, MODEL_MSC_FAULT_COMMAND_PENDING, OP_MODE_SENSE6);
+    CHECK(tendril_msc_check_medium(lun, check_done, &c) == TENDRIL_OK);
+    fake_hc_run(hc, 1000);
+    CHECK(!c.done && m.counts[OP_READ_CAPACITY10] == 1);
+    CHECK(!tendril_msc_present(lun) && tendril_msc_blocks(lun) == 0);
+    CHECK(tendril_msc_block_size(lun) == 0);
+    CHECK(fake_hc_run_until(hc, check_finished, &c, 60000) && c.status == TENDRIL_OK);
+    CHECK(tendril_msc_present(lun) && tendril_msc_blocks(lun) == 2048);
+    CHECK(seen.changes == 1);
+    finish(hc, &m);
+}
+
 // Unit attentions at probing: retried, and given up on.
 static void probe_unit_attention(void) {
     struct model_msc m;
@@ -3824,6 +3847,7 @@ static const struct check_case cases[] = {
     { "max_lun", max_lun },
     { "probe_not_ready", probe_not_ready },
     { "no_medium", no_medium },
+    { "probe_unseen", probe_unseen },
     { "probe_unit_attention", probe_unit_attention },
     { "probe_inquiry", probe_inquiry },
     { "probe_capacity", probe_capacity },
