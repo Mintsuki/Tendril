@@ -1506,6 +1506,64 @@ static void unplug_in_callback(void) {
     fake_hc_remove(hc);
 }
 
+// Polls the controller, nested, the fake clock moving a millisecond each time,
+// until the device is suspended or not, as `suspended` asks.
+static void poll_until(struct tendril_device *dev, bool suspended) {
+    for (size_t i = 0; i < 1000 && tendril_device_suspended(dev) != suspended; i++) {
+        glue_set_now(glue_time() + 1000000);
+        (void)tendril_hc_poll(callback_hc);
+    }
+    CHECK(tendril_device_suspended(dev) == suspended);
+}
+
+static void suspend_resume_now(struct tendril_hid *hid) {
+    report_action = NULL;
+    struct tendril_device *dev = tendril_interface_device(tendril_hid_interface(hid));
+    CHECK(tendril_device_suspend(dev, false, ignore, NULL) == TENDRIL_OK);
+    poll_until(dev, true);
+    CHECK(tendril_device_resume(dev, ignore, NULL) == TENDRIL_OK);
+    poll_until(dev, false);
+}
+
+static void on_attach_suspend_resume(struct tendril_hid *hid) {
+    on_attach(hid);
+    suspend_resume_now(hid);
+}
+
+static const struct tendril_hid_callbacks attach_suspend_resume = {
+    .attach = on_attach_suspend_resume,
+    .detach = on_detach,
+    .report = on_report,
+    .key = on_key
+};
+
+// A device suspended and resumed while the attach callback, or an input
+// report's, polls the controller, nested, goes on giving input once the
+// callback returns.
+static void suspend_resume_in_callback(void) {
+    for (size_t way = 0; way < 2; way++) {
+        struct model_hid kbd;
+        keyboard_model(&kbd);
+        memset(&seen, 0, sizeof(struct seen));
+        report_action = NULL;
+        tendril_hid_register(way == 0 ? &callbacks : &attach_suspend_resume, 0);
+        struct tendril_hc *hc = fake_hc_add(1);
+        callback_hc = hc;
+        fake_hc_plug(hc, 1, &kbd.device);
+        CHECK(fake_hc_settle(hc, 5000));
+        if (way == 0) {
+            report_action = suspend_resume_now;
+            model_hid_report(&kbd, key_a, sizeof(key_a));
+            model_hid_report(&kbd, no_keys, sizeof(no_keys));
+            fake_hc_run(hc, 100);
+            CHECK(seen.keys_down == 1 && seen.keys_up == 1);
+        }
+        CHECK(types(hc, &kbd));
+        fake_hc_remove(hc);
+        CHECK(seen.detaches == 1);
+    }
+}
+
 // System sleep and wake, with a retry of failed input pending.
 static void system_sleep(void) {
     struct model_hid kbd;
@@ -1619,6 +1677,7 @@ static const struct check_case cases[] = {
     { "leds_gone", leds_gone },
     { "suspend_in_callback", suspend_in_callback },
     { "unplug_in_callback", unplug_in_callback },
+    { "suspend_resume_in_callback", suspend_resume_in_callback },
     { "system_sleep", system_sleep },
     { "out_of_memory", out_of_memory }
 };

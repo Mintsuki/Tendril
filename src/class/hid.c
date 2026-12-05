@@ -2272,8 +2272,10 @@ static void hid_resume(struct tendril_interface *intf) {
         return;
     }
     // A suspend that failed after this hook leaves the input transfer in
-    // flight, and its completion submits it again.
-    if (tendril_transfer_done(&hid->in_xfer)) {
+    // flight, and its completion submits it again, as the attach callback's
+    // caller and the input transfer's completion do once a callback of theirs
+    // under way returns.
+    if (tendril_transfer_done(&hid->in_xfer) && hid->calls == 0) {
         in_submit(hid);
     }
     if (hid->led_dirty && !hid->led_busy) {
