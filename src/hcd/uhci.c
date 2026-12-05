@@ -517,6 +517,27 @@ static void set_status(struct uhci_td *td, struct uhci_td *first, uint32_t statu
     td->status = le(td == first ? status & ~TD_ACTIVE : status);
 }
 
+// The next TD of a chain being built, linked on behind `td`, or the chain's
+// first, the queue's old dummy, where there is none yet; NULL where none is
+// left. Its status is the caller's to set.
+static struct uhci_td *chain_td(
+    struct tendril_hc *hc,
+    struct uhci_td *td,
+    struct uhci_td *first
+) {
+    if (td == NULL) {
+        return first;
+    }
+    struct uhci_td *next = td_alloc(hc);
+    if (next != NULL) {
+        next->sw_next = NULL;
+        next->skipped = false;
+        td->sw_next = next;
+        td->link = le((uint32_t)next->dma | LINK_VF);
+    }
+    return next;
+}
+
 static int submit_queue(struct tendril_hc *hc, struct uhci_qh *qh, struct tendril_transfer *xfer) {
     struct tendril_endpoint *ep = xfer->endpoint;
     bool control = ep->type == TENDRIL_ENDPOINT_XFER_CONTROL;
@@ -532,6 +553,7 @@ static int submit_queue(struct tendril_hc *hc, struct uhci_qh *qh, struct tendri
     struct uhci_td *td = NULL;
     uint32_t toggle = control ? 1 : qh->toggle;
     struct cursor c;
+    int st = TENDRIL_ERR_NO_MEMORY;
 
     if (dummy == NULL) {
         return TENDRIL_ERR_NO_MEMORY;
@@ -541,27 +563,8 @@ static int submit_queue(struct tendril_hc *hc, struct uhci_qh *qh, struct tendri
     first->sw_next = NULL;
     first->skipped = false;
 
-    // Appends a TD to the chain, the old dummy first; its status is set by the
-    // caller.
-#define NEXT_TD() do { \
-    struct uhci_td *NEXT_TD_n = td == NULL ? first : td_alloc(hc); \
-    if (NEXT_TD_n == NULL) { \
-        free_chain(hc, first->sw_next, NULL); \
-        make_dummy(first); \
-        td_free(hc, dummy); \
-        return TENDRIL_ERR_NO_MEMORY; \
-    } \
-    if (td != NULL) { \
-        NEXT_TD_n->sw_next = NULL; \
-        NEXT_TD_n->skipped = false; \
-        td->sw_next = NEXT_TD_n; \
-        td->link = le((uint32_t)NEXT_TD_n->dma | LINK_VF); \
-    } \
-    td = NEXT_TD_n; \
-} while (0)
-
     if (control) {
-        NEXT_TD();
+        td = first;
         memcpy(td->setup, &xfer->setup, 8);
         td->buffer = le((uint32_t)(td->dma + offsetof(struct uhci_td, setup)));
         td->token = le(td_token(ep, PID_SETUP, 8, 0));
@@ -577,15 +580,16 @@ static int submit_queue(struct tendril_hc *hc, struct uhci_qh *qh, struct tendri
             addr = cursor_take(&c, want, &chunk);
             if (chunk != want) {
                 // A packet's buffer must be contiguous.
-                free_chain(hc, first->sw_next, NULL);
-                make_dummy(first);
-                td_free(hc, dummy);
-                return TENDRIL_ERR_BOUNCE;
+                st = TENDRIL_ERR_BOUNCE;
+                goto fail;
             }
         } else if (any) {
             zlp = false;
         }
-        NEXT_TD();
+        td = chain_td(hc, td, first);
+        if (td == NULL) {
+            goto fail;
+        }
         td->buffer = le((uint32_t)addr);
         td->token = le(td_token(ep, in ? PID_IN : PID_OUT, chunk, toggle));
         // Short packet detection stops the queue on a short IN packet, for the
@@ -596,14 +600,16 @@ static int submit_queue(struct tendril_hc *hc, struct uhci_qh *qh, struct tendri
         any = true;
     }
     if (control) {
-        NEXT_TD();
+        td = chain_td(hc, td, first);
+        if (td == NULL) {
+            goto fail;
+        }
         td->buffer = 0;
         td->token = le(td_token(ep, in && len != 0 ? PID_OUT : PID_IN, 0, 1));
         set_status(td, first, base | TD_ACTIVE);
     } else {
         qh->toggle = toggle;
     }
-#undef NEXT_TD
 
     td->status = le(le(td->status) | TD_IOC);
     td->sw_next = dummy;
@@ -618,6 +624,12 @@ static int submit_queue(struct tendril_hc *hc, struct uhci_qh *qh, struct tendri
     first->status = le(le(first->status) | TD_ACTIVE);
     dma_barrier();
     return TENDRIL_OK;
+
+fail:
+    free_chain(hc, first->sw_next, NULL);
+    make_dummy(first);
+    td_free(hc, dummy);
+    return st;
 }
 
 // Rewrites the data toggles from `td` on, after packets queued earlier did not
