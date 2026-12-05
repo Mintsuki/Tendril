@@ -1083,23 +1083,17 @@ static void check_ports(struct tendril_hc *hc) {
     }
 }
 
+// The timer has the controller polled at least every UHCI_PORT_POLL_MS, for
+// its ports, and sooner while queue heads or isochronous transfers wait on
+// frames. uhci_poll(), which tendril_hc_poll() runs before any timer, does the
+// work, arming the timer again as long as something waits, so that it runs out
+// only once nothing does.
 static void uhci_timer(struct tendril_work *work) {
     struct uhci *u = CONTAINER_OF(work, struct uhci, timer.work);
     struct tendril_hc *hc = u->hc;
     hc_lock(hc);
     if (!hc->dead) {
-        process_waiting(hc);
-        scan_iso(hc);
-        if (tendril_now() - u->port_check >= UHCI_PORT_POLL_MS * NS_PER_MS) {
-            check_ports(hc);
-        }
-        uint64_t next = UHCI_PORT_POLL_MS * NS_PER_MS;
-        if (!list_empty(&u->waiting) || !list_empty(&u->iso_active)) {
-            next = NS_PER_MS;
-        }
-        if (!tendril_timer_armed(&u->timer)) {
-            tendril_timer_arm(hc, &u->timer, next);
-        }
+        tendril_timer_arm(hc, &u->timer, UHCI_PORT_POLL_MS * NS_PER_MS);
     }
     hc_unlock(hc);
 }
