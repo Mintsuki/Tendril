@@ -226,24 +226,37 @@ static struct emu_ohci_toggles *toggles_of(struct emu_ohci *emu, struct model_de
     return free_slot;
 }
 
-static struct model_device *find_below(struct model_device *model, uint8_t address, size_t depth) {
+// The devices at `address` below `model`, the first of them in *found.
+static size_t find_below(
+    struct model_device *model,
+    uint8_t address,
+    size_t depth,
+    struct model_device **found
+) {
+    size_t n = 0;
     if (model->address == address) {
-        return model;
+        *found = model;
+        n++;
     }
     if (model->hub == NULL || depth > 6) {
-        return NULL;
+        return n;
     }
+    // A hub repeats traffic only to its enabled ports (USB 2.0 11.5), so a
+    // device on one that lost its power, its address stale, does not answer.
     for (size_t i = 1; i <= model->hub->num_ports; i++) {
         struct model_device *child = model_hub_child(model->hub, i);
-        if (child == NULL || model_hub_suspended(model->hub, i)) {
+        const struct model_hub_port *p = &model->hub->ports[i - 1];
+        if (child == NULL || !p->powered || !p->enabled || p->resetting || p->suspended) {
             continue;
         }
-        struct model_device *found = find_below(child, address, depth + 1);
-        if (found != NULL) {
-            return found;
+        struct model_device *below = NULL;
+        size_t m = find_below(child, address, depth + 1, &below);
+        if (m != 0 && n == 0) {
+            *found = below;
         }
+        n += m;
     }
-    return NULL;
+    return n;
 }
 
 static bool port_power(struct emu_ohci *emu, const struct emu_ohci_port *p) {
@@ -255,19 +268,31 @@ static bool connected(struct emu_ohci *emu, const struct emu_ohci_port *p) {
 }
 
 // The device at `address` that traffic reaches: behind an enabled root port,
-// through hubs, none of them suspended.
+// through hubs, none of them suspended. Where two answer, their packets
+// collide, and neither is heard.
 static struct model_device *find(struct emu_ohci *emu, uint8_t address) {
+    struct model_device *found = NULL;
+    size_t n = 0;
     for (size_t i = 0; i < num_ports(emu); i++) {
         struct emu_ohci_port *p = &emu->ports[i];
         if (!connected(emu, p) || !p->enabled || p->suspended || p->resetting) {
             continue;
         }
-        struct model_device *found = find_below(p->model, address, 0);
-        if (found != NULL) {
-            return found;
+        struct model_device *below = NULL;
+        size_t m = find_below(p->model, address, 0, &below);
+        if (m != 0 && n == 0) {
+            found = below;
         }
+        n += m;
     }
-    return NULL;
+    if (n > 1) {
+        emu->collisions++;
+        if (!emu->quiet) {
+            fprintf(stderr, "emu_ohci: %zu devices at address %u\n", n, address);
+        }
+        return NULL;
+    }
+    return found;
 }
 
 // A SET_INTERFACE brings the interface's endpoints back to DATA0 (USB 2.0

@@ -258,6 +258,8 @@ struct emu_ohci {
     char fault[160];
     size_t toggle_errors;
     size_t head_writes;
+    // Transactions to an address two devices answered at, which collide.
+    size_t collisions;
     // Bytes isochronous OUT packets carried, and IN ones gave.
     size_t iso_out;
     size_t iso_in;
