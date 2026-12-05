@@ -156,13 +156,13 @@ more than it asked for, and the controller's removal must give everything back.
 `fuzz_hcd_xhci` runs the xHCI driver over its emulator, which gives the driver
 what the input chooses: the controller's PCI identity, capability registers,
 and extended capabilities, then, as a sequence of operations, devices and hubs
-plugged in and out with transfers and streams in flight, commands and
-transfers that end with any code, events of the controller's own, port
-changes, output contexts and registers that read as anything, and controllers
-that halt, fail, or go. Removing the controller at the end must complete every
-transfer and operation and give everything back, and where the controller
-kept to the specification throughout, the driver must have broken none of the
-emulator's rules.
+plugged in and out with transfers and streams in flight, commands and transfers
+that end with any code, events of the controller's own, port changes, output
+contexts and registers that read as anything, and controllers that halt, fail,
+go, or stop without a word, completing no command, awake or asleep. Removing
+the controller at the end must complete every transfer and operation and give
+everything back, and where the controller kept to the specification throughout,
+the driver must have broken none of the emulator's rules.
 
 `fuzz_tree` (`host/tree.c`) runs one tape that holds both what the test does
 and what every device answers, in the order taken: the controller's options,

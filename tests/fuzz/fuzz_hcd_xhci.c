@@ -29,11 +29,11 @@
 // extended capabilities, then, as a sequence of operations, devices plugged in
 // and out with transfers and streams in flight, commands and transfers that
 // end with any code, events of any kind, port changes, output contexts and
-// registers that read as anything, and controllers that halt, fail, or go.
-// Everything is unplugged at the end and the controller removed, which must
-// complete every transfer and operation and give everything back; and where
-// the controller kept to the specification throughout, the emulator must have
-// seen the driver break none of its rules.
+// registers that read as anything, and controllers that halt, fail, go, or
+// stop without a word. Everything is unplugged at the end and the controller
+// removed, which must complete every transfer and operation and give
+// everything back; and where the controller kept to the specification
+// throughout, the emulator must have seen the driver break none of its rules.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -815,8 +815,12 @@ static void controller(uint8_t arg) {
             break;
         }
         case 2: {
-            // Halting by itself.
-            emu_xhci_fail(&w.emu, 0);
+            // Halting by itself, or stopping without a word.
+            if (arg == 0xfe) {
+                emu_xhci_freeze(&w.emu);
+            } else {
+                emu_xhci_fail(&w.emu, 0);
+            }
             w.pristine = false;
             break;
         }
@@ -842,6 +846,9 @@ static void controller(uint8_t arg) {
             if (tendril_hc_settled(w.hc) && tendril_hc_suspend(w.hc, wake) == TENDRIL_OK) {
                 if ((arg & 0x20) != 0) {
                     emu_xhci_power_loss(&w.emu);
+                } else if (arg == 0xc5) {
+                    emu_xhci_freeze(&w.emu);
+                    w.pristine = false;
                 }
                 (void)tendril_hc_resume(w.hc);
             }

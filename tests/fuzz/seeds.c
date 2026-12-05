@@ -1146,7 +1146,29 @@ static bool xhci_seeds(const char *dir) {
         0xff, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 4, 0xff, 4, 0xff, 12, 3, 0, 26, 0, 0, 2, 9, 0, 5,
         0, 4, 5, 16, 2, 2, 9, 0, 6, 3, 7, 4, 50
     };
+    // The controller stopping without a word, with transfers queued, one
+    // cancelled: its Stop Endpoint never ending, it is taken for dead, and
+    // never reset while it reads as running.
+    static const uint8_t stop[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 4, 255, 4, 255,
+        15, 0xfe,
+        6, 0x00, 1, 0x00, 0, 0, 0x00, 0x02, 50,
+        6, 0x10, 0, 0x00, 0, 0, 0x00, 0x10, 50,
+        6, 0x20, 2, 0x00, 0, 0, 8, 0, 50,
+        4, 50, 8, 0, 19, 120, 4, 10, 4, 255
+    };
+    // The controller stopping without a word in system sleep, and so not
+    // running again: it is reset and started anew.
+    static const uint8_t stop_asleep[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 4, 255, 4, 255,
+        15, 0xc5,
+        4, 255, 4, 255
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
+    ok &= write_file(dir, "stop", stop, sizeof(stop));
+    ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
     ok &= write_file(dir, "wake", wake, sizeof(wake));
     ok &= write_file(dir, "missed", missed, sizeof(missed));
     ok &= write_file(dir, "psi", psi, sizeof(psi));
