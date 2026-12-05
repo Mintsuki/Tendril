@@ -406,9 +406,8 @@ static void hub_status_submit(struct tendril_hub *hub) {
     struct tendril_transfer *xfer = &hub->status_xfer;
     tendril_transfer_init(xfer, ep);
     xfer->buffer = hub->status_buf;
-    xfer->length = MIN(
-        (size_t)(hub->num_ports / 8 + 1), MIN((size_t)ep->max_packet, sizeof(hub->status_buf))
-    );
+    size_t room = MIN((size_t)ep->max_packet, sizeof(hub->status_buf));
+    xfer->length = MIN((size_t)(hub->num_ports / 8 + 1), room);
     xfer->callback = hub_status_done;
     xfer->context = hub;
     int st = tendril_transfer_submit(xfer);
