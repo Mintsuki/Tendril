@@ -2060,6 +2060,22 @@ static void ch34x_break(void) {
     };
     EXPECT_LOG(0, ANY, off);
     CHECK(!sm.ports[0].brk);
+    // A break queued behind another sets its own, once the first has set
+    // theirs.
+    model_serial_clear_log(&sm);
+    struct op *first;
+    struct op *second;
+    CHECK(async_break(ps, &first, true) == TENDRIL_OK);
+    CHECK(async_break(ps, &second, false) == TENDRIL_OK);
+    CHECK(finish(hc, second) == TENDRIL_OK && first->status == TENDRIL_OK);
+    static const struct want both[] = {
+        { 0xc0, 0x95, 0x1805, 0x0000 },
+        { 0x40, 0x9a, 0x1805, 0x8300 },
+        { 0xc0, 0x95, 0x1805, 0x0000 },
+        { 0x40, 0x9a, 0x1805, 0xc301 }
+    };
+    EXPECT_LOG(0, ANY, both);
+    CHECK(!sm.ports[0].brk);
     // Without both registers, nothing is changed.
     model_serial_clear_log(&sm);
     struct model_serial_fault *f = model_serial_fault_request(&sm, 0x95, TENDRIL_OK);

@@ -2109,7 +2109,7 @@ static void ch_break_after(
     }
     uint8_t brk = op->reqs[0].data[0];
     uint8_t lcr = op->reqs[0].data[1];
-    if (port->in_break) {
+    if (op->break_on) {
         brk &= (uint8_t)~CH_BREAK;
         lcr &= (uint8_t)~CH_LCR1_TX;
     } else {
@@ -2129,6 +2129,7 @@ static void ch_break(struct tendril_serial *port, struct serial_op *op) {
         op, REQ_VENDOR_IN, CH_READ_REG, CH_REG_BREAK1 | CH_REG_LCR1 << 8, 0, NULL, 8
     );
     op->after = ch_break_after;
+    op->break_on = port->in_break;
 }
 // END FreeBSD sys/dev/usb/serial/uchcom.c
 

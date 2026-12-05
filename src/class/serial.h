@@ -92,6 +92,9 @@ struct serial_op {
     bool sets_line;
     uint32_t line_seq;
     struct tendril_serial_config new_line;
+    // The break a CH341's operation sets once it has read the registers, as
+    // another may have been asked for since.
+    bool break_on;
 };
 
 struct serial_write {
