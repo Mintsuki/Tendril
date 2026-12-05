@@ -430,6 +430,19 @@ static void vanished(void) {
     stop();
 }
 
+// The controller loses power while running, halting with no error: it is
+// started again, and the device enumerated anew.
+static void power_lost(void) {
+    setup(2);
+    if (start(&loop.device)) {
+        emu_uhci_power_loss(&emu);
+        emu_uhci_run(&emu, 50);
+        CHECK(glue_logged("controller halted") && emu.global_resets == 2);
+        CHECK(settle() && responds(device(1)));
+    }
+    stop();
+}
+
 // A failed controller that cannot be started again stays dead.
 static void restart_fails(void) {
     setup(2);
@@ -870,6 +883,7 @@ static const struct check_case cases[] = {
     { "interrupts", interrupts },
     { "system_errors", system_errors },
     { "vanished", vanished },
+    { "power_lost", power_lost },
     { "restart_fails", restart_fails },
     { "sleep_and_wake", sleep_and_wake },
     { "sleep_failures", sleep_failures },

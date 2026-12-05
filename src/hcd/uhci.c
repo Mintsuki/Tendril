@@ -1614,6 +1614,12 @@ static void uhci_poll(struct tendril_hc *hc) {
         controller_died(hc, "host controller process error");
         return;
     }
+    // Halted with no error and not asleep, as one that lost power is: it runs
+    // nothing, and the frames that queues wait on never pass.
+    if ((sts & STS_HALTED) != 0 && !hc->suspended) {
+        controller_died(hc, "controller halted");
+        return;
+    }
     scan_all(hc);
     if (!list_empty(&u->waiting)) {
         process_waiting(hc);
