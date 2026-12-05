@@ -198,7 +198,20 @@ static bool class_seeds(const char *dir) {
         { "serial-ch340", MODEL_SERIAL_CH340, TENDRIL_SPEED_FULL },
         { "serial-ch343", MODEL_SERIAL_CH343, TENDRIL_SPEED_FULL },
         { "serial-cp2102", MODEL_SERIAL_CP2102, TENDRIL_SPEED_FULL },
-        { "serial-cp2105", MODEL_SERIAL_CP2105, TENDRIL_SPEED_FULL }
+        { "serial-cp2105", MODEL_SERIAL_CP2105, TENDRIL_SPEED_FULL },
+        { "serial-ft232a", MODEL_SERIAL_FT232A, TENDRIL_SPEED_FULL },
+        { "serial-ft2232d", MODEL_SERIAL_FT2232D, TENDRIL_SPEED_FULL },
+        { "serial-ft4232h", MODEL_SERIAL_FT4232H, TENDRIL_SPEED_HIGH },
+        { "serial-ft232h", MODEL_SERIAL_FT232H, TENDRIL_SPEED_HIGH },
+        { "serial-ft230x", MODEL_SERIAL_FT230X, TENDRIL_SPEED_FULL },
+        { "serial-ft2233hp", MODEL_SERIAL_FT2233HP, TENDRIL_SPEED_HIGH },
+        { "serial-ft4232ha", MODEL_SERIAL_FT4232HA, TENDRIL_SPEED_HIGH },
+        { "serial-pl2303", MODEL_SERIAL_PL2303, TENDRIL_SPEED_FULL },
+        { "serial-pl2303hxd", MODEL_SERIAL_PL2303_HXD, TENDRIL_SPEED_FULL },
+        { "serial-pl2303ta", MODEL_SERIAL_PL2303_TA, TENDRIL_SPEED_FULL },
+        { "serial-pl2303hxn", MODEL_SERIAL_PL2303_HXN, TENDRIL_SPEED_FULL },
+        { "serial-ch341", MODEL_SERIAL_CH341, TENDRIL_SPEED_FULL },
+        { "serial-cp2108", MODEL_SERIAL_CP2108, TENDRIL_SPEED_FULL }
     };
     for (size_t i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) {
         model_serial_init(&serial, chips[i].chip, 0, chips[i].speed);
@@ -209,16 +222,22 @@ static bool class_seeds(const char *dir) {
     static const struct {
         const char *name;
         int kind;
+        uint32_t layout;
     } adapters[] = {
-        { "net-ecm", MODEL_NET_ECM },
-        { "net-ncm", MODEL_NET_NCM },
-        { "net-rndis", MODEL_NET_RNDIS }
+        { "net-ecm", MODEL_NET_ECM, 0 },
+        { "net-ncm", MODEL_NET_NCM, 0 },
+        { "net-rndis", MODEL_NET_RNDIS, 0 },
+        { "net-ecm-crc32", MODEL_NET_ECM, MODEL_NET_CRC32 },
+        { "net-ecm-single", MODEL_NET_ECM, MODEL_NET_SINGLE | MODEL_NET_CRC32 },
+        { "net-ecm-mdlm", MODEL_NET_ECM, MODEL_NET_MDLM | MODEL_NET_NO_INTERRUPT },
+        { "net-ncm-huawei", MODEL_NET_NCM, MODEL_NET_HUAWEI | MODEL_NET_IAD },
+        { "net-rndis-alt1", MODEL_NET_RNDIS, MODEL_NET_DATA_ALT1 | MODEL_NET_CALL_MGMT }
     };
     static const uint8_t frame[60] = {
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02, 0, 0, 0, 0, 0x02, 0x08, 0x06
     };
     for (size_t i = 0; i < sizeof(adapters) / sizeof(adapters[0]); i++) {
-        model_net_init(&net, adapters[i].kind, 0, TENDRIL_SPEED_HIGH);
+        model_net_init(&net, adapters[i].kind, adapters[i].layout, TENDRIL_SPEED_HIGH);
         model_net_link(&net, true, 0);
         net.rx_batch = 2;
         model_net_receive(&net, frame, sizeof(frame), 0);
