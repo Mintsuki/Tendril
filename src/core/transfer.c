@@ -409,6 +409,12 @@ int tendril_transfer_submit(struct tendril_transfer *xfer) {
         hc_unlock(hc);
         return TENDRIL_ERR_NO_DEVICE;
     }
+    // What drivers submit during a change of configuration is refused, as
+    // start() refuses it, rather than left waiting past their disconnect.
+    if (dev->config_busy && !dev->resetting && xfer != dev->config_xfer) {
+        hc_unlock(hc);
+        return TENDRIL_ERR_BUSY;
+    }
     // It goes once the device is back from its reset, awake again where the
     // idle policy suspended it, and its TT buffer cleared.
     if ((dev->resetting && xfer != dev->config_xfer) || dev->idle_suspend || dev->tt_wait) {
