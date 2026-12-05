@@ -1039,9 +1039,89 @@ static bool xhci_seeds(const char *dir) {
         0, 0x02, 0, 0,
         0, 0, 0, 0, 1, 2, 4, 255, 4, 255, 1, 0, 1, 2, 4, 100
     };
+    // An interrupt on a shared line that another device raised: USBSTS and
+    // IMAN read without EINT and IP.
+    static const uint8_t irq_shared[] = {
+        0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 17, 0, 1, 8, 0, 0, 0,
+        0xff, 17, 1, 7, 1, 0, 0, 0, 0xff, 6, 0, 1, 0, 0, 0, 0, 2, 50, 4, 100, 6, 16, 0, 0, 0, 0, 0,
+        2, 50, 4, 100
+    };
+    // USBSTS reading all ones as an interrupt comes, as a controller taken
+    // away does.
+    static const uint8_t irq_ones[] = {
+        0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 6, 0, 1, 0, 0, 0, 0, 2,
+        50, 17, 0, 1, 0xff, 0xff, 0xff, 0xff, 1, 17, 1, 1, 0xf7, 0xff, 0xff, 0xff, 2, 4, 0, 4, 100
+    };
+    // System sleep, with CNR never clearing as the controller resumes.
+    static const uint8_t resume_cnr[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 2, 4, 0xff, 4, 0xff, 17, 0, 1, 0, 8,
+        0, 0, 0xff, 15, 5, 4, 100
+    };
+    // Speeds named by PSI tables on the USB 3 ports: 5, 10, and 20 Gb/s, by
+    // the IDs their ports give; and a USB 2 protocol whose ports start at 0.
+    static const uint8_t psi_ss[] = {
+        0, 0, 0, 0, 0, 0, 64, 0xb3, 33, 0, 12, 0, 18, 0, 0xdc, 5, 35, 0, 0xe0, 1, 49, 0, 5, 0, 50,
+        0, 10, 0, 51, 0, 20, 0, 0, 12, 1, 2, 0, 3, 0, 48, 0, 0, 0, 2, 2, 0, 10, 21, 1, 10, 29, 2,
+        0, 1, 2, 0, 2, 3, 0, 0, 0, 4, 0xff, 4, 0xff, 1, 2, 10, 21, 3, 0, 1, 2, 4, 0xff, 4, 0xff
+    };
+    // A controller with no streams (MaxPSASize 0), a device asking for them.
+    static const uint8_t streams_nopsa[] = {
+        0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 26, 5, 0, 0, 64, 0, 0xff, 100, 0, 1, 0, 0, 64, 0, 0, 0, 0,
+        4, 0xff, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 4, 0xff, 4, 0xff, 9, 0, 6, 3, 7, 4, 20
+    };
+    // Streams asked for as each of their allocations fails in turn: the stream
+    // contexts, the array of rings, a ring, and the command.
+    static const uint8_t streams_nomem[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 5, 0, 0, 64, 0, 0xff, 100, 0, 1, 0, 0, 64, 0, 0, 0, 0, 4,
+        0xff, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 4, 0xff, 4, 0xff, 16, 2, 1, 9, 0, 6, 3, 7, 4, 20,
+        16, 2, 2, 9, 0, 6, 3, 7, 4, 20, 16, 2, 3, 9, 0, 6, 3, 7, 4, 20, 16, 2, 4, 9, 0, 6, 3, 7, 4,
+        20, 16, 2, 5, 9, 0, 6, 3, 7, 4, 20, 16, 2, 22, 9, 0, 6, 3, 7, 4, 20
+    };
+    // Full-speed isochronous OUT transfers, the first for frames passed and
+    // missed with no event, which the second's completion reports.
+    static const uint8_t miss_older[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff,
+        16, 0, 32, 6, 0, 0, 0, 0, 0, 0, 4, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 0, 6, 16, 0, 0, 0, 0, 0,
+        4, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 48, 4, 100
+    };
+    // Three isochronous transfers, the second cancelled and made No Ops; then
+    // the third cancelled, with the controller leaving no dequeue pointer.
+    static const uint8_t miss_gap[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff,
+        6, 0, 0, 0, 0, 0, 0, 4, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 18, 6, 16, 0, 0, 0, 0, 0, 4, 50, 3,
+        0, 1, 0, 1, 0, 1, 0, 1, 76, 6, 32, 0, 0, 0, 0, 0, 4, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 127, 8,
+        1, 4, 20, 16, 1, 1, 0, 8, 2, 4, 20
+    };
     // A controller gone before it starts.
     static const uint8_t gone[] = {
         0, 0, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    // A change of alternate setting while the Configure Endpoint giving
+    // streams is under way, which waits for it, then fails to allocate.
+    static const uint8_t defer_config[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 5, 0, 0, 64, 0, 0xff, 100, 0, 1, 0, 0, 64, 0, 0, 0, 0, 4,
+        0xff, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 4, 0xff, 4, 0xff, 9, 0, 6, 3, 7, 9, 0, 1, 16, 2,
+        1, 4, 50
+    };
+    // The same change failing to allocate what waits for that command.
+    static const uint8_t defer_config_nomem[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 5, 0, 0, 64, 0, 0xff, 100, 0, 1, 0, 0, 64, 0, 0, 0, 0, 4,
+        0xff, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 4, 0xff, 4, 0xff, 9, 0, 6, 3, 7, 16, 2, 3, 9, 0,
+        1, 4, 50
+    };
+    // A halt cleared while a slow Configure Endpoint gives streams, failing to
+    // allocate what waits for it.
+    static const uint8_t defer_reset_nomem[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 5, 0, 0, 64, 0, 0xff, 100, 0, 1, 0, 0, 64, 0, 0, 0, 0, 4,
+        0xff, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 4, 0xff, 4, 0xff, 12, 3, 0, 26, 0, 0, 2, 9, 0, 5,
+        0, 9, 0, 6, 3, 7, 16, 2, 1, 4, 50
+    };
+    // Streams asked for while a slow Configure Endpoint clears a halt, failing
+    // to allocate what waits for it.
+    static const uint8_t defer_streams_nomem[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 26, 5, 0, 0, 64, 0, 0xff, 100, 0, 1, 0, 0, 64, 0, 0, 0, 0, 4,
+        0xff, 3, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 4, 0xff, 4, 0xff, 12, 3, 0, 26, 0, 0, 2, 9, 0, 5,
+        0, 4, 5, 16, 2, 2, 9, 0, 6, 3, 7, 4, 50
     };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "wake", wake, sizeof(wake));
@@ -1052,7 +1132,19 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "faults", faults, sizeof(faults));
     ok &= write_file(dir, "sleep", sleep, sizeof(sleep));
     ok &= write_file(dir, "iso", iso, sizeof(iso));
+    ok &= write_file(dir, "irq-shared", irq_shared, sizeof(irq_shared));
+    ok &= write_file(dir, "irq-ones", irq_ones, sizeof(irq_ones));
+    ok &= write_file(dir, "resume-cnr", resume_cnr, sizeof(resume_cnr));
+    ok &= write_file(dir, "psi-ss", psi_ss, sizeof(psi_ss));
+    ok &= write_file(dir, "streams-nopsa", streams_nopsa, sizeof(streams_nopsa));
+    ok &= write_file(dir, "streams-nomem", streams_nomem, sizeof(streams_nomem));
+    ok &= write_file(dir, "miss-older", miss_older, sizeof(miss_older));
+    ok &= write_file(dir, "miss-gap", miss_gap, sizeof(miss_gap));
     ok &= write_file(dir, "gone", gone, sizeof(gone));
+    ok &= write_file(dir, "defer-config", defer_config, sizeof(defer_config));
+    ok &= write_file(dir, "defer-config-nomem", defer_config_nomem, sizeof(defer_config_nomem));
+    ok &= write_file(dir, "defer-reset-nomem", defer_reset_nomem, sizeof(defer_reset_nomem));
+    ok &= write_file(dir, "defer-streams-nomem", defer_streams_nomem, sizeof(defer_streams_nomem));
     return ok;
 }
 
