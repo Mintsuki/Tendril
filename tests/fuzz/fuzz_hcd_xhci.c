@@ -1375,6 +1375,22 @@ static void put16(uint8_t *p, uint16_t v) {
     p[1] = (uint8_t)(v >> 8);
 }
 
+// Makes the extended capabilities that emu_xhci_build_ext() made go on past
+// their last one, which takes 4 words, to the end of the registers, with a
+// vendor-defined capability (xHCI 1.2, Table 7-1) a word.
+static void endless_ext(struct emu_xhci *emu) {
+    size_t at = 0;
+    size_t next = (emu->ext[0] >> 8) & 0xff;
+    while (next != 0 && at + next < EMU_XHCI_EXT_WORDS) {
+        at += next;
+        next = (emu->ext[at] >> 8) & 0xff;
+    }
+    emu->ext[at] |= (uint32_t)4 << 8;
+    for (size_t i = at + 4; i < EMU_XHCI_EXT_WORDS; i++) {
+        emu->ext[i] = 0xc0 | (uint32_t)1 << 8;
+    }
+}
+
 // Extended capabilities of a USB 2 protocol, then a USB 3 one, over the ports
 // as the emulator has them, each naming as many speeds as `psi` gives, by IDs
 // from 1 up with anything else in their PSI dwords (xHCI 1.2, 7.2.2.1.1).
@@ -1500,6 +1516,8 @@ static void shape_controller(void) {
     } else if (id == 0xfe) {
         // Gone before it starts: every register reads as all ones.
         emu->gone = true;
+    } else if (id == 0xfb) {
+        endless_ext(emu);
     }
     put16(&emu->pci[0], vendor);
     put16(&emu->pci[2], device);

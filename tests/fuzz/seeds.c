@@ -1256,6 +1256,10 @@ static bool xhci_seeds(const char *dir) {
         0, 4, 0, 0, 0, 2, 4, 1, 0x88, 20, 0, 3, 0, 0, 0, 0, 0, 8, 0, 0x88, 1, 0, 0, 0, 0, 0, 0, 0,
         8, 0, 4, 10
     };
+    // A list of extended capabilities that does not end.
+    static const uint8_t caps_endless[] = {
+        0, 0, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 10
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1290,6 +1294,7 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "reconfig-held", reconfig_held, sizeof(reconfig_held));
     ok &= write_file(dir, "reset-wait-nomem", reset_wait_nomem, sizeof(reset_wait_nomem));
     ok &= write_file(dir, "event-misaligned", event_misaligned, sizeof(event_misaligned));
+    ok &= write_file(dir, "caps-endless", caps_endless, sizeof(caps_endless));
     return ok;
 }
 
