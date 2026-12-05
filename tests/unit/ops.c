@@ -335,6 +335,34 @@ static void alt_stopped(void) {
     }
 }
 
+// A transfer submitted as the setting changes is refused, though the device's
+// reset, asked for meanwhile, would have it wait: the change frees the
+// endpoint it was given.
+static void alt_parked(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_interface *intf = interface0(hc);
+    struct tendril_device *dev = device(hc);
+    struct op op = { false, 0 };
+    struct op reset = { false, 0 };
+    if (intf == NULL || dev == NULL) {
+        return;
+    }
+    CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == TENDRIL_OK);
+    struct tendril_endpoint *in = endpoint(intf, 0x81);
+    CHECK(tendril_interface_set_alt(intf, 0, op_done, &op) == TENDRIL_OK);
+    CHECK(tendril_device_reset(dev, op_done, &reset) == TENDRIL_OK);
+    if (in != NULL) {
+        struct tendril_transfer xfer;
+        tendril_transfer_init(&xfer, in);
+        xfer.buffer = buf;
+        xfer.length = 64;
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_ERR_BUSY);
+    }
+    CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_OK);
+    CHECK(fake_hc_run_until(hc, op_finished, &reset, 20000));
+    fake_hc_remove(hc);
+}
+
 // The controller fails to drop the endpoints of a configuration that goes, at
 // once or later, as the configuration changes or as one that failed to be set
 // is undone: it still holds them as it frees the device, so they stay.
@@ -898,6 +926,7 @@ static const struct check_case cases[] = {
     { "alt_changing", alt_changing },
     { "alt_gone", alt_gone },
     { "alt_stopped", alt_stopped },
+    { "alt_parked", alt_parked },
     { "drop_refused", drop_refused },
     { "alt_restores", alt_restores },
     { "halts", halts },

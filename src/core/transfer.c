@@ -343,8 +343,7 @@ static int start(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     if (ep->halted || (ep->clearing && ep->streams == 0)) {
         return TENDRIL_ERR_HALTED;
     }
-    if ((dev->config_busy && xfer != dev->config_xfer)
-     || (ep->intf != NULL && ep->intf->changing)) {
+    if (dev->config_busy && xfer != dev->config_xfer) {
         return TENDRIL_ERR_BUSY;
     }
     if (ep != &dev->ep0 && !ep->open) {
@@ -412,6 +411,12 @@ int tendril_transfer_submit(struct tendril_transfer *xfer) {
     // What drivers submit during a change of configuration is refused, as
     // start() refuses it, rather than left waiting past their disconnect.
     if (dev->config_busy && !dev->resetting && xfer != dev->config_xfer) {
+        hc_unlock(hc);
+        return TENDRIL_ERR_BUSY;
+    }
+    // Nor does it wait on an interface changing setting, whose endpoints the
+    // change may free; a change waits for those that wait already.
+    if (ep->intf != NULL && ep->intf->changing) {
         hc_unlock(hc);
         return TENDRIL_ERR_BUSY;
     }
