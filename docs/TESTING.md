@@ -141,13 +141,23 @@ input is a device of the stream's. Every transfer must complete once, the
 registers must be accessed as they ask, the data toggles must hold where the
 hardware kept to its rules, and everything must have been given back.
 
+`fuzz_hcd_ehci` runs the EHCI driver over its emulator, the input deciding
+what the hardware gives: the PCI identity and the capability registers, the
+firmware's hold on the controller, then a sequence of operations that plug test
+devices and hubs in and out, submit and cancel transfers, change register
+reads and what the controller writes back into its descriptors, raise, lose,
+or delay interrupts, fail the controller and the glue, and move the clock.
+Every transfer must complete once, with no more than it asked for, and the
+controller's removal must give everything back.
+
 The seeds come from the models: `make seeds` runs each through the same three
 seconds with its answers recorded in the stream's format, so that each seed
 takes its device as far as the model does. A seed that a stream replays
-differently from its model is reported as it is written. `fuzz_ops` starts from
-a few sequences of operations, `fuzz_comm` from the adapters of each kind and
-chip the models make, each under a script for its class, and `fuzz_hcd_ohci`
-from a few controllers and the events to put them through.
+differently from its model is reported as it is written. `fuzz_ops` and
+`fuzz_hcd_ehci` start from a few sequences of operations, `fuzz_comm` from the
+adapters of each kind and chip the models make, each under a script for its
+class, and `fuzz_hcd_ohci` from a few controllers and the events to put them
+through.
 
 ## Writing tests
 

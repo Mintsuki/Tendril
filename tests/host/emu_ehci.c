@@ -249,6 +249,12 @@ static void raise_status(struct emu_ehci *emu, uint32_t bits) {
     }
 }
 
+static void wrote(struct emu_ehci *emu, int kind, uint32_t *desc, size_t index) {
+    if (emu->write_hook != NULL) {
+        emu->write_hook(emu, kind, desc, index);
+    }
+}
+
 // Data toggles
 
 static struct emu_ehci_toggle *toggle_of(
@@ -835,6 +841,14 @@ static bool advance(struct emu_ehci *emu, uint32_t *qh) {
     return true;
 }
 
+// The qTDs of the chain up to `k`, and the overlay, were written back.
+static void wrote_chain(struct emu_ehci *emu, uint32_t *qh, const struct chain *c, size_t k) {
+    for (size_t i = 0; i <= k; i++) {
+        wrote(emu, EMU_EHCI_WROTE_QTD, c->qtd[i], 0);
+    }
+    wrote(emu, EMU_EHCI_WROTE_QH, qh, 0);
+}
+
 static bool qh_target(struct emu_ehci *emu, const uint32_t *qh, struct target *t) {
     uint32_t ch = qh[QH_CHAR];
     uint32_t cap = qh[QH_CAP];
@@ -859,6 +873,7 @@ static void retry(struct emu_ehci *emu, uint32_t *qh, const struct chain *c, uin
     }
     qh[QH_TOKEN] = tok;
     c->qtd[0][QTD_TOKEN] = tok;
+    wrote_chain(emu, qh, c, 0);
 }
 
 // The qTD at `k` of the chain halts, those before it done.
@@ -876,6 +891,7 @@ static void halt_at(
     c->qtd[k][QTD_TOKEN] = tok;
     overlay(qh, c->addr[k], c->qtd[k], tok);
     raise_status(emu, EMU_EHCI_ERRINT);
+    wrote_chain(emu, qh, c, k);
 }
 
 static size_t packets_of(size_t bytes, size_t mps) {
@@ -1052,6 +1068,7 @@ static void apply(
     if (left != 0 || (c->token[k] & TOK_IOC) != 0) {
         raise_status(emu, EMU_EHCI_USBINT);
     }
+    wrote_chain(emu, qh, c, k);
 }
 
 // A control transfer: SETUP, the data stage, and the status stage, the last
@@ -1170,6 +1187,7 @@ static void control(struct emu_ehci *emu, uint32_t *qh, const struct chain *c) {
             }
             overlay(qh, c->addr[k], c->qtd[k], tok);
             control_done(emu, t.model, &setup);
+            wrote_chain(emu, qh, c, k);
             break;
         }
         case TENDRIL_ERR_STALL: {
@@ -1201,6 +1219,7 @@ static void status_stage(struct emu_ehci *emu, uint32_t *qh, const struct chain 
     if ((tok & TOK_IOC) != 0) {
         raise_status(emu, EMU_EHCI_USBINT);
     }
+    wrote_chain(emu, qh, c, 0);
 }
 
 // Runs a queue head of the asynchronous schedule, or a high-speed one of the
@@ -1394,6 +1413,7 @@ static uint32_t run_itd(struct emu_ehci *emu, uint32_t *d, uint32_t uf) {
     if ((tr & ITD_IOC) != 0) {
         raise_status(emu, EMU_EHCI_USBINT);
     }
+    wrote(emu, EMU_EHCI_WROTE_ITD, d, uf);
     return d[0];
 }
 
@@ -1403,6 +1423,7 @@ static void sitd_finish(struct emu_ehci *emu, uint32_t *d, uint32_t bits, size_t
     if ((state & SITD_IOC) != 0) {
         raise_status(emu, EMU_EHCI_USBINT);
     }
+    wrote(emu, EMU_EHCI_WROTE_SITD, d, 0);
 }
 
 // A full-speed isochronous transaction's start-split: an OUT one is done once
@@ -1531,6 +1552,10 @@ static uint32_t run_sitd(struct emu_ehci *emu, uint32_t *d, uint32_t desc, uint3
 // Schedules
 
 static void run_periodic(struct emu_ehci *emu, uint32_t uf) {
+    if (emu->periodic_base == 0) {
+        violation(emu, "a periodic schedule run with no frame list");
+        return;
+    }
     const uint32_t *list = words(emu, emu->periodic_base);
     uint32_t link = list[(emu->frindex >> 3) & 0x3ff];
     for (size_t n = 0; (link & LINK_T) == 0; n++) {
@@ -1563,6 +1588,10 @@ static void run_periodic(struct emu_ehci *emu, uint32_t uf) {
 }
 
 static void run_async(struct emu_ehci *emu) {
+    if (emu->async_addr == 0) {
+        violation(emu, "an asynchronous schedule run with no queue head");
+        return;
+    }
     uint32_t start = emu->async_addr;
     uint32_t at = start;
     bool whole = emu->async_budget == 0;
@@ -1618,6 +1647,14 @@ static void next_index(struct emu_ehci *emu) {
 
 static void run_uframe(struct emu_ehci *emu) {
     uint32_t uf = emu->frindex & 7;
+    if (emu->stall != 0) {
+        emu->stall--;
+        if (uf == 7) {
+            end_frame(emu);
+        }
+        next_index(emu);
+        return;
+    }
     emu->active = (emu->cmd & EMU_EHCI_IAAD) != 0;
     if ((emu->cmd & CMD_PSE) != 0) {
         run_periodic(emu, uf);
@@ -1837,7 +1874,11 @@ static uint32_t mmio_read(struct glue_device *dev, uint32_t offset, size_t size)
     }
     emu_ehci_update(emu);
     uint32_t v = reg_read(emu, offset & ~(uint32_t)3) >> (8 * (offset & 3));
-    return v & ones(size);
+    v &= ones(size);
+    if (emu->read_hook != NULL) {
+        v = emu->read_hook(emu, false, offset, size, v);
+    }
+    return v;
 }
 
 static void mmio_write(struct glue_device *dev, uint32_t offset, uint32_t value, size_t size) {
@@ -1864,6 +1905,9 @@ static uint32_t pci_read(struct glue_device *dev, uint16_t offset, size_t size) 
     uint32_t v = 0;
     for (size_t i = 0; i < size && offset + i < sizeof(emu->pci); i++) {
         v |= (uint32_t)emu->pci[offset + i] << (8 * i);
+    }
+    if (emu->read_hook != NULL) {
+        v = emu->read_hook(emu, true, offset, size, v);
     }
     return v;
 }
@@ -2060,6 +2104,11 @@ void emu_ehci_fail(struct emu_ehci *emu) {
     emu->halted = true;
 }
 
+void emu_ehci_raise(struct emu_ehci *emu, uint32_t bits) {
+    emu_ehci_update(emu);
+    raise_status(emu, bits);
+}
+
 void emu_ehci_power_loss(struct emu_ehci *emu) {
     emu_ehci_update(emu);
     reset_registers(emu);
@@ -2109,7 +2158,7 @@ static int busy(struct emu_ehci *emu) {
     if ((emu->cmd & EMU_EHCI_IAAD) != 0) {
         return BUSY_ASYNC;
     }
-    if ((emu->cmd & CMD_ASE) != 0) {
+    if ((emu->cmd & CMD_ASE) != 0 && emu->async_addr != 0) {
         uint32_t at = emu->async_addr;
         for (size_t n = 0; n < WALK_MAX; n++) {
             const uint32_t *qh = words(emu, at);
@@ -2125,7 +2174,7 @@ static int busy(struct emu_ehci *emu) {
             }
         }
     }
-    if ((emu->cmd & CMD_PSE) == 0) {
+    if ((emu->cmd & CMD_PSE) == 0 || emu->periodic_base == 0) {
         return BUSY_NONE;
     }
     for (size_t i = 0; i < EMU_EHCI_SPLITS; i++) {

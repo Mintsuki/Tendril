@@ -87,6 +87,13 @@ struct tendril_hc;
 // Any endpoint, for a fault.
 #define EMU_EHCI_ANY_ENDPOINT 0xff
 
+// What the controller wrote back, as its write hook is told: a qTD's token, a
+// queue head's overlay, an iTD's transaction, or an siTD's state.
+#define EMU_EHCI_WROTE_QTD 0
+#define EMU_EHCI_WROTE_QH 1
+#define EMU_EHCI_WROTE_ITD 2
+#define EMU_EHCI_WROTE_SITD 3
+
 struct emu_ehci_fault {
     struct model_device *model;
     uint8_t endpoint;
@@ -178,6 +185,21 @@ struct emu_ehci {
     size_t async_budget;
     // The next status changes raise no interrupt.
     size_t lose_irqs;
+    // The next microframes run no schedule, as on a controller starved of
+    // memory bandwidth.
+    size_t stall;
+    // Hooks, NULL for none: `read_hook` gives the value the driver sees of
+    // each register read, or PCI configuration space read where `pci` holds;
+    // `write_hook` sees each descriptor the controller writes back, with an
+    // iTD's transaction `index`, and may change it as hardware might.
+    uint32_t (*read_hook)(
+        struct emu_ehci *emu,
+        bool pci,
+        uint32_t offset,
+        size_t size,
+        uint32_t value
+    );
+    void (*write_hook)(struct emu_ehci *emu, int kind, uint32_t *desc, size_t index);
 
     // What the controller saw: accesses that EHCI 1.0 leaves undefined or a
     // schedule it cannot follow, data toggles that disagreed with the
@@ -247,6 +269,8 @@ void emu_ehci_over_current(struct emu_ehci *emu, size_t port, bool on);
 void emu_ehci_port_error(struct emu_ehci *emu, size_t port);
 // A host system error halts the controller.
 void emu_ehci_fail(struct emu_ehci *emu);
+// Sets USBSTS bits as the controller does, with a cause or without.
+void emu_ehci_raise(struct emu_ehci *emu, uint32_t bits);
 // The controller loses power, its registers back to their reset values.
 void emu_ehci_power_loss(struct emu_ehci *emu);
 // The next `count` transactions of `model`'s `endpoint` (with its direction
