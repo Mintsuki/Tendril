@@ -176,6 +176,10 @@ struct tendril_serial {
     struct tendril_list done_writes;
     struct tendril_work done_work;
     size_t in_call;
+    // Calls from the core under way, and a disconnect that came during one,
+    // which leaves the port to the last to return (see port_hold()).
+    size_t holds;
+    bool detached;
 };
 
 // Appends a request; IN requests read up to 16 bytes into its data. Setting

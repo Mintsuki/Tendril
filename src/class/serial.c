@@ -1722,6 +1722,24 @@ void tendril_serial_op_add(
 }
 
 static void op_kick(struct tendril_serial *port);
+static void port_free(struct tendril_serial *port);
+
+// Held by the calls from the core during which a callback of the embedder may
+// poll the controller, nested, and see the device disconnected: transfer
+// callbacks, work, probe, resume, and the disconnect itself. The port then
+// stays until the last returns. The core holds back a disconnect while its own
+// operations have callbacks to run.
+static void port_hold(struct tendril_serial *port) {
+    port->holds++;
+}
+
+// Ends a call from the core, the last to end freeing a port disconnected
+// meanwhile.
+static void port_release(struct tendril_serial *port) {
+    if (--port->holds == 0 && port->detached) {
+        port_free(port);
+    }
+}
 
 // What finishes during a call from the embedder is reported from
 // tendril_hc_poll() instead, by done_work, as the conventions promise.
@@ -1790,7 +1808,10 @@ static void done_deliver(struct tendril_serial *port) {
 }
 
 static void done_work_fn(struct tendril_work *work) {
-    done_deliver(CONTAINER_OF(work, struct tendril_serial, done_work));
+    struct tendril_serial *port = CONTAINER_OF(work, struct tendril_serial, done_work);
+    port_hold(port);
+    done_deliver(port);
+    port_release(port);
 }
 
 static void op_request_done(struct tendril_serial *port, int st) {
@@ -1813,9 +1834,11 @@ static void op_request_done(struct tendril_serial *port, int st) {
 
 static void ctrl_done(struct tendril_transfer *xfer) {
     struct tendril_serial *port = xfer->context;
+    port_hold(port);
     port->op->reqs[port->op->next - 1].actual = xfer->actual;
     op_request_done(port, xfer->status);
     op_kick(port);
+    port_release(port);
 }
 
 static void op_kick(struct tendril_serial *port) {
@@ -2265,8 +2288,7 @@ static void schedule_retry(struct tendril_serial *port) {
     hc_unlock(port->hc);
 }
 
-static void rx_done(struct tendril_transfer *xfer) {
-    struct tendril_serial *port = xfer->context;
+static void rx_complete(struct tendril_serial *port, struct tendril_transfer *xfer) {
     size_t i = (size_t)(xfer - port->rx);
     int st = xfer->status;
 
@@ -2306,6 +2328,13 @@ static void rx_done(struct tendril_transfer *xfer) {
     }
     port->rx_idle |= (uint32_t)1 << i;
     schedule_retry(port);
+}
+
+static void rx_done(struct tendril_transfer *xfer) {
+    struct tendril_serial *port = xfer->context;
+    port_hold(port);
+    rx_complete(port, xfer);
+    port_release(port);
 }
 
 // Every read but where receiving is paused.
@@ -2398,8 +2427,7 @@ static void acm_notify_input(struct tendril_serial *port, const uint8_t *data, s
 
 static void intr_submit(struct tendril_serial *port);
 
-static void intr_done(struct tendril_transfer *xfer) {
-    struct tendril_serial *port = xfer->context;
+static void intr_complete(struct tendril_serial *port, struct tendril_transfer *xfer) {
     int st = xfer->status;
     const uint8_t *b = port->intr_buf;
     size_t n = xfer->actual;
@@ -2457,6 +2485,13 @@ static void intr_done(struct tendril_transfer *xfer) {
     }
 }
 
+static void intr_done(struct tendril_transfer *xfer) {
+    struct tendril_serial *port = xfer->context;
+    port_hold(port);
+    intr_complete(port, xfer);
+    port_release(port);
+}
+
 static void intr_submit(struct tendril_serial *port) {
     struct tendril_transfer *xfer = &port->intr;
     tendril_transfer_init(xfer, port->intr_ep);
@@ -2479,8 +2514,7 @@ static void intr_submit(struct tendril_serial *port) {
     }
 }
 
-static void timer_work(struct tendril_work *work) {
-    struct tendril_serial *port = CONTAINER_OF(work, struct tendril_serial, timer.work);
+static void timer_run(struct tendril_serial *port) {
     if (port->stopped || !port->attached || port->suspended) {
         return;
     }
@@ -2513,6 +2547,13 @@ static void timer_work(struct tendril_work *work) {
         hc_unlock(port->hc);
     }
     // END FreeBSD sys/dev/usb/serial/uslcom.c
+}
+
+static void timer_work(struct tendril_work *work) {
+    struct tendril_serial *port = CONTAINER_OF(work, struct tendril_serial, timer.work);
+    port_hold(port);
+    timer_run(port);
+    port_release(port);
 }
 
 // Writing
@@ -2549,6 +2590,7 @@ static void tx_done(struct tendril_transfer *xfer) {
     struct serial_write *w = port->writing;
     int st = xfer->status;
 
+    port_hold(port);
     port->writing = NULL;
     if (st == TENDRIL_OK) {
         port->tx_clear_failures = 0;
@@ -2557,6 +2599,7 @@ static void tx_done(struct tendril_transfer *xfer) {
     }
     write_finish(port, w, st);
     tx_kick(port);
+    port_release(port);
 }
 
 static void tx_kick(struct tendril_serial *port) {
@@ -3028,9 +3071,11 @@ static bool serial_probe(struct tendril_interface *intf) {
         port->stopped = true;
         return true;
     }
+    port_hold(port);
     if (port_setup(port) != TENDRIL_OK) {
         port->stopped = true;
     }
+    port_release(port);
     return true;
 }
 
@@ -3059,8 +3104,7 @@ static bool serial_suspend(struct tendril_interface *intf) {
     return true;
 }
 
-static void serial_resume(struct tendril_interface *intf) {
-    struct tendril_serial *port = tendril_interface_data(intf);
+static void resume_port(struct tendril_serial *port) {
     if (!port->suspended) {
         return;
     }
@@ -3082,8 +3126,37 @@ static void serial_resume(struct tendril_interface *intf) {
     tx_kick(port);
 }
 
+static void serial_resume(struct tendril_interface *intf) {
+    struct tendril_serial *port = tendril_interface_data(intf);
+    port_hold(port);
+    resume_port(port);
+    port_release(port);
+}
+
+// Ends every operation, the one under way included, whose request is done: at
+// a disconnect, the only transfer not done is one whose callback is under way,
+// the disconnect nested in it. op_kick(), which may be under way too, would
+// leave them for after the detach.
+static void ops_fail(struct tendril_serial *port) {
+    struct serial_op *op = port->op;
+    port->op = NULL;
+    for (;;) {
+        if (op == NULL) {
+            if (list_empty(&port->ops)) {
+                break;
+            }
+            op = CONTAINER_OF(port->ops.next, struct serial_op, node);
+            list_del(&op->node);
+        }
+        op->status = TENDRIL_ERR_NO_DEVICE;
+        op_finish(port, op);
+        op = NULL;
+    }
+}
+
 static void serial_disconnect(struct tendril_interface *intf) {
     struct tendril_serial *port = tendril_interface_data(intf);
+    port_hold(port);
     port->stopped = true;
     hc_lock(port->hc);
     tendril_timer_cancel(port->hc, &port->timer);
@@ -3095,12 +3168,13 @@ static void serial_disconnect(struct tendril_interface *intf) {
         list_del(&w->node);
         write_finish(port, w, TENDRIL_ERR_NO_DEVICE);
     }
-    op_kick(port);
+    ops_fail(port);
     if (port->attached && serial_callbacks->detach != NULL) {
         serial_callbacks->detach(port);
     }
     tendril_interface_set_data(intf, NULL);
-    port_free(port);
+    port->detached = true;
+    port_release(port);
 }
 
 static struct tendril_driver serial_driver = {
