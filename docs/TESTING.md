@@ -91,11 +91,23 @@ reconfiguring them, over-currents on the hub's ports, allocations and the
 controller failing, and system sleep. Everything is unplugged at the end, and
 everything must again have been given back.
 
+`fuzz_comm` makes a device as `fuzz_device` does, of what follows a script
+that its input starts with, a byte giving the script's length. The script
+calls the network and serial class drivers' functions on what attaches, with
+arguments it picks, and the device's own, plugs and unplugs it, fails
+allocations, and runs the controller, between runs and from inside the
+callbacks, which may run the controller too, nested. Everything the APIs
+promise a caller is checked: each `done` once, from within
+`tendril_hc_poll()`, every call ended before its function's detach and
+nothing called after it, the calls refused that must be, and what the
+accessors give and the callbacks receive.
+
 The seeds come from the models: `make seeds` runs each through the same
 three seconds with its answers recorded in the stream's format, so that each
 seed takes its device as far as the model does. A seed that a stream replays
 differently from its model is reported as it is written. `fuzz_ops` starts
-from a few sequences of operations.
+from a few sequences of operations, and `fuzz_comm` from the adapters of each
+kind and chip the models make, each under a script for its class.
 
 ## Writing tests
 

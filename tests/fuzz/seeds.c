@@ -36,6 +36,7 @@
 #include <string.h>
 #include <tendril/serial.h>
 #include <tendril/tendril.h>
+#include <host/comm_script.h>
 #include <host/exercise.h>
 #include <host/glue.h>
 #include <host/model.h>
@@ -289,5 +290,7 @@ int main(int argc, char **argv) {
     ok &= parse_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_ops", argv[1]);
     ok &= ops_seeds(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_comm", argv[1]);
+    ok &= comm_script_seeds(dir);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
