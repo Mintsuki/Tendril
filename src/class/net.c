@@ -595,10 +595,12 @@ static bool has_bulk_pair(const uint8_t *p, const uint8_t *end) {
     return in && out;
 }
 
+// The core gives every interface, and each of its alternate settings, its
+// descriptors.
 static bool find_data_alt(struct tendril_interface *intf, size_t *alt) {
     for (size_t a = 0; a < intf->num_alts; a++) {
         const uint8_t *p = (const uint8_t *)intf->alts[a];
-        if (p != NULL && has_bulk_pair(p, p + intf->alt_sizes[a])) {
+        if (has_bulk_pair(p, p + intf->alt_sizes[a])) {
             *alt = a;
             return true;
         }
@@ -611,22 +613,20 @@ static bool find_data_alt(struct tendril_interface *intf, size_t *alt) {
 static const uint8_t *own_ethernet_desc(struct tendril_interface *intf) {
     size_t size = 0;
     const uint8_t *desc = tendril_interface_descriptors(intf, &size);
-    return desc != NULL ? find_cs_desc(desc, desc + size, CDC_DESC_ETHERNET, 13) : NULL;
+    return find_cs_desc(desc, desc + size, CDC_DESC_ETHERNET, 13);
 }
 
 static const uint8_t *find_ethernet_desc(struct tendril_interface *intf) {
     struct tendril_device *dev = intf->dev;
     const uint8_t *eth = own_ethernet_desc(intf);
 
-    if (eth == NULL && dev->active_config < dev->num_configs) {
+    if (eth == NULL) {
         // Some devices put it elsewhere in the configuration (clean-room
         // specification).
         const uint8_t *config = dev->configs[dev->active_config];
-        if (config != NULL) {
-            eth = find_cs_desc(
-                config, config + dev->config_sizes[dev->active_config], CDC_DESC_ETHERNET, 13
-            );
-        }
+        eth = find_cs_desc(
+            config, config + dev->config_sizes[dev->active_config], CDC_DESC_ETHERNET, 13
+        );
     }
     return eth;
 }
@@ -683,13 +683,10 @@ static bool match_class(
 static struct tendril_interface *find_data_interface(struct tendril_interface *intf) {
     size_t size = 0;
     const uint8_t *desc = tendril_interface_descriptors(intf, &size);
-    const uint8_t *un = NULL;
     struct tendril_interface *data = NULL;
 
     // Union Functional Descriptor (CDC 1.2, 5.2.3.2, Table 16)
-    if (desc != NULL) {
-        un = find_cs_desc(desc, desc + size, CDC_DESC_UNION, 5);
-    }
+    const uint8_t *un = find_cs_desc(desc, desc + size, CDC_DESC_UNION, 5);
     if (un != NULL) {
         data = tendril_device_find_interface(intf->dev, un[4]);
     }
@@ -753,14 +750,11 @@ static bool match_rndis(
 static struct tendril_interface *find_rndis_data_interface(struct tendril_interface *intf) {
     size_t size = 0;
     const uint8_t *desc = tendril_interface_descriptors(intf, &size);
-    const uint8_t *fd = NULL;
+    const uint8_t *fd = find_cs_desc(desc, desc + size, CDC_DESC_UNION, 5);
     uint32_t number = intf->number + (uint32_t)1;
 
-    if (desc != NULL) {
-        fd = find_cs_desc(desc, desc + size, CDC_DESC_UNION, 5);
-        if (fd == NULL) {
-            fd = find_cs_desc(desc, desc + size, CDC_DESC_CALL_MANAGEMENT, 5);
-        }
+    if (fd == NULL) {
+        fd = find_cs_desc(desc, desc + size, CDC_DESC_CALL_MANAGEMENT, 5);
     }
     if (fd != NULL) {
         number = fd[4];
@@ -776,11 +770,7 @@ static void read_functional(struct tendril_net *net) {
     size_t size = 0;
     const uint8_t *desc = tendril_interface_descriptors(net->ctrl_intf, &size);
     const uint8_t *eth = find_ethernet_desc(net->ctrl_intf);
-    const uint8_t *ncm = NULL;
-
-    if (desc != NULL) {
-        ncm = find_cs_desc(desc, desc + size, CDC_DESC_NCM, 6);
-    }
+    const uint8_t *ncm = find_cs_desc(desc, desc + size, CDC_DESC_NCM, 6);
 
     net->max_frame = DEFAULT_MAX_FRAME;
     if (eth != NULL) {
@@ -895,8 +885,7 @@ static void make_up_mac(struct tendril_net *net) {
         hash = fnv1a(hash, dev->serial, tendril_strlen(dev->serial));
     }
     for (struct tendril_device *up = dev; up != NULL; up = up->parent) {
-        uint8_t number = up->port != NULL ? up->port->number : 0;
-        hash = fnv1a(hash, &number, 1);
+        hash = fnv1a(hash, &up->port->number, 1);
     }
     uintptr_t hc = (uintptr_t)dev->hc->ctx;
     hash = fnv1a(hash, &hc, sizeof(uintptr_t));
@@ -1006,12 +995,10 @@ static bool alloc_buffers(struct tendril_net *net) {
         net->tx_buf_size = MIN((size_t)net->rndis_max_transfer, (size_t)RNDIS_MAX_TRANSFER);
     } else {
         size_t len = net->rx_max_frame;
+        // The core gives no bulk endpoint a packet size of 0.
         size_t packet = net->in_ep->max_packet;
         if (net->crc32) {
             len += ETH_CRC_LEN;
-        }
-        if (packet == 0) {
-            packet = 1;
         }
         net->num_rx = ECM_RX_XFERS;
         net->num_tx = ECM_TX_XFERS;
@@ -1160,12 +1147,6 @@ static void setup_result(struct tendril_net *net, int status, size_t actual) {
         case STEP_FILTER: {
             // A failure is ignored.
             setup_goto(net, STEP_DONE);
-            break;
-        }
-        case STEP_DONE: {
-            break;
-        }
-        default: {
             break;
         }
     }
@@ -1362,9 +1343,6 @@ static void setup_run(struct tendril_net *net) {
         }
         case STEP_DONE: {
             setup_finish(net);
-            break;
-        }
-        default: {
             break;
         }
     }
@@ -1623,9 +1601,6 @@ static void intr_submit(struct tendril_net *net) {
     size_t len = MIN((size_t)net->intr_ep->max_packet, (size_t)INTR_MAX_PACKET);
     int status;
 
-    if (len == 0) {
-        len = INTR_MAX_PACKET;
-    }
     net->intr_asked = len;
     tendril_transfer_init(xfer, net->intr_ep);
     xfer->buffer = net->intr_buf;
@@ -2008,7 +1983,8 @@ static size_t datagram_offset(const struct tendril_net *net, size_t off) {
 }
 
 // Packs queued frames into an NTB-16 in tx->buf (CDC NCM 1.1 Errata 1, 3) and
-// returns its length, or 0 if the first frame does not fit even alone.
+// returns its length. The first always fits, as no frame is longer than
+// max_frame, which ntb_params() keeps to the room an NTB leaves one.
 static size_t ntb_build(struct tendril_net *net, struct net_tx *tx) {
     uint8_t *b = tx->buf;
     size_t align = net->ndp_out_align;
@@ -2036,12 +2012,6 @@ static size_t ntb_build(struct tendril_net *net, struct net_tx *tx) {
         off = end;
         list_del(&frame->node);
         list_add_tail(&tx->frames, &frame->node);
-    }
-    if (count == 0) {
-        struct tendril_list *node = net->frames.next;
-        list_del(node);
-        list_add_tail(&tx->frames, node);
-        return 0;
     }
 
     size_t ndp = align_up(off, align);
@@ -2074,7 +2044,9 @@ static size_t ntb_build(struct tendril_net *net, struct net_tx *tx) {
 // as MaxPacketsPerTransfer and the buffer, at most the device's
 // MaxTransferSize, allow; each but the last is padded with zeros to a multiple
 // of 2^PacketAlignmentFactor bytes ([MS-RNDIS] v20130118, 2.2.14). Returns the
-// transfer's length, or 0 if the first frame does not fit even alone.
+// transfer's length. The first always fits, as no frame is longer than
+// max_frame, which rndis_frame_answer() keeps to the room a transfer leaves
+// one.
 static size_t rndis_build(struct tendril_net *net, struct net_tx *tx) {
     uint8_t *b = tx->buf;
     size_t align = (size_t)1 << net->rndis_align;
@@ -2110,11 +2082,6 @@ static size_t rndis_build(struct tendril_net *net, struct net_tx *tx) {
         list_del(&frame->node);
         list_add_tail(&tx->frames, &frame->node);
     }
-    if (count == 0) {
-        struct tendril_list *node = net->frames.next;
-        list_del(node);
-        list_add_tail(&tx->frames, node);
-    }
     return off;
 }
 
@@ -2131,9 +2098,6 @@ static int tx_submit(struct tendril_net *net, struct net_tx *tx) {
 
     if (net->kind == TENDRIL_NET_NCM) {
         len = ntb_build(net, tx);
-        if (len == 0) {
-            return TENDRIL_ERR_INVALID;
-        }
         buf = tx->buf;
         // Only an NTB of exactly the maximum size may end without a short
         // packet (CDC NCM 1.1 Errata 1, 3.2.1).
@@ -2145,9 +2109,6 @@ static int tx_submit(struct tendril_net *net, struct net_tx *tx) {
         // zero-length packet, as OpenBSD's sys/dev/usb/if_urndis.c (ISC
         // license) forces short transfers.
         len = rndis_build(net, tx);
-        if (len == 0) {
-            return TENDRIL_ERR_INVALID;
-        }
         buf = tx->buf;
     } else {
         // One frame per transfer, ended by a short or zero-length packet (CDC
@@ -2680,12 +2641,11 @@ static int rndis_send(struct tendril_net *net, struct net_op *op) {
     return status;
 }
 
+// Armed only between the reads of a request's exchange, and cancelled as the
+// exchange ends.
 static void rndis_read_timer_fn(struct tendril_work *work) {
     struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, rndis_read_timer.work);
 
-    if (net->op == NULL || !net->ctrl_busy || net->ctrl_pending) {
-        return;
-    }
     if (net->stopped) {
         rndis_finish(net, TENDRIL_ERR_NO_DEVICE, NULL, 0);
         return;
@@ -2693,13 +2653,11 @@ static void rndis_read_timer_fn(struct tendril_work *work) {
     rndis_read(net);
 }
 
-// Windows' ControlTimeoutTimer ([MS-RNDIS] v20130118, 3.1.2, footnote <17>).
+// Windows' ControlTimeoutTimer ([MS-RNDIS] v20130118, 3.1.2, footnote <17>),
+// armed only during a request's exchange, and cancelled as it ends.
 static void rndis_timeout_fn(struct tendril_work *work) {
     struct tendril_net *net = CONTAINER_OF(work, struct tendril_net, rndis_timeout_timer.work);
 
-    if (net->op == NULL || !net->ctrl_busy) {
-        return;
-    }
     net->rndis_timed_out = true;
     if (net->ctrl_pending) {
         tendril_transfer_cancel(&net->ctrl);
@@ -2870,21 +2828,17 @@ static void rndis_read_done(struct tendril_transfer *xfer) {
 
 // The data of a REMOTE_NDIS_QUERY_CMPLT: InformationBufferLength bytes at
 // InformationBufferOffset from the RequestID field ([MS-RNDIS] v20130118,
-// 2.2.10), within MessageLength.
+// 2.2.10), within MessageLength, which rndis_min_len() kept to 24 bytes at
+// least.
 static bool rndis_query_data(
     const uint8_t *msg,
     size_t len,
     const uint8_t **data,
     size_t *data_len
 ) {
-    uint32_t info_len;
-    uint32_t info_off;
+    uint32_t info_len = get_le32(msg + 16);
+    uint32_t info_off = get_le32(msg + 20);
 
-    if (msg == NULL || len < 24) {
-        return false;
-    }
-    info_len = get_le32(msg + 16);
-    info_off = get_le32(msg + 20);
     if (info_off > len - 8 || info_len > len - 8 - info_off) {
         return false;
     }
@@ -3453,13 +3407,12 @@ int tendril_net_set_multicast(
     );
 }
 
+// The core calls the hooks below only for an interface that net_probe() took,
+// which has its adapter as its data.
 static void net_disconnect(struct tendril_interface *intf) {
     struct tendril_net *net = tendril_interface_data(intf);
     struct tendril_list completed;
 
-    if (net == NULL) {
-        return;
-    }
     net->stopped = true;
     hc_lock(net->hc);
     tendril_timer_cancel(net->hc, &net->retry_timer);
@@ -3501,15 +3454,12 @@ static void net_disconnect(struct tendril_interface *intf) {
 // The core then cancels the receive and interrupt transfers.
 static bool net_busy(struct tendril_interface *intf) {
     struct tendril_net *net = tendril_interface_data(intf);
-    return net != NULL && !net->attached && !net->stopped;
+    return !net->attached && !net->stopped;
 }
 
 static bool net_suspend(struct tendril_interface *intf) {
     struct tendril_net *net = tendril_interface_data(intf);
 
-    if (net == NULL) {
-        return true;
-    }
     if (!net->stopped
      && (!net->ready || !list_empty(&net->frames) || tx_any_busy(net) || net->op != NULL
       || !list_empty(&net->ops) || net->ctrl_busy)) {
@@ -3531,7 +3481,7 @@ static bool net_suspend(struct tendril_interface *intf) {
 static void net_resume(struct tendril_interface *intf) {
     struct tendril_net *net = tendril_interface_data(intf);
 
-    if (net == NULL || !net->suspended) {
+    if (!net->suspended) {
         return;
     }
     net->suspended = false;
