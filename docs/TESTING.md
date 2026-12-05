@@ -122,12 +122,21 @@ must complete once each, in order, before their unit detaches, a read that
 nothing disturbed must give the device's data, and everything must again have
 been given back.
 
-The seeds come from the models: `make seeds` runs each through the same
-three seconds with its answers recorded in the stream's format, so that each
-seed takes its device as far as the model does. A seed that a stream replays
-differently from its model is reported as it is written. `fuzz_ops` starts
-from a few sequences of operations, and `fuzz_comm` from the adapters of each
-kind and chip the models make, each under a script for its class.
+`fuzz_hcd_ohci` runs the OHCI driver over its emulated controller, which its
+input builds as firmware left it, then leads astray: devices plugged in and out
+with transfers of every kind in flight, faults on the bus, and the controller
+breaking the specification in its registers and in what it writes back into
+the descriptors. Every transfer must complete once and everything be given
+back, and where the controller kept to the specification, the emulator must
+have seen the driver do so too.
+
+The seeds come from the models: `make seeds` runs each through the same three
+seconds with its answers recorded in the stream's format, so that each seed
+takes its device as far as the model does. A seed that a stream replays
+differently from its model is reported as it is written. `fuzz_ops` starts from
+a few sequences of operations, `fuzz_comm` from the adapters of each kind and
+chip the models make, each under a script for its class, and `fuzz_hcd_ohci`
+from a few controllers and the events to put them through.
 
 ## Writing tests
 

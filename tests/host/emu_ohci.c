@@ -571,6 +571,11 @@ static void control_stage(
         if (length != 8 || v->toggle != 0) {
             fault(emu, "a SETUP other than 8 bytes of DATA0", td);
         }
+        // Without its 8 bytes, the SETUP goes unanswered.
+        if (length < 8) {
+            v->status = TENDRIL_ERR_TIMEOUT;
+            return;
+        }
         buffer_read(cbp, be, 0, c->setup, 8);
         c->active = true;
         c->answered = false;
@@ -833,6 +838,10 @@ static void serve_packet(struct emu_ohci *emu, uint32_t ed, uint32_t td, size_t 
         fault(emu, "an isochronous packet of a bad size", td);
         end = start;
     }
+    if (bp0 == 0 || (be & ~(uint32_t)0xfff) == 0) {
+        fault(emu, "an isochronous transfer descriptor of no buffer", td);
+        end = start;
+    }
     size_t size = end - start;
     uint8_t fa = (uint8_t)(flags & 0x7f);
     uint8_t en = (uint8_t)((flags >> 7) & 0xf);
@@ -883,7 +892,7 @@ static void iso_ed(struct emu_ohci *emu, uint32_t ed) {
         if (td == (load32(ed + 4) & ED_PTR_MASK) || (head & ED_HALTED) != 0) {
             return;
         }
-        if ((td & 0x1f) != 0) {
+        if (td == 0 || (td & 0x1f) != 0) {
             fault(emu, "an isochronous transfer descriptor not on 32 bytes", td);
             return;
         }
@@ -1491,6 +1500,9 @@ static uint32_t emu_read(struct glue_device *dev, uint32_t offset, size_t size) 
             return emu->command;
         }
         case REG_INTR_STATUS: {
+            if (emu->poll_ns != 0) {
+                glue_set_now(now() + emu->poll_ns);
+            }
             return emu->status;
         }
         case REG_INTR_ENABLE:

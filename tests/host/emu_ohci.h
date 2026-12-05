@@ -209,6 +209,9 @@ struct emu_ohci {
     uint32_t rh_status_flip;
     uint32_t port_flip[EMU_OHCI_PORTS];
     bool quiet;
+    // Fake time each read of HcInterruptStatus takes, as for a host slow to
+    // poll, so that the library's busy waits for what never comes end soon.
+    uint64_t poll_ns;
 
     // Registers.
     uint32_t control;
