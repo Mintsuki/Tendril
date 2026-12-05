@@ -514,7 +514,7 @@ static void cmd_dead(void) {
                 emu_xhci_run(&emu, 6000);
             } else {
                 emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_HANG);
-                CHECK(run_xfer(&xfer) == TENDRIL_ERR_CONTROLLER);
+                CHECK(run_xfer(&xfer) == TENDRIL_ERR_TIMEOUT);
             }
             emu.crr_lies = false;
             emu_xhci_run(&emu, 100);
@@ -546,7 +546,7 @@ static void silent_stop(void) {
         prepare(&xfer, in, buf, sizeof(buf));
         xfer.timeout_ms = 10;
         emu_xhci_freeze(&emu);
-        CHECK(run_xfer(&xfer) == TENDRIL_ERR_CONTROLLER);
+        CHECK(run_xfer(&xfer) == TENDRIL_ERR_TIMEOUT);
         CHECK(glue_logged("command timed out"));
         emu_xhci_run(&emu, 1000);
         CHECK(glue_logged("did not halt") && tendril_hc_port_device(hc, 1) == NULL);
@@ -571,7 +571,7 @@ static void dead_halts_first(void) {
         xfer.callback = note_halted;
         halted_seen = false;
         emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_HANG);
-        CHECK(run_xfer(&xfer) == TENDRIL_ERR_CONTROLLER && halted_seen);
+        CHECK(run_xfer(&xfer) == TENDRIL_ERR_TIMEOUT && halted_seen);
     }
     done(0);
 }
@@ -590,7 +590,7 @@ static void dead_stop_halted(void) {
         xfer.timeout_ms = 10;
         emu_xhci_xfer_fail(&emu, &loop.device, 0x02, 0, EMU_XHCI_CC_STALL, true)->silent = true;
         emu_xhci_cmd_fail(&emu, EMU_XHCI_STOP_ENDPOINT, 0, EMU_XHCI_HANG);
-        CHECK(run_xfer(&xfer) == TENDRIL_ERR_CONTROLLER);
+        CHECK(run_xfer(&xfer) == TENDRIL_ERR_TIMEOUT);
         CHECK(emu.commands[EMU_XHCI_RESET_ENDPOINT] == 0);
     }
     done(0);

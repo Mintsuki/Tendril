@@ -757,6 +757,39 @@ static void endpoint_failed(void) {
     fake_hc_remove(hc);
 }
 
+// The controller fails with a cancel under way, by the caller or by the
+// transfer's timeout, which the cancel's status still ends.
+static void cancel_dead(void) {
+    for (size_t timed = 0; timed < 2; timed++) {
+        struct tendril_hc *hc = start(TENDRIL_SPEED_HIGH);
+        struct tendril_endpoint *in = endpoint(hc, 0, 0x81);
+        if (in != NULL) {
+            g.hold = true;
+            fake_hc_cancel_hangs(true);
+            bool done = false;
+            struct tendril_transfer xfer;
+            tendril_transfer_init(&xfer, in);
+            xfer.buffer = big;
+            xfer.length = 64;
+            xfer.timeout_ms = timed != 0 ? 10 : 0;
+            xfer.callback = transfer_done;
+            xfer.context = &done;
+            CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+            if (timed == 0) {
+                tendril_transfer_cancel(&xfer);
+            }
+            fake_hc_run(hc, 20);
+            CHECK(!done);
+            fake_hc_fail(hc);
+            CHECK(fake_hc_run_until(hc, flag_set, &done, 1000));
+            int want = timed != 0 ? TENDRIL_ERR_TIMEOUT : TENDRIL_ERR_CANCELLED;
+            CHECK(xfer.status == want);
+            g.hold = false;
+        }
+        fake_hc_remove(hc);
+    }
+}
+
 // A full-speed device behind a high-speed hub: transfers that fail in a way
 // that may leave its transaction translator's buffer busy have the buffer
 // cleared, and the whole translator reset where requests pile up.
@@ -834,6 +867,7 @@ static const struct check_case cases[] = {
     { "parked_dead", parked_dead },
     { "parked_refused", parked_refused },
     { "endpoint_failed", endpoint_failed },
+    { "cancel_dead", cancel_dead },
     { "translator", translator }
 };
 

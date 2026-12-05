@@ -993,8 +993,8 @@ The results are `status` and `actual`, the number of bytes transferred.
 #### `void tendril_transfer_cancel(struct tendril_transfer *xfer)`
 
 Cancels a transfer in flight, asynchronously: the callback still comes, with
-`TENDRIL_ERR_CANCELLED` unless the transfer finished first. Does nothing for a
-transfer not in flight.
+`TENDRIL_ERR_CANCELLED` unless the transfer finished first (a controller that
+fails meanwhile does not finish it). Does nothing for a transfer not in flight.
 
 #### `int tendril_transfer_run(struct tendril_transfer *xfer)`
 

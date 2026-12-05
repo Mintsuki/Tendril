@@ -253,7 +253,7 @@ static void endpoints_not_open(void) {
 }
 
 // Endpoints dropped while a cancel on them waits for frames to pass, on a live
-// controller and on one taken for dead.
+// controller and on one taken for dead, where the cancel's status stands.
 static void close_while_cancelling(void) {
     struct tendril_device *dev = start(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, (uint32_t)3 << 17);
     if (dev != NULL) {
@@ -291,7 +291,7 @@ static void close_while_cancelling(void) {
         hc_unlock(hc);
         CHECK(emu_ohci_run_until(&emu, async_finished, NULL, 1000));
         CHECK(emu_ohci_run_until(&emu, xfer_finished, &xfers[1], 1000));
-        CHECK(xfers[1].status == TENDRIL_ERR_NO_DEVICE);
+        CHECK(xfers[1].status == TENDRIL_ERR_CANCELLED);
     }
     stop();
 }

@@ -481,6 +481,11 @@ void tendril_transfer_complete(
     }
     tendril_timer_cancel(hc, &in->timeout);
     list_del(&in->node);
+    // A controller that fails with a cancel under way ends the transfer as the
+    // cancel asked: the failure is the controller's, not the transfer's.
+    if (in->state == XFER_CANCELLING && hc->dead && status != TENDRIL_OK) {
+        status = in->cancel_status;
+    }
     if (tendril_endpoint_halts(xfer->endpoint, status)) {
         xfer->endpoint->halted = true;
     }
