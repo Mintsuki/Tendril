@@ -357,6 +357,29 @@ static void hs_cancel(void) {
     finish(hc);
 }
 
+// A controller that writes back more than a packet's length.
+static void long_itd(struct emu_ehci *e, int kind, uint32_t *desc, size_t index) {
+    (void)e;
+    if (kind == EMU_EHCI_WROTE_ITD) {
+        desc[1 + index] |= (uint32_t)0xfff << 16;
+    }
+}
+
+static void hs_long_write_back(void) {
+    struct tendril_hc *hc = start_hs();
+    struct tendril_device *d = hc != NULL ? tendril_hc_port_device(hc, 2) : NULL;
+    struct tendril_endpoint *ep = endpoint(d, 0x84);
+    if (ep != NULL) {
+        static struct iso x;
+        emu.write_hook = long_itd;
+        CHECK(iso_submit(&x, ep, big[0], 8, 256, true, 0) == TENDRIL_OK);
+        CHECK(iso_wait(hc, &x) == TENDRIL_OK && packets_ok(&x, 8, 256));
+        CHECK(x.xfer.actual == 8 * 256);
+        emu.write_hook = NULL;
+    }
+    finish(hc);
+}
+
 // The full-speed device behind the hub, with isochronous IN and OUT endpoints
 // in alternate setting 1.
 static void fs_device(struct emu_ehci_dev *d) {
@@ -649,6 +672,7 @@ static const struct check_case cases[] = {
     { "hs_scheduling", hs_scheduling },
     { "hs_errors", hs_errors },
     { "hs_cancel", hs_cancel },
+    { "hs_long_write_back", hs_long_write_back },
     { "fs_transfers", fs_transfers },
     { "fs_errors", fs_errors },
     { "fs_shared_tt", fs_shared_tt },
