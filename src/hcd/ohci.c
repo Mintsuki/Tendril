@@ -1856,6 +1856,15 @@ static void ohci_poll(struct tendril_hc *hc) {
         controller_died(hc, "unrecoverable error");
         return;
     }
+    // Out of USBOPERATIONAL but for system sleep, the controller was reset
+    // under the driver, as by a loss of power, and finishes nothing.
+    if (!hc->suspended) {
+        uint32_t ctl = reg_read(hc, REG_CONTROL);
+        if (ctl != 0xffffffff && (ctl & CTL_HCFS_MASK) != CTL_HCFS_OPERATIONAL) {
+            controller_died(hc, "controller reset");
+            return;
+        }
+    }
     (void)current_frame(hc);
     scan_all(hc);
     if (!list_empty(&o->waiting)) {

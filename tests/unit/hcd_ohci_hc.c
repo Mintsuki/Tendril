@@ -313,6 +313,26 @@ static void vanish(void) {
     stop();
 }
 
+// The controller loses power while running, with no system sleep to explain
+// it: the driver finds it out of USBOPERATIONAL, fails what was queued, and it
+// is started again.
+static void reset_under(void) {
+    setup(EMU_OHCI_HCFS_RESET);
+    struct tendril_device *dev = add();
+    if (dev != NULL) {
+        static uint8_t buf[64];
+        struct tendril_transfer xfer;
+        CHECK(bulk_in(dev, &xfer, buf));
+        emu_ohci_run(&emu, 10);
+        emu_ohci_power_loss(&emu);
+        CHECK(wait_xfer(&xfer) == TENDRIL_ERR_NO_DEVICE);
+        CHECK(glue_logged("controller reset"));
+        CHECK(emu_ohci_settle(&emu, 10000));
+        CHECK(tendril_hc_port_device(emu.hc, 1) != NULL);
+    }
+    stop();
+}
+
 // The controller fails while a cancel waits for frames to pass: the timer that
 // was to finish it finds the controller dead.
 static void fail_while_cancelling(void) {
@@ -466,6 +486,7 @@ static const struct check_case cases[] = {
     { "irq_mode", irq_mode },
     { "unrecoverable", unrecoverable },
     { "vanish", vanish },
+    { "reset_under", reset_under },
     { "fail_while_cancelling", fail_while_cancelling },
     { "remove_busy", remove_busy },
     { "system_sleep", system_sleep },
