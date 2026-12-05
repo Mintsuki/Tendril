@@ -343,9 +343,8 @@ static int start(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     if (ep->halted || (ep->clearing && ep->streams == 0)) {
         return TENDRIL_ERR_HALTED;
     }
-    if (dev->config_busy && xfer != dev->config_xfer) {
-        return TENDRIL_ERR_BUSY;
-    }
+    // No other transfer starts during a change of configuration: submitted, it
+    // is refused or parked first, and the change cancels those parked.
     if (ep != &dev->ep0 && !ep->open) {
         return TENDRIL_ERR_INVALID;
     }

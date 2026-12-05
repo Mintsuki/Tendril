@@ -1137,6 +1137,38 @@ static void tt_reconfigure(void) {
     fake_hc_remove(hc);
 }
 
+// A transfer that waits for the TT buffer to be cleared as the configuration
+// changes is cancelled, rather than started during the change once the buffer
+// is cleared.
+static void tt_parked_reconfigure(void) {
+    struct tendril_hc *hc = behind_tt();
+    if (hc == NULL) {
+        return;
+    }
+    struct tendril_device *dev = child(hc);
+    if (CHECK(dev != NULL)) {
+        uint8_t buf[4];
+        size_t actual;
+        rule(&hub.device, PORT_OUT, TENDRIL_HUB_REQ_CLEAR_TT_BUFFER, -1, SIZE_MAX, MODEL_PENDING);
+        int st = tendril_control(dev, VENDOR_IN, MODEL_LOOP_NEVER, 0, 0, buf, 4, &actual, 20);
+        CHECK(st == TENDRIL_ERR_TIMEOUT);
+        tendril_transfer_init(&parked_xfer, tendril_device_ep0(dev));
+        parked_xfer.setup.request_type = VENDOR_IN;
+        parked_xfer.setup.request = MODEL_LOOP_STORE;
+        parked_xfer.setup.length = tendril_le16(4);
+        parked_xfer.buffer = buf;
+        parked_xfer.length = 4;
+        CHECK(tendril_transfer_submit(&parked_xfer) == TENDRIL_OK);
+        struct op op = { false, 0 };
+        CHECK(tendril_device_set_configuration(dev, 1, op_done, &op) == TENDRIL_OK);
+        model_rules_clear();
+        hub.device.intercept = NULL;
+        CHECK(fake_hc_run_until(hc, op_finished, &op, 6000) && op.status == TENDRIL_OK);
+        CHECK(tendril_transfer_done(&parked_xfer) && parked_xfer.status == TENDRIL_ERR_CANCELLED);
+    }
+    fake_hc_remove(hc);
+}
+
 // The hub goes while its descriptor is read.
 static void gone_in_setup(void) {
     model_hub_init(&hub, 2, TENDRIL_SPEED_HIGH);
@@ -1380,6 +1412,7 @@ static const struct check_case cases[] = {
     { "tt_direction", tt_direction },
     { "tt_hold", tt_hold },
     { "tt_reconfigure", tt_reconfigure },
+    { "tt_parked_reconfigure", tt_parked_reconfigure },
     { "gone_in_setup", gone_in_setup },
     { "suspend_refused", suspend_refused },
     { "refused_gone", refused_gone },
