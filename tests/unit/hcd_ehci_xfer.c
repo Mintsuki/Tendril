@@ -583,6 +583,45 @@ static void cancel_head(void) {
     finish(hc);
 }
 
+static bool first_done;
+
+// Holds the controller up for 200 ms once it has finished a transfer of the
+// bulk IN endpoint, with the overlay on the transfer's last qTD.
+static void hold_after_bulk(struct emu_ehci *e, int kind, uint32_t *desc, size_t index) {
+    (void)index;
+    if (kind == EMU_EHCI_WROTE_QH && ((desc[1] >> 8) & 0xf) == 1 && (desc[6] & 0x80) == 0) {
+        first_done = true;
+        e->stall = 8 * 200;
+        e->write_hook = NULL;
+    }
+}
+
+static bool bulk_held(void *ctx) {
+    (void)ctx;
+    return first_done;
+}
+
+// A transfer cancelled behind one that finished, with the overlay still on the
+// latter's last qTD: the one queued behind them runs.
+static void cancel_after_done(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_endpoint *in = hc != NULL ? endpoint(hc, 0x81) : NULL;
+    if (in != NULL) {
+        static struct box b[3];
+        first_done = false;
+        emu.write_hook = hold_after_bulk;
+        for (size_t i = 0; i < 3; i++) {
+            CHECK(submit(&b[i], in, big[i], 512, 0) == TENDRIL_OK);
+        }
+        CHECK(emu_ehci_run_until(&emu, hc, bulk_held, NULL, 1000));
+        CHECK(wait_box(hc, &b[0], 100) == TENDRIL_OK);
+        tendril_transfer_cancel(&b[1].xfer);
+        CHECK(wait_box(hc, &b[1], 1000) == TENDRIL_ERR_CANCELLED);
+        CHECK(wait_box(hc, &b[2], 1000) == TENDRIL_OK && b[2].xfer.actual == 512);
+    }
+    finish(hc);
+}
+
 // Transfers cancelled on two queue heads before the doorbell is answered, and
 // on one that finished before its cancellation was seen.
 static void cancel_many(void) {
@@ -1118,6 +1157,7 @@ static const struct check_case cases[] = {
     { "bulk_halt", bulk_halt },
     { "bulk_errors", bulk_errors },
     { "cancel_head", cancel_head },
+    { "cancel_after_done", cancel_after_done },
     { "cancel_many", cancel_many },
     { "cancel_no_doorbell", cancel_no_doorbell },
     { "cancel_behind_halt", cancel_behind_halt },

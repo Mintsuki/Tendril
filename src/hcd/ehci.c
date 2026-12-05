@@ -1249,17 +1249,33 @@ static void sweep_qh(struct tendril_hc *hc, struct ehci_qh *qh) {
             }
         }
     }
-    if (restart || (head == NULL && (le(qh->token) & TOK_ACTIVE) == 0)) {
+    // An overlay on none of the head's qTDs, the controller not having begun
+    // it, may link to qTDs just freed: it starts again at the head.
+    bool in_head = false;
+    for (struct ehci_qtd *qtd = head != NULL ? xfer_first(head) : NULL; qtd != NULL;
+         qtd = qtd->sw_next) {
+        in_head = in_head || lo32(qtd->dma) == current;
+        if (qtd == xfer_last(head)) {
+            break;
+        }
+    }
+    if (restart || (!in_head && (le(qh->token) & TOK_ACTIVE) == 0)) {
         struct ehci_qtd *next = head != NULL ? xfer_first(head) : qh->dummy;
         qh->current = 0;
         qh->next = le(lo32(next->dma));
         qh->alt_next = le(LINK_T);
         qh->token = le(le(qh->token) & TOK_DT);
-    } else if (head != NULL && head->endpoint->type != TENDRIL_ENDPOINT_XFER_CONTROL
-            && (le(qh->alt_next) & LINK_T) == 0) {
-        // A bulk or interrupt transfer in flight may name a freed qTD as its
-        // alternate, where a control transfer names its own status stage.
-        qh->alt_next = le(lo32(xfer_last(head)->sw_next->dma));
+    } else if (head != NULL) {
+        // The head in flight may link past its end to qTDs just freed, but for
+        // a control transfer's alternate, its own status stage.
+        struct ehci_qtd *after = xfer_last(head)->sw_next;
+        if (current == lo32(xfer_last(head)->dma)) {
+            qh->next = le(lo32(after->dma));
+        }
+        if (head->endpoint->type != TENDRIL_ENDPOINT_XFER_CONTROL
+         && (le(qh->alt_next) & LINK_T) == 0) {
+            qh->alt_next = le(lo32(after->dma));
+        }
     }
     dma_barrier();
 }
