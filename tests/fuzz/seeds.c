@@ -693,6 +693,17 @@ static bool uhci_seeds(const char *dir) {
         1, 3, 0, 0, 0, 0, 0, 255, 3, 0, 0, 0, 3, 0, 96, 0, 16, 128, 3, 1, 0, 1, 64, 16,
         0, 255, 0, 0, 0, 0
     };
+    // The controller stopping without a word, its frame number standing still:
+    // with an isochronous transfer of the gadget's under way, with a cancel of
+    // a bulk transfer of the loopback device's waiting for frames, and in
+    // system sleep.
+    static const uint8_t stop[] = {
+        1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 255, 3, 0, 0, 0, 0, 255, 1, 0, 0, 0,
+        3, 0, 129, 51, 0, 3, 0, 3, 0, 0, 0, 0, 6, 6, 106, 0, 0, 0, 0, 255, 3, 0, 0, 0,
+        0, 255, 1, 0, 0, 0, 8, 0, 4, 1, 0, 0, 0, 50, 0, 0, 0, 0, 3, 1, 0, 1, 64, 0,
+        0, 5, 0, 0, 0, 0, 6, 6, 106, 0, 0, 0, 4, 1, 0, 0, 0, 0, 0, 255, 3, 0, 0, 0,
+        0, 255, 1, 0, 0, 0, 9, 0, 0, 106, 0, 0, 0, 255, 3, 0, 0, 0
+    };
     static struct model_loop loop_model;
     static uint8_t device[1024];
     model_loop_init(&loop_model, TENDRIL_SPEED_FULL);
@@ -712,6 +723,7 @@ static bool uhci_seeds(const char *dir) {
     ok &= uhci_seed(dir, "sleep", 2, sleep, sizeof(sleep), NULL, 0);
     ok &= uhci_seed(dir, "edges", 2, edges, sizeof(edges), NULL, 0);
     ok &= uhci_seed(dir, "pool", 2, pool, sizeof(pool), NULL, 0);
+    ok &= uhci_seed(dir, "stop", 2, stop, sizeof(stop), NULL, 0);
     ok &= uhci_seed(dir, "stream", 2, device_ops, sizeof(device_ops), device, size);
     static const uint8_t queues_device[] = {
         18, TENDRIL_DT_DEVICE, 0x00, 0x02, 0, 0, 0, 64, 0x34, 0x12, 0x00, 0x04, 0x00, 0x01, 0,

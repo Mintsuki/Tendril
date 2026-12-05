@@ -30,11 +30,12 @@
 // plugs devices in and out, behind a hub too, queues and cancels transfers on
 // them, has the controller misbehave (status raised of its own accord, TDs
 // written back wrong, passed over, or done without a transaction, frames
-// skipped, ports reading wrong, interrupts lost), fails allocations, and puts
-// the controller through sleep, power loss, failures, and removal. The rest of
-// the input is a device of its own (see model_stream.h). Every transfer must
-// complete once, as the API has it, the controller must have been driven as
-// its registers ask, and everything must be given back.
+// skipped, ports reading wrong, interrupts lost, a stop without a word), fails
+// allocations, and puts the controller through sleep, power loss, failures,
+// and removal. The rest of the input is a device of its own (see
+// model_stream.h). Every transfer must complete once, as the API has it, the
+// controller must have been driven as its registers ask, and everything must
+// be given back.
 
 // For mmap()'s MAP_ANONYMOUS and MAP_32BIT.
 #define _GNU_SOURCE
@@ -524,6 +525,9 @@ static void controller(uint8_t a, uint8_t b, uint8_t c) {
             if (b == 0x5a) {
                 emu_uhci_vanish(&emu);
                 lies = true;
+            } else if (b == 0x6a) {
+                emu_uhci_freeze(&emu);
+                lies = true;
             }
             break;
         }
@@ -628,6 +632,10 @@ static void sleep_op(uint8_t a, uint8_t b, uint8_t c) {
     }
     switch (b % 6) {
         case 0: {
+            if (c == 0x6a) {
+                emu_uhci_freeze(&emu);
+                lies = true;
+            }
             break;
         }
         case 1: {
