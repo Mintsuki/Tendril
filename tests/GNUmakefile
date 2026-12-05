@@ -23,8 +23,9 @@ ifeq ($(or yes),)
     $(error GNU make 3.81 or later is required)
 endif
 
-# User controllable build variant: asan-clang, asan-gcc, msan, cov, or fuzz.
-VARIANT := asan-clang
+# User controllable build variant: asan-ubsan-clang, asan-ubsan-gcc, msan,
+# cov, or fuzz.
+VARIANT := asan-ubsan-clang
 
 # User controllable time each fuzzer runs for, in seconds.
 FUZZ_SECONDS := 60
@@ -39,7 +40,7 @@ CFLAGS :=
 CPPFLAGS :=
 LDFLAGS :=
 
-ifeq ($(filter $(VARIANT),asan-clang asan-gcc msan cov fuzz),)
+ifeq ($(filter $(VARIANT),asan-ubsan-clang asan-ubsan-gcc msan cov fuzz),)
     $(error Variant $(VARIANT) not supported)
 endif
 
@@ -66,11 +67,11 @@ override REPLAY = find $(BUILD)/seeds/$(2) $(BUILD)/corpus/$(2) -type f 2>/dev/n
 
 # Internal compiler and flags of each variant.
 override SANITISE := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-ifeq ($(VARIANT),asan-clang)
+ifeq ($(VARIANT),asan-ubsan-clang)
     override CC := clang
     override VARIANT_FLAGS := -O1 -g $(SANITISE)
 endif
-ifeq ($(VARIANT),asan-gcc)
+ifeq ($(VARIANT),asan-ubsan-gcc)
     override CC := gcc
     override VARIANT_FLAGS := -O1 -g $(SANITISE)
 endif
@@ -199,9 +200,9 @@ replayers: $(addprefix $(OUT)/replay/,$(FUZZERS))
 # Seed corpora, made from the models.
 .PHONY: seeds
 seeds:
-	$(MAKE) VARIANT=asan-clang $(BUILD)/asan-clang/seeds
+	$(MAKE) VARIANT=asan-ubsan-clang $(BUILD)/asan-ubsan-clang/seeds
 	mkdir -p $(addprefix $(BUILD)/seeds/,$(FUZZERS))
-	$(RUN) $(BUILD)/asan-clang/seeds $(BUILD)/seeds
+	$(RUN) $(BUILD)/asan-ubsan-clang/seeds $(BUILD)/seeds
 
 # Runs every unit test of a variant, and fails if any of them did.
 .PHONY: run-units
@@ -215,8 +216,8 @@ run-units: units
 
 .PHONY: check
 check:
-	$(MAKE) VARIANT=asan-clang run-units
-	$(MAKE) VARIANT=asan-gcc run-units
+	$(MAKE) VARIANT=asan-ubsan-clang run-units
+	$(MAKE) VARIANT=asan-ubsan-gcc run-units
 	$(MAKE) VARIANT=msan run-units
 
 # Each fuzzer in turn, in as many processes as make has jobs, which log to
@@ -242,7 +243,7 @@ fuzz: seeds
 # Replays the seeds and the corpora under each sanitiser build.
 .PHONY: replay
 replay: seeds
-	@for v in asan-clang msan; do \
+	@for v in asan-ubsan-clang msan; do \
 		$(MAKE) VARIANT=$$v replayers || exit 1; \
 		for f in $(FUZZERS); do \
 			echo "== $$v replaying $$f in $(PARALLELISM) processes"; \

@@ -25,24 +25,24 @@ fuzzer in as many processes, logging to `build/fuzz-logs/` where there are
 several.
 
 `make check` builds three variants of everything, each in a directory of its
-own under `build/`: `asan-clang` and `asan-gcc`, with AddressSanitizer and
-UndefinedBehaviorSanitizer, and `msan`, with MemorySanitizer. Any finding
-stops the test that made it. `VARIANT=<name>` with `units`, `run-units`,
-`fuzzers`, or `replayers` builds or runs one variant, also `cov` and `fuzz`,
-the builds `make coverage` and `make fuzz` use. `RUN=<command>` runs every test
-and fuzzer under a command, such as `taskset -c 0-7` to keep them on some
-cores.
+own under `build/`: `asan-ubsan-clang` and `asan-ubsan-gcc`, with
+AddressSanitizer and UndefinedBehaviorSanitizer, and `msan`, with
+MemorySanitizer. Any finding stops the test that made it. `VARIANT=<name>` with
+`units`, `run-units`, `fuzzers`, or `replayers` builds or runs one variant,
+also `cov` and `fuzz`, the builds `make coverage` and `make fuzz` use.
+`RUN=<command>` runs every test and fuzzer under a command, such as
+`taskset -c 0-7` to keep them on some cores.
 
 A unit test runs its cases one after another, or those named on its command
-line, as `build/asan-clang/bin/core suspend halt`. Two environment variables
-help with one that fails: `TENDRIL_TEST_LOG=<level>` prints the library's log
-up to that level (4 for everything), and `TENDRIL_TEST_TRACE=1` prints every
-transfer the fake controller completes, with what came back, and every port
-operation.
+line, as `build/asan-ubsan-clang/bin/core suspend halt`. Two environment
+variables help with one that fails: `TENDRIL_TEST_LOG=<level>` prints the
+library's log up to that level (4 for everything), and `TENDRIL_TEST_TRACE=1`
+prints every transfer the fake controller completes, with what came back, and
+every port operation.
 
 The fuzzers keep what they find in `build/corpus/` and write the inputs that
-crash in `build/`, as libFuzzer names them; `build/asan-clang/replay/<fuzzer>
-<file>` replays one without libFuzzer.
+crash in `build/`, as libFuzzer names them;
+`build/asan-ubsan-clang/replay/<fuzzer> <file>` replays one without libFuzzer.
 
 ## What runs
 
