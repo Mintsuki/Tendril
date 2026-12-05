@@ -1562,6 +1562,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     w.xfers[BIG].packets = big_packets;
     in = (struct input){ data, size, 0 };
     shape_controller();
+    w.emu.pristine = &w.pristine;
     shape_devices();
     glue_fail_alloc(w.start_fails);
     int added = emu_xhci_add(&w.emu, &w.hc);
