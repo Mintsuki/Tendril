@@ -996,7 +996,36 @@ static bool xhci_seeds(const char *dir) {
         6, 0x10, 1, 0x00, 0, 0, 0, 8, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 20,
         4, 100, 1, 0, 4, 50
     };
+    // A SuperSpeed device suspended with remote wakeup, which its link then
+    // signals.
+    static const uint8_t wake[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0,
+        0, 0, 2, 4, 255, 4, 255, 9, 0x80, 3, 4, 100, 10, 0x14, 0, 4, 200, 9, 0, 4, 4, 100
+    };
+    // Full-speed isochronous OUT packets for frames passed, missed with a
+    // Missed Service Error that names no TRB, then with none.
+    static const uint8_t missed[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x09, 0, 0x00, 0x01, 0, 0, 0, 0, 0,
+        0, 0, 0,
+        0, 0, 0, 4, 255, 4, 255,
+        16, 0, 0x10, 6, 0x00, 0, 0x00, 0, 0, 0, 4, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 0, 4, 50,
+        16, 0, 0x20, 6, 0x10, 0, 0x00, 0, 0, 0, 4, 50, 3, 0, 1, 0, 1, 0, 1, 0, 1, 14, 4, 50
+    };
+    // Protocols that name their speeds (xHCI 1.2, 7.2.2.1.1): full, low, and
+    // high speed, then 5, 10, and 20 Gb/s.
+    static const uint8_t psi[] = {
+        0, 0, 0, 0, 0, 0, 0x40,
+        0xb3, 0x21, 0x00, 0x0c, 0x00, 0x12, 0x00, 0xdc, 0x05, 0x23, 0x00, 0xe0, 0x01,
+        0x31, 0x00, 0x05, 0x00, 0x32, 0x00, 0x0a, 0x00, 0x33, 0x00, 0x14, 0x00,
+        0x00, 0x0c, 0, 0, 0,
+        0, 0x02, 0, 0,
+        0, 0, 0, 0, 1, 2, 4, 255, 4, 255, 1, 0, 1, 2, 4, 100
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
+    ok &= write_file(dir, "wake", wake, sizeof(wake));
+    ok &= write_file(dir, "missed", missed, sizeof(missed));
+    ok &= write_file(dir, "psi", psi, sizeof(psi));
     ok &= write_file(dir, "streams", streams, sizeof(streams));
     ok &= write_file(dir, "hubs", hubs, sizeof(hubs));
     ok &= write_file(dir, "faults", faults, sizeof(faults));

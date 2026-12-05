@@ -583,6 +583,22 @@ static void hook(uint8_t arg) {
     w.pristine = false;
 }
 
+// A completion code: for `pick` below 0x80, one of those the controller gives
+// (or EMU_XHCI_HANG or EMU_XHCI_RUN), and any other otherwise.
+static uint8_t pick_code(uint8_t pick) {
+    static const uint8_t codes[] = {
+        EMU_XHCI_CC_SUCCESS, EMU_XHCI_CC_DATA_BUFFER, EMU_XHCI_CC_BABBLE,
+        EMU_XHCI_CC_TRANSACTION, EMU_XHCI_CC_TRB, EMU_XHCI_CC_STALL, EMU_XHCI_CC_RESOURCE,
+        EMU_XHCI_CC_BANDWIDTH, EMU_XHCI_CC_NO_SLOTS, EMU_XHCI_CC_SLOT_NOT_ENABLED,
+        EMU_XHCI_CC_SHORT_PACKET, EMU_XHCI_CC_RING_UNDERRUN, EMU_XHCI_CC_RING_OVERRUN,
+        EMU_XHCI_CC_PARAMETER, EMU_XHCI_CC_BANDWIDTH_OVERRUN, EMU_XHCI_CC_CONTEXT_STATE,
+        EMU_XHCI_CC_MISSED_SERVICE, EMU_XHCI_CC_RING_STOPPED, EMU_XHCI_CC_ABORTED,
+        EMU_XHCI_CC_STOPPED, EMU_XHCI_CC_STOPPED_LENGTH_INVALID, EMU_XHCI_CC_STOPPED_SHORT,
+        EMU_XHCI_CC_ISOCH_BUFFER_OVERRUN, EMU_XHCI_CC_SPLIT, EMU_XHCI_HANG, EMU_XHCI_RUN
+    };
+    return pick < 0x80 ? codes[pick % sizeof(codes)] : pick;
+}
+
 // A slot the controller enabled, or for `pick` with its top bit set, any.
 static uint8_t pick_slot(uint8_t pick) {
     uint8_t slots[EMU_XHCI_SLOTS];
@@ -644,7 +660,7 @@ static void inject(uint8_t arg) {
     uint8_t type = types[arg % sizeof(types)];
     uint8_t slot = pick_slot(next8());
     uint8_t dci = next8();
-    uint8_t code = next8();
+    uint8_t code = pick_code(next8());
     uint32_t residual = next32() & 0xffffff;
     uint64_t trb = pick_trb(arg >> 4, slot, dci);
     if (type == EMU_XHCI_PORT_STATUS_CHANGE) {
@@ -669,7 +685,8 @@ static void cmd_fault(uint8_t arg) {
     struct emu_xhci_cmd_fault *f = NULL;
     for (size_t i = 0; i < EMU_XHCI_FAULTS && f == NULL; i++) {
         if (w.emu.cmd_faults[i].type == 0) {
-            f = emu_xhci_cmd_fail(&w.emu, type, next8() % 4, next8());
+            uint8_t skip = next8();
+            f = emu_xhci_cmd_fail(&w.emu, type, skip % 4, pick_code(next8()));
         }
     }
     if (f != NULL) {
@@ -687,7 +704,7 @@ static void xfer_fault(uint8_t arg) {
         if (w.emu.xfer_faults[i].model == NULL) {
             uint8_t address = pick_address(m, next8());
             uint8_t skip = next8();
-            uint8_t code = next8();
+            uint8_t code = pick_code(next8());
             bool halt = (arg & 0x10) != 0;
             f = emu_xhci_xfer_fail(&w.emu, w.models[m], address, skip % 4, code, halt);
         }
@@ -847,6 +864,10 @@ static void knobs(uint8_t arg) {
             w.emu.stop_bad_deq = (v & 1) != 0;
             w.emu.crr_lies = (v & 2) != 0;
             w.emu.abort_mode = (v >> 2) & 3;
+            w.emu.halt_hangs = (v & 0x10) != 0;
+            w.emu.start_hangs += (v >> 5) & 1;
+            w.emu.save_fails = (v & 0x40) != 0;
+            w.emu.restore_fails = (v & 0x80) != 0;
             w.pristine = false;
             break;
         }
@@ -1095,6 +1116,33 @@ static void put16(uint8_t *p, uint16_t v) {
     p[1] = (uint8_t)(v >> 8);
 }
 
+// Extended capabilities of a USB 2 protocol, then a USB 3 one, over the ports
+// as the emulator has them, each naming as many speeds as `psi` gives, by IDs
+// from 1 up with anything else in their PSI dwords (xHCI 1.2, 7.2.2.1.1).
+static void put_protocols(struct emu_xhci *emu, uint8_t psi) {
+    memset(emu->ext, 0, sizeof(emu->ext));
+    size_t at = 0;
+    for (size_t k = 0; k < 2; k++) {
+        size_t first = 0;
+        size_t count = 0;
+        for (size_t i = 0; i < emu->num_ports; i++) {
+            if (emu->ports[i].usb3 == (k == 1)) {
+                first = count == 0 ? i + 1 : first;
+                count++;
+            }
+        }
+        size_t psic = (psi >> (4 * k)) & 7;
+        uint32_t next = k == 0 ? (uint32_t)(4 + psic) << 8 : 0;
+        emu->ext[at] = 2 | next | (uint32_t)(k == 0 ? 0x0200 : 0x0310) << 16;
+        emu->ext[at + 1] = 0x20425355;
+        emu->ext[at + 2] = (uint32_t)first | (uint32_t)count << 8 | (uint32_t)psic << 28;
+        for (size_t i = 0; i < psic; i++) {
+            emu->ext[at + 4 + i] = (next32() & ~(uint32_t)0xf) | (uint32_t)(i + 1);
+        }
+        at += 4 + psic;
+    }
+}
+
 // The capability registers that the input gives, past the defaults.
 static void shape_caps(struct emu_xhci *emu) {
     uint8_t shape = next8();
@@ -1140,6 +1188,10 @@ static void shape_caps(struct emu_xhci *emu) {
     if ((shape & 0x40) != 0) {
         // The extended capabilities, words of them changed, and where they
         // start.
+        uint8_t psi = next8();
+        if ((psi & 0x80) != 0) {
+            put_protocols(emu, psi);
+        }
         emu->xecp = next16();
         size_t words = next8() % 32;
         for (size_t i = 0; i < words; i++) {
