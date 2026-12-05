@@ -357,6 +357,31 @@ static void hs_cancel(void) {
     finish(hc);
 }
 
+// The controller stops without a word, its registers reading as they did, with
+// an isochronous transfer under way: the frame number standing still gives it
+// away, and it is started again.
+static void hs_silent_stop(void) {
+    struct tendril_hc *hc = start_hs();
+    struct tendril_device *d = hc != NULL ? tendril_hc_port_device(hc, 2) : NULL;
+    struct tendril_endpoint *ep = endpoint(d, 0x83);
+    if (ep != NULL) {
+        static struct iso x;
+        CHECK(iso_submit(&x, ep, big[0], PACKETS, 512, true, 0) == TENDRIL_OK);
+        emu_ehci_run(&emu, hc, 3);
+        emu_ehci_freeze(&emu);
+        CHECK(iso_wait(hc, &x) == TENDRIL_ERR_NO_DEVICE);
+        CHECK(glue_logged("frame number stopped"));
+        CHECK(emu_ehci_settle(&emu, hc, 5000));
+        CHECK(set_alt(hc, tendril_hc_port_device(hc, 2), 1));
+        ep = endpoint(tendril_hc_port_device(hc, 2), 0x83);
+        if (CHECK(ep != NULL)) {
+            CHECK(iso_submit(&x, ep, big[0], 8, 512, true, 0) == TENDRIL_OK);
+            CHECK(iso_wait(hc, &x) == TENDRIL_OK);
+        }
+    }
+    finish(hc);
+}
+
 // A controller that writes back more than a packet's length.
 static void long_itd(struct emu_ehci *e, int kind, uint32_t *desc, size_t index) {
     (void)e;
@@ -672,6 +697,7 @@ static const struct check_case cases[] = {
     { "hs_scheduling", hs_scheduling },
     { "hs_errors", hs_errors },
     { "hs_cancel", hs_cancel },
+    { "hs_silent_stop", hs_silent_stop },
     { "hs_long_write_back", hs_long_write_back },
     { "fs_transfers", fs_transfers },
     { "fs_errors", fs_errors },

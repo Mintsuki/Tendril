@@ -280,6 +280,9 @@
 #define QTD_MAX_BYTES (5 * 4096)
 #define IAA_TIMEOUT_MS 50
 #define ISO_LEAD_FRAMES 4
+// How long the frame number may stand still while something waits for frames
+// to pass, a hundred frames, before the controller is taken to have stopped.
+#define FRAME_STALL_MS 100
 // USB 2.0 7.1.7.7: TDRSMDN, the resume signalling software times (EHCI 1.0,
 // 4.3.1).
 #define RESUME_SIGNAL_MS 20
@@ -450,6 +453,11 @@ struct ehci {
     bool iaa_pending;
     uint64_t iaa_start;
     struct tendril_list iso_active;
+    // While QHs or isochronous transfers wait, the frame number last seen, and
+    // when it was first seen.
+    bool watching;
+    uint32_t stall_frame;
+    uint64_t stall_since;
     struct tendril_timer timer;
     uint64_t reset_start[16];
     bool resetting[16];
@@ -2353,6 +2361,26 @@ static void controller_died(struct tendril_hc *hc, const char *why) {
     fail_everything(hc);
 }
 
+// A frame number that stands still while QHs wait to come off the schedule or
+// isochronous transfers wait for their frames is a controller that stopped, as
+// on an error it never raised, and that would finish none of them. The count
+// starts over in system sleep, where the frames stand still.
+static bool frames_stopped(struct tendril_hc *hc) {
+    struct ehci *e = ehci_of(hc);
+    if (hc->suspended || (list_empty(&e->unlinking) && list_empty(&e->iso_active))) {
+        e->watching = false;
+        return false;
+    }
+    uint32_t frame = current_frame(hc);
+    if (!e->watching || frame != e->stall_frame) {
+        e->watching = true;
+        e->stall_frame = frame;
+        e->stall_since = tendril_now();
+        return false;
+    }
+    return tendril_now() - e->stall_since >= FRAME_STALL_MS * NS_PER_MS;
+}
+
 static void ehci_timer(struct tendril_work *work) {
     struct ehci *e = CONTAINER_OF(work, struct ehci, timer.work);
     struct tendril_hc *hc = e->hc;
@@ -2405,6 +2433,10 @@ static void ehci_poll(struct tendril_hc *hc) {
     }
     if ((sts & STS_HSE) != 0) {
         controller_died(hc, "host system error");
+        return;
+    }
+    if (frames_stopped(hc)) {
+        controller_died(hc, "frame number stopped");
         return;
     }
     scan_all(hc);
@@ -2660,6 +2692,8 @@ static int ehci_resume(struct tendril_hc *hc) {
     if (!tendril_hc_wait32(hc, e->op + OP_USBSTS, STS_HALTED, 0, 20000)) {
         return TENDRIL_ERR_IO;
     }
+    // The frames stood still while it slept.
+    e->watching = false;
     return TENDRIL_OK;
 }
 

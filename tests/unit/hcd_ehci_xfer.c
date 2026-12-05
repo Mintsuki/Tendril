@@ -769,6 +769,32 @@ static void interrupt_transfers(void) {
     finish(hc);
 }
 
+// The controller stops without a word, its registers reading as they did,
+// while a cancelled interrupt transfer waits for frames to pass: the frame
+// number standing still gives it away, and it is started again.
+static void silent_stop(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_endpoint *ep = hc != NULL ? endpoint(hc, 0x83) : NULL;
+    if (ep != NULL) {
+        struct emu_ehci_endpoint *m = model_ep(0x83);
+        m->ready = 0;
+        struct box b;
+        CHECK(submit(&b, ep, big[0], 64, 0) == TENDRIL_OK);
+        emu_ehci_run(&emu, hc, 3);
+        emu_ehci_freeze(&emu);
+        tendril_transfer_cancel(&b.xfer);
+        int st = wait_box(hc, &b, 1000);
+        CHECK(st != TENDRIL_OK && st != NEVER);
+        CHECK(glue_logged("frame number stopped"));
+        m->ready = SIZE_MAX;
+        CHECK(emu_ehci_settle(&emu, hc, 5000));
+        size_t actual = 0;
+        ep = endpoint(hc, 0x83);
+        CHECK(ep != NULL && run(hc, ep, big[0], 64, 0, &actual) == TENDRIL_OK);
+    }
+    finish(hc);
+}
+
 // Alternate settings and configurations open and close endpoints.
 static void alternate_settings(void) {
     emu_ehci_dev_init(&dev, TENDRIL_SPEED_HIGH);
@@ -1162,6 +1188,7 @@ static const struct check_case cases[] = {
     { "cancel_no_doorbell", cancel_no_doorbell },
     { "cancel_behind_halt", cancel_behind_halt },
     { "interrupt_transfers", interrupt_transfers },
+    { "silent_stop", silent_stop },
     { "alternate_settings", alternate_settings },
     { "unplug_pending", unplug_pending },
     { "allocation_failures", allocation_failures },
