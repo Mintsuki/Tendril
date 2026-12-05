@@ -434,6 +434,13 @@ static void sleep_stops_controller(void) {
         CHECK(tendril_hc_resume(emu.hc) == TENDRIL_OK);
         CHECK((emu.control & EMU_OHCI_HCFS_MASK) == EMU_OHCI_HCFS_OPERATIONAL);
         CHECK(tendril_device_suspended(dev) && emu.ports[0].suspended);
+        // Unplugged while asleep: the empty port is not suspended again.
+        CHECK(tendril_hc_suspend(emu.hc, false) == TENDRIL_OK);
+        emu_ohci_plug(&emu, 1, NULL);
+        CHECK(tendril_hc_resume(emu.hc) == TENDRIL_OK);
+        CHECK(!emu.ports[0].suspended);
+        emu_ohci_run(&emu, 1000);
+        CHECK(tendril_hc_port_device(emu.hc, 1) == NULL);
     }
     stop();
 }
