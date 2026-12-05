@@ -4,7 +4,8 @@
 #
 #   make -jN check    unit tests under ASan and UBSan (Clang and GCC) and MSan
 #   make -jN fuzz     every fuzzer for FUZZ_SECONDS, in N processes each
-#   make -jN replay   the fuzzers' corpora replayed under the sanitisers
+#   make -jN replay   the fuzzers' corpora replayed under the sanitisers, in N
+#                     processes
 #   make -jN coverage line coverage of src/ from the tests and the corpora
 #
 # VARIANT=<name> with `units`, `run-units`, `fuzzers`, or `replayers` builds
@@ -57,6 +58,11 @@ override JOBS_IN = $(shell printf ' %s\n' $(1) | sed -n -e 's/ -- .*//' -e 's/^ 
 # however it was passed; older ones leave it on their command line, or in the
 # MAKEFLAGS of the environment they started with, which $(shell) still sees.
 override PARALLELISM = $(or $(call JOBS_IN,'$(call SHESCAPE,$(MAKEFLAGS))'),$(call JOBS_IN,"`ps -o args= -p $$PPID`"),$(call JOBS_IN,"$$MAKEFLAGS"),1)
+
+# Runs replayer $(1) over the seeds and the corpus of fuzzer $(2), in the
+# environment $(3), the inputs split over as many processes as make has jobs.
+override REPLAY = find $(BUILD)/seeds/$(2) $(BUILD)/corpus/$(2) -type f 2>/dev/null \
+    | $(3) xargs -P $(PARALLELISM) -n 100 $(RUN) $(1) >/dev/null
 
 # Internal compiler and flags of each variant.
 override SANITISE := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -239,8 +245,8 @@ replay: seeds
 	@for v in asan-clang msan; do \
 		$(MAKE) VARIANT=$$v replayers || exit 1; \
 		for f in $(FUZZERS); do \
-			echo "== $$v replaying $$f"; \
-			$(RUN) $(BUILD)/$$v/replay/$$f $(BUILD)/seeds/$$f $(BUILD)/corpus/$$f \
+			echo "== $$v replaying $$f in $(PARALLELISM) processes"; \
+			$(call REPLAY,$(BUILD)/$$v/replay/$$f,$$f) \
 				|| { echo "FAIL $$v replaying $$f"; exit 1; }; \
 		done; \
 	done
@@ -249,13 +255,12 @@ replay: seeds
 coverage: seeds
 	rm -rf $(BUILD)/cov/prof
 	$(MAKE) VARIANT=cov units replayers
-	@for t in $(UNITS); do \
-		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-$$t-%p.profraw $(RUN) $(BUILD)/cov/bin/$$t >/dev/null \
-			|| echo "FAIL cov $$t"; \
-	done
+	@printf '%s\n' $(UNITS) | xargs -P $(PARALLELISM) -I {} sh -c \
+		'LLVM_PROFILE_FILE=$(BUILD)/cov/prof/unit-{}-%p.profraw $(RUN) $(BUILD)/cov/bin/{} >/dev/null \
+			|| echo "FAIL cov {}"'
 	@for f in $(FUZZERS); do \
-		LLVM_PROFILE_FILE=$(BUILD)/cov/prof/fuzz-$$f-%p.profraw $(RUN) $(BUILD)/cov/replay/$$f \
-			$(BUILD)/seeds/$$f $(BUILD)/corpus/$$f >/dev/null || echo "FAIL cov $$f"; \
+		$(call REPLAY,$(BUILD)/cov/replay/$$f,$$f,LLVM_PROFILE_FILE=$(BUILD)/cov/prof/fuzz-$$f-%p.profraw) \
+			|| echo "FAIL cov $$f"; \
 	done
 	llvm-profdata merge -sparse -o $(BUILD)/cov/merged.profdata $(BUILD)/cov/prof/*.profraw
 	llvm-cov report $(BUILD)/cov/bin/$(firstword $(UNITS)) \
