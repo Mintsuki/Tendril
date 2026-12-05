@@ -1331,6 +1331,13 @@ static bool xhci_seeds(const char *dir) {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 3, 1, 26, 0, 0xe8, 3, 0xb4, 64, 0, 4, 0, 4,
         0xff, 9, 0, 1, 4, 0, 16, 2, 2, 0xb4, 0, 4, 0xff, 4, 0xff
     };
+    // A loopback device suspended with remote wakeup, which it signals; the
+    // device resumed at once, while the driver still ends the resume of the
+    // wakeup, and PORTSC reading U0 as U3 from then on.
+    static const uint8_t resume_lying[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 0xff, 4, 0xff, 9, 0x80, 3, 4, 50, 10, 4,
+        0, 4, 0, 9, 0, 4, 17, 0, 12, 96, 0, 0, 0, 0xff, 4, 100
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1377,6 +1384,7 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "caps-psi-many", caps_psi_many, sizeof(caps_psi_many));
     ok &= write_file(dir, "change-overlap", change_overlap, sizeof(change_overlap));
     ok &= write_file(dir, "hub-defer-nomem", hub_defer_nomem, sizeof(hub_defer_nomem));
+    ok &= write_file(dir, "resume-lying", resume_lying, sizeof(resume_lying));
     return ok;
 }
 
