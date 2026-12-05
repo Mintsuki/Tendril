@@ -1231,6 +1231,18 @@ static bool xhci_seeds(const char *dir) {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 3, 1, 26, 0, 0xe8, 3, 0xb4, 64, 0, 4, 0, 4,
         0xff, 9, 0, 1, 4, 0, 0xb4, 0, 4, 0xff, 4, 0xff
     };
+    // A configuration whose endpoints the controller refuses to drop, then the
+    // device reset, which they go with.
+    static const uint8_t reset_held[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 12, 3, 0, 6, 0, 0, 0, 9,
+        0, 0, 4, 10, 9, 0, 2, 4, 0xff, 4, 0xff
+    };
+    // The same, then the configuration set again, its endpoints in the places
+    // of those kept.
+    static const uint8_t reconfig_held[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 12, 3, 0, 6, 0, 0, 0, 9,
+        0, 0, 4, 10, 9, 64, 0, 4, 0xff, 4, 0xff
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1261,6 +1273,8 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "cmd-wrap", cmd_wrap, sizeof(cmd_wrap));
     ok &= write_file(dir, "hub-mtt", hub_mtt, sizeof(hub_mtt));
     ok &= write_file(dir, "hub-defer", hub_defer, sizeof(hub_defer));
+    ok &= write_file(dir, "reset-held", reset_held, sizeof(reset_held));
+    ok &= write_file(dir, "reconfig-held", reconfig_held, sizeof(reconfig_held));
     return ok;
 }
 

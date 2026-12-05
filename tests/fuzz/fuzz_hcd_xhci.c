@@ -137,11 +137,6 @@ struct world {
     // frees as it ends, and takes transfers and operations on the endpoints
     // that a change frees.
     bool changing;
-    // An unconfiguration's Configure Endpoint may fail, or time out and be
-    // aborted, while the controller lives: the core frees the configuration's
-    // endpoints even then, which the driver keeps as the controller does, so
-    // that no configuration is changed from then on.
-    bool configure_fails;
     size_t streams;
     size_t start_fails;
     uint64_t ran_ms;
@@ -659,8 +654,7 @@ static void big(void) {
 static void device_op(uint8_t op, uint8_t arg) {
     struct tendril_device *dev = pick_device(arg);
     bool change = op % 8 <= 1;
-    bool refused = w.changing || (op % 8 == 0 && w.configure_fails);
-    struct pending *p = dev == NULL || refused ? NULL : pending_take();
+    struct pending *p = dev == NULL || w.changing ? NULL : pending_take();
     if (p == NULL) {
         return;
     }
@@ -884,7 +878,6 @@ static void cmd_fault(uint8_t arg) {
         f->slot = next8();
         f->delay = (uint64_t)next16() * 100000;
         w.pristine = false;
-        w.configure_fails |= type == EMU_XHCI_CONFIGURE_ENDPOINT;
     }
 }
 
@@ -1048,7 +1041,6 @@ static void knobs(uint8_t arg) {
     switch (arg % 4) {
         case 0: {
             w.emu.cmd_hold = (v & 1) != 0;
-            w.configure_fails |= w.emu.cmd_hold;
             w.emu.xfer_hold = (v & 2) != 0;
             w.emu.stop_mid_td = (v & 4) != 0;
             w.emu.u3_plc = (v & 8) != 0;
