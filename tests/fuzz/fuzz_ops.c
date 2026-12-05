@@ -212,9 +212,13 @@ static void step(struct input *in) {
             break;
         }
         case 13: {
+            // These poll until done, the clock moving on a millisecond each
+            // time rather than a microsecond.
+            fake_hc_poll_step(1);
             if (tendril_hc_suspend(w.hc, (arg & 1) != 0) == TENDRIL_OK) {
                 (void)tendril_hc_resume(w.hc);
             }
+            fake_hc_poll_step(0);
             break;
         }
         default: {
