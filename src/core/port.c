@@ -952,10 +952,6 @@ void tendril_port_reenumerate(struct tendril_device *dev) {
     struct tendril_port *port = dev->port;
     struct tendril_hc *hc = port_hc(port);
 
-    if (port->device != dev) {
-        tendril_device_disconnect(dev);
-        return;
-    }
     disconnect_device(port);
     port->state = PORT_IDLE;
     hc_lock(hc);

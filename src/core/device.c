@@ -3420,7 +3420,13 @@ static void reset_read_descriptor(struct dev_op *op) {
 
 static void reset_done(struct dev_op *op) {
     char name[48];
-    if (!tendril_reset_interfaces(op->dev)) {
+    bool kept = tendril_reset_interfaces(op->dev);
+    // A hook may have polled, and seen the device go.
+    if (op->dev->gone) {
+        reset_finish(op, TENDRIL_ERR_NO_DEVICE);
+        return;
+    }
+    if (!kept) {
         reset_lost(op, "a driver cannot go on with it", TENDRIL_OK);
         return;
     }

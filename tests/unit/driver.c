@@ -228,6 +228,13 @@ static void late_woke(struct tendril_device *dev) {
     unplug_now();
 }
 
+// The reset hook, which the late driver has only where a test gives it.
+static bool late_reset(struct tendril_interface *intf) {
+    (void)intf;
+    unplug_now();
+    return !late_refuses;
+}
+
 static bool late_busy_flag;
 
 static bool late_busy(struct tendril_interface *intf) {
@@ -385,6 +392,30 @@ static void gone_in_hooks(void) {
         CHECK(fake_hc_settle(hc, 5000));
         fake_hc_remove(hc);
     }
+    late_on = false;
+}
+
+// The device goes from within its driver's reset hook: the reset fails with
+// TENDRIL_ERR_NO_DEVICE, whatever the hook answers.
+static void gone_in_reset(void) {
+    tendril_driver_register(&late);
+    late.reset = late_reset;
+    for (size_t i = 0; i < 2; i++) {
+        late_on = true;
+        late_unplugs = false;
+        struct tendril_hc *hc = start();
+        struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+        if (dev != NULL) {
+            struct op op = { false, 0 };
+            late_unplugs = true;
+            late_refuses = i == 0;
+            int st = tendril_device_reset(dev, op_done, &op);
+            CHECK(finish(hc, &op, st) == TENDRIL_ERR_NO_DEVICE && !late_unplugs);
+            late_refuses = false;
+        }
+        fake_hc_remove(hc);
+    }
+    late.reset = NULL;
     late_on = false;
 }
 
@@ -591,6 +622,7 @@ static const struct check_case cases[] = {
     { "late_registration", late_registration },
     { "hooks", hooks },
     { "gone_in_hooks", gone_in_hooks },
+    { "gone_in_reset", gone_in_reset },
     { "gone_mid_loops", gone_mid_loops },
     { "registered_meanwhile", registered_meanwhile },
     { "port_failures", port_failures },
