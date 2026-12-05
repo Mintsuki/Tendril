@@ -1286,8 +1286,11 @@ static void finish_unlink(struct tendril_hc *hc, struct ehci_qh *qh) {
             struct tendril_transfer *xfer = CONTAINER_OF(
                 ep->transfers.next, struct tendril_transfer, internal.node
             );
+            int st = (xfer->internal.hcd_data[ED_FLAGS] & EF_CANCEL) != 0
+                   ? xfer->internal.cancel_status
+                   : TENDRIL_ERR_NO_DEVICE;
             free_xfer_qtds(hc, xfer);
-            tendril_transfer_complete(hc, xfer, TENDRIL_ERR_NO_DEVICE, 0);
+            tendril_transfer_complete(hc, xfer, st, 0);
         }
         struct ehci_close *close = qh->close;
         qh_free(hc, qh);
@@ -1855,21 +1858,16 @@ static int ehci_submit(struct tendril_hc *hc, struct tendril_transfer *xfer) {
     return submit_qh(hc, ep->hcd, xfer);
 }
 
+// A dead controller has no transfers left (fail_everything()). One on an
+// endpoint being closed ends with its queue head, once the controller has let
+// go of both.
 static void ehci_cancel(struct tendril_hc *hc, struct tendril_transfer *xfer) {
-    struct tendril_endpoint *ep = xfer->endpoint;
-    if (hc->dead || ep->hcd == NULL) {
-        if (ep->type != TENDRIL_ENDPOINT_XFER_ISOC && ep->hcd != NULL) {
-            free_xfer_qtds(hc, xfer);
-        }
-        tendril_transfer_complete(hc, xfer, xfer->internal.cancel_status, 0);
-        return;
-    }
-    if (ep->type == TENDRIL_ENDPOINT_XFER_ISOC) {
+    if (xfer->endpoint->type == TENDRIL_ENDPOINT_XFER_ISOC) {
         cancel_iso(hc, xfer);
         return;
     }
     xfer->internal.hcd_data[ED_FLAGS] |= EF_CANCEL;
-    start_unlink(hc, ep->hcd);
+    start_unlink(hc, (struct ehci_qh *)xfer->internal.hcd_data[ED_QH]);
 }
 
 // Endpoints

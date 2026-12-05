@@ -1088,11 +1088,17 @@ static void driver_requests(void) {
         }
         CHECK(tendril_transfer_submit(&b[2].xfer) == TENDRIL_OK);
         struct tendril_endpoint *drop[] = { bulk, iso };
+        // The one cancelled ends with its queue head, once the doorbell is
+        // answered.
+        emu.no_iaa = true;
         hc_lock(hc);
         async_seen = false;
         CHECK(hc->ops->configure(hc, d, drop, 2, NULL, 0, &async) == TENDRIL_OK);
         hc_unlock(hc);
         tendril_transfer_cancel(&b[0].xfer);
+        emu_ehci_run(&emu, hc, 20);
+        CHECK(!b[0].done && !b[1].done);
+        emu.no_iaa = false;
         CHECK(wait_box(hc, &b[0], 1000) == TENDRIL_ERR_CANCELLED);
         CHECK(wait_box(hc, &b[1], 1000) == TENDRIL_ERR_NO_DEVICE);
         CHECK(wait_box(hc, &b[2], 1000) == TENDRIL_OK);
