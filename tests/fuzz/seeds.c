@@ -1178,6 +1178,47 @@ static bool xhci_seeds(const char *dir) {
         15, 0xc5,
         4, 255, 4, 255
     };
+    // An interrupt ring going round under transfers of six TRBs, DMA mappings
+    // cut at every page: a TD across the Link TRB, cut at a packet's end
+    // there, and cancelled while another waits before it; an event naming the
+    // Link TRB; and a TD that would meet it mid-packet, which goes after it.
+    static const uint8_t ring_wrap[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 16, 3, 12, 0xa5, 8, 40,
+        6, 0, 2, 4, 100, 0, 0, 80, 4, 1, 18, 3, 2, 0, 8, 0, 6, 0, 2, 4, 100, 0, 0, 80, 4, 1, 11,
+        20, 0, 7, 0, 0, 0, 0, 0, 9, 0, 6, 0, 2, 4, 100, 0, 0, 80, 4, 1, 8, 1, 4, 1, 8, 0, 4, 1, 18,
+        3, 2, 0xff, 8, 0, 0xa5, 8, 40, 6, 0, 2, 4, 100, 0, 0, 80, 4, 1, 6, 0, 2, 4, 0, 0, 64, 0, 4,
+        1, 6, 0, 2, 4, 0, 0, 64, 0, 4, 1, 6, 0, 2, 4, 0, 0, 64, 0, 4, 1, 6, 0, 2, 4, 0, 0, 64, 0,
+        4, 1, 6, 0, 2, 4, 0xfa, 15, 0, 80, 4, 1, 4, 100
+    };
+    // Transfers the controller holds: 64 control, bulk, and isochronous ones
+    // in turn, more than their rings have room for.
+    static const uint8_t ring_full[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 4,
+        0xff, 4, 0xff, 16, 3, 12, 16, 0, 2, 0xa5, 1, 0, 63, 3, 4, 100, 0, 0, 16, 2, 0, 0, 0, 0, 4,
+        10, 0xa5, 2, 0xff, 4, 10, 0xa5, 1, 0, 63, 1, 4, 100, 0, 0x9c, 0xff, 4, 10, 0xa5, 2, 0xff,
+        4, 10, 0xa5, 1, 1, 63, 0, 4, 0, 0, 0, 32, 31, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0,
+        0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0,
+        0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0,
+        0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0xc8, 0, 0x80, 4, 10, 0xa5, 2, 0xff,
+        4, 10, 4, 100
+    };
+    // Transfers too large for their rings, DMA mappings cut at every page:
+    // isochronous ones of 1100 empty packets, and of 1020 packets, which a
+    // bounce buffer takes in fewer TRBs but still too many; and interrupt ones
+    // of 2 MiB, which a bounce buffer makes fit, and of 16 MiB, which it does
+    // not.
+    static const uint8_t too_large[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 4,
+        0xff, 4, 0xff, 16, 3, 12, 0xa5, 3, 1, 0, 4, 0, 0, 0, 0, 0, 75, 4, 0, 0, 0x80, 4, 10, 0xa5,
+        3, 1, 0, 4, 0, 0, 0, 4, 0, 0xfb, 3, 1, 1, 0x80, 4, 10, 0xa5, 3, 0, 2, 4, 0, 0, 0, 32, 0, 4,
+        10, 0xa5, 3, 0, 2, 4, 0, 0, 0xff, 0xff, 0xff, 4, 100
+    };
+    // A transfer submitted and cancelled 129 times, each time with a Stop
+    // Endpoint and a Set TR Dequeue Pointer: the command ring goes round.
+    static const uint8_t cmd_wrap[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 18, 3, 0, 0, 8, 0, 0xa5,
+        16, 0x80, 6, 0, 0, 4, 0, 0, 0, 2, 8, 0, 4, 0, 4, 100
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1202,6 +1243,10 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "defer-config-nomem", defer_config_nomem, sizeof(defer_config_nomem));
     ok &= write_file(dir, "defer-reset-nomem", defer_reset_nomem, sizeof(defer_reset_nomem));
     ok &= write_file(dir, "defer-streams-nomem", defer_streams_nomem, sizeof(defer_streams_nomem));
+    ok &= write_file(dir, "ring-wrap", ring_wrap, sizeof(ring_wrap));
+    ok &= write_file(dir, "ring-full", ring_full, sizeof(ring_full));
+    ok &= write_file(dir, "too-large", too_large, sizeof(too_large));
+    ok &= write_file(dir, "cmd-wrap", cmd_wrap, sizeof(cmd_wrap));
     return ok;
 }
 

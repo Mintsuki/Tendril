@@ -27,14 +27,17 @@
 // The xHCI driver over its emulated controller, which gives the driver what
 // the fuzzer chooses: the controller's PCI identity, capability registers, and
 // extended capabilities, then, as a sequence of operations, devices plugged in
-// and out with transfers and streams in flight, commands and transfers that
-// end with any code, events of any kind, port changes, output contexts and
-// registers that read as anything, and controllers that halt, fail, go, or
-// stop without a word. Everything is unplugged at the end and the controller
-// removed, which must complete every transfer and operation and give
-// everything back; and where the controller kept to the specification
-// throughout, the emulator must have seen the driver break none of its rules.
+// and out with transfers and streams in flight, more transfers at once than
+// their rings hold and larger ones than fit in them, operations repeated until
+// the rings go round, commands and transfers that end with any code, events of
+// any kind, port changes, registers that read as anything, output contexts
+// too, and controllers that halt, fail, go, or stop without a word. Everything
+// is unplugged at the end and the controller removed, which must complete
+// every transfer and operation and give everything back; and where the
+// controller kept to the specification throughout, the emulator must have
+// seen the driver break none of its rules.
 
+#include <stdalign.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -60,9 +63,23 @@
 #define DEV_EPS 6
 
 #define STEPS 96
+// The transfers submit() and cancel() pick, then those of a flood, then a big
+// one, longer than any ring holds or of more packets than one has room for.
 #define XFERS 8
+#define FLOOD 64
+#define BIG (XFERS + FLOOD)
+#define SLOTS (BIG + 1)
 #define XFER_BYTES 65536
+#define BIG_BYTES ((size_t)16 << 20)
 #define ISO_PACKETS 32
+#define BIG_PACKETS 1100
+// What the operations that repeat others, flood, and make big transfers may
+// add to an input's work: a step repeated takes 1, and a transfer 1 for each
+// 64 KiB it moves and 1 more.
+#define WORK 4096
+// The operations of more() take an operation byte of their own, one that no
+// input of the corpus held, so that its inputs keep their meaning.
+#define OP_MORE 0xa5
 #define PENDING 16
 #define HOOKS 4
 // The fake time an input may run for, in ms.
@@ -74,7 +91,7 @@
 
 struct xfer_slot {
     struct tendril_transfer xfer;
-    struct tendril_iso_packet packets[ISO_PACKETS];
+    struct tendril_iso_packet *packets;
     bool busy;
     // The transfer's buffer, mapped by the fuzzer for TENDRIL_XFER_DMA.
     uint8_t *data;
@@ -82,6 +99,7 @@ struct xfer_slot {
     bool mapped;
     int dir;
     uint8_t *buf;
+    size_t room;
 };
 
 struct pending {
@@ -107,7 +125,7 @@ struct world {
     struct emu_xhci_ss_hub ss_hub;
     struct model_device *models[MODELS];
     uint16_t where[MODELS];
-    struct xfer_slot xfers[XFERS];
+    struct xfer_slot xfers[SLOTS];
     struct pending pending[PENDING];
     struct hook hooks[HOOKS];
     // A change of configuration or alternate setting is under way, which no
@@ -124,13 +142,21 @@ struct world {
     size_t streams;
     size_t start_fails;
     uint64_t ran_ms;
+    size_t work;
+    bool repeating;
     // Nothing the controller did went outside the specification.
     bool pristine;
 };
 
 static struct world w;
-// The transfers' buffers, kept out of what each run clears.
-static uint8_t bufs[XFERS][XFER_BYTES];
+// The transfers' buffers and packets, kept out of what each run clears. Each
+// buffer starts half way into 64 KiB of memory aligned to its size, so that
+// the input decides where a transfer meets a page or a 64 KiB boundary, and so
+// how many TRBs it takes.
+static alignas(65536) uint8_t bufs[BIG + 1][XFER_BYTES];
+static struct tendril_iso_packet packets[BIG][ISO_PACKETS];
+static alignas(65536) uint8_t big_buf[BIG_BYTES];
+static struct tendril_iso_packet big_packets[BIG_PACKETS];
 
 struct input {
     const uint8_t *data;
@@ -368,9 +394,21 @@ static void control_setup(struct tendril_transfer *xfer, size_t *len) {
     xfer->setup.length = tendril_le16((uint16_t)*len);
 }
 
-static void iso_packets(struct xfer_slot *s, struct tendril_endpoint *ep, size_t *len) {
+// The packets of an isochronous transfer, those of a big one all as long as
+// the first.
+static void iso_packets(
+    struct xfer_slot *s,
+    struct tendril_endpoint *ep,
+    size_t *len,
+    bool big
+) {
     struct tendril_transfer *xfer = &s->xfer;
-    size_t count = 1 + (size_t)next8() % ISO_PACKETS;
+    size_t count;
+    if (big) {
+        count = 1 + (size_t)next16() % BIG_PACKETS;
+    } else {
+        count = 1 + (size_t)next8() % ISO_PACKETS;
+    }
     size_t room = *len;
     size_t total = 0;
     // What a service interval carries, or more, which the core refuses.
@@ -379,12 +417,15 @@ static void iso_packets(struct xfer_slot *s, struct tendril_endpoint *ep, size_t
     if (c != NULL) {
         most = tendril_le16(c->bytes_per_interval);
     }
+    size_t n = 0;
     for (size_t i = 0; i < count; i++) {
-        size_t n = next16();
-        n = most == 0 ? 0 : n % (most + 1);
-        n = n < room - total ? n : room - total;
-        s->packets[i].length = n;
-        total += n;
+        if (!big || i == 0) {
+            n = next16();
+            n = most == 0 ? 0 : n % (most + 1);
+        }
+        size_t take = n < room - total ? n : room - total;
+        s->packets[i].length = take;
+        total += take;
     }
     xfer->num_iso_packets = count;
     xfer->iso_packets = s->packets;
@@ -398,12 +439,10 @@ static void iso_packets(struct xfer_slot *s, struct tendril_endpoint *ep, size_t
     *len = total;
 }
 
-static void submit(uint8_t arg) {
-    struct tendril_device *dev = pick_device(arg);
-    struct xfer_slot *s = free_slot(arg >> 4);
-    if (dev == NULL || s == NULL || w.changing) {
-        return;
-    }
+// Reads a transfer on `dev` into `s`: its endpoint, flags, buffer, and what
+// its type takes, a big one's length and packets scaled up. Returns whether
+// the fuzzer maps its buffer itself.
+static bool describe(struct xfer_slot *s, struct tendril_device *dev, bool big) {
     struct tendril_endpoint *ep = pick_endpoint(dev, next8());
     struct tendril_transfer *xfer = &s->xfer;
     if (ep == NULL) {
@@ -415,7 +454,10 @@ static void submit(uint8_t arg) {
     uint8_t flags = next8();
     size_t offset = next16() % 4096;
     size_t len = next16() | (size_t)(flags & 3) << 16;
-    len = len < XFER_BYTES - offset ? len : XFER_BYTES - offset;
+    if (big) {
+        len = len << 8 | next8();
+    }
+    len = len < s->room - offset ? len : s->room - offset;
     xfer->callback = xfer_done;
     xfer->context = s;
     xfer->timeout_ms = (flags & 4) != 0 ? 0 : 1 + (uint32_t)next8() * 8;
@@ -429,7 +471,7 @@ static void submit(uint8_t arg) {
     if (type == TENDRIL_ENDPOINT_XFER_CONTROL) {
         control_setup(xfer, &len);
     } else if (type == TENDRIL_ENDPOINT_XFER_ISOC) {
-        iso_packets(s, xfer->endpoint, &len);
+        iso_packets(s, xfer->endpoint, &len, big);
     } else if ((flags & 0x20) != 0) {
         xfer->stream = (uint16_t)(1 + next8() % 64);
     }
@@ -438,11 +480,17 @@ static void submit(uint8_t arg) {
     s->data = s->buf + offset;
     s->size = len;
     s->dir = TENDRIL_DMA_BIDIRECTIONAL;
-    if ((flags & 0x40) != 0 && len != 0) {
-        // A buffer the caller mapped itself.
+    return (flags & 0x40) != 0 && len != 0;
+}
+
+// Submits the transfer of `s`, its buffer mapped by the fuzzer where `map`
+// asks, as a caller may map it.
+static void start(struct xfer_slot *s, bool map) {
+    struct tendril_transfer *xfer = &s->xfer;
+    if (map) {
         uint64_t dma;
-        size_t got = tendril_glue_dma_map(NULL, s->data, len, s->dir, &dma);
-        if (got < len) {
+        size_t got = tendril_glue_dma_map(NULL, s->data, s->size, s->dir, &dma);
+        if (got < s->size) {
             if (got != 0) {
                 tendril_glue_dma_unmap(NULL, s->data, got, s->dir, dma);
             }
@@ -456,16 +504,110 @@ static void submit(uint8_t arg) {
     if (tendril_transfer_submit(xfer) != TENDRIL_OK) {
         s->busy = false;
         if (s->mapped) {
-            tendril_glue_dma_unmap(NULL, s->data, len, s->dir, xfer->dma);
+            tendril_glue_dma_unmap(NULL, s->data, s->size, s->dir, xfer->dma);
             s->mapped = false;
         }
     }
+}
+
+static void submit(uint8_t arg) {
+    struct tendril_device *dev = pick_device(arg);
+    struct xfer_slot *s = free_slot(arg >> 4);
+    if (dev == NULL || s == NULL || w.changing) {
+        return;
+    }
+    bool map = describe(s, dev, false);
+    start(s, map);
 }
 
 static void cancel(uint8_t arg) {
     struct xfer_slot *s = &w.xfers[arg % XFERS];
     if (s->busy) {
         tendril_transfer_cancel(&s->xfer);
+    }
+}
+
+// Whether the work left allows a transfer of `s`, which it then takes.
+static bool afford(const struct xfer_slot *s) {
+    size_t cost = 1 + (s->size >> 16);
+    if (w.work < cost) {
+        return false;
+    }
+    w.work -= cost;
+    return true;
+}
+
+// Makes the transfer of `s` a copy of that of `from`, unsubmitted, on its own
+// buffer.
+static void copy_xfer(struct xfer_slot *s, const struct xfer_slot *from) {
+    const struct tendril_transfer *x = &from->xfer;
+    struct tendril_transfer *xfer = &s->xfer;
+    size_t offset = (size_t)(from->data - from->buf);
+    tendril_transfer_init(xfer, x->endpoint);
+    xfer->setup = x->setup;
+    xfer->buffer = s->buf + offset;
+    xfer->length = x->length;
+    xfer->flags = x->flags;
+    xfer->timeout_ms = x->timeout_ms;
+    xfer->stream = x->stream;
+    xfer->start_frame = x->start_frame;
+    xfer->callback = x->callback;
+    xfer->context = s;
+    if (x->num_iso_packets != 0) {
+        size_t bytes = x->num_iso_packets * sizeof(struct tendril_iso_packet);
+        memcpy(s->packets, x->iso_packets, bytes);
+        xfer->num_iso_packets = x->num_iso_packets;
+        xfer->iso_packets = s->packets;
+    }
+    s->data = s->buf + offset;
+    s->size = from->size;
+    s->dir = from->dir;
+}
+
+// Copies of one transfer, on as many free slots of the flood as the input asks
+// for, submitted one after another: more than the rings have room for.
+static void flood(void) {
+    struct tendril_device *dev = pick_device(next8());
+    size_t count = 1 + (size_t)next8() % FLOOD;
+    struct xfer_slot *chosen[FLOOD];
+    size_t n = 0;
+    for (size_t i = XFERS; i < BIG && n < count; i++) {
+        if (!w.xfers[i].busy) {
+            chosen[n++] = &w.xfers[i];
+        }
+    }
+    if (dev == NULL || n == 0 || w.changing) {
+        return;
+    }
+    bool map = describe(chosen[0], dev, false);
+    for (size_t i = 1; i < n; i++) {
+        copy_xfer(chosen[i], chosen[0]);
+    }
+    for (size_t i = 0; i < n && afford(chosen[i]); i++) {
+        start(chosen[i], map);
+    }
+}
+
+static void cancel_flood(void) {
+    uint8_t mask = next8();
+    for (size_t i = XFERS; i < BIG; i++) {
+        if (w.xfers[i].busy && ((mask >> i % 8) & 1) != 0) {
+            tendril_transfer_cancel(&w.xfers[i].xfer);
+        }
+    }
+}
+
+// A transfer of up to 16 MiB, or of up to BIG_PACKETS packets: more than a
+// ring takes.
+static void big(void) {
+    struct tendril_device *dev = pick_device(next8());
+    struct xfer_slot *s = &w.xfers[BIG];
+    if (dev == NULL || s->busy || w.changing) {
+        return;
+    }
+    bool map = describe(s, dev, true);
+    if (afford(s)) {
+        start(s, map);
     }
 }
 
@@ -934,9 +1076,66 @@ static void run(uint64_t ms) {
     emu_xhci_run(&w.emu, ms);
 }
 
+static void step(void);
+
+// The 1 to 4 operations that follow, then as many times again as the next byte
+// says and the work left allows, each time on the bytes the first took; inside
+// another, nothing.
+static void repeat(uint8_t arg) {
+    size_t steps = 1 + (size_t)(arg >> 3) % 4;
+    size_t times = next8();
+    if (w.repeating) {
+        return;
+    }
+    w.repeating = true;
+    size_t first = in.pos;
+    for (size_t i = 0; i < steps && in.pos < in.size; i++) {
+        step();
+    }
+    size_t size = in.size;
+    size_t end = in.pos;
+    in.size = end;
+    for (size_t t = 0; t < times && w.work >= steps; t++) {
+        w.work -= steps;
+        in.pos = first;
+        for (size_t i = 0; i < steps && in.pos < in.size; i++) {
+            step();
+        }
+    }
+    in.size = size;
+    in.pos = end;
+    w.repeating = false;
+}
+
+// The operations on many transfers, or on many operations.
+static void more(uint8_t arg) {
+    switch (arg % 4) {
+        case 0: {
+            repeat(arg);
+            break;
+        }
+        case 1: {
+            flood();
+            break;
+        }
+        case 2: {
+            cancel_flood();
+            break;
+        }
+        default: {
+            big();
+            break;
+        }
+    }
+}
+
 static void step(void) {
     uint8_t op = next8();
     uint8_t arg = next8();
+    if (op == OP_MORE) {
+        more(arg);
+        return;
+    }
     switch (op % 20) {
         case 0: {
             plug_root(arg, next8());
@@ -1312,9 +1511,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     glue_reset();
     memset(&w, 0, sizeof(struct world));
     w.pristine = true;
-    for (size_t i = 0; i < XFERS; i++) {
-        w.xfers[i].buf = bufs[i];
+    w.work = WORK;
+    for (size_t i = 0; i < BIG; i++) {
+        w.xfers[i].buf = bufs[i] + XFER_BYTES / 2;
+        w.xfers[i].room = XFER_BYTES;
+        w.xfers[i].packets = packets[i];
     }
+    w.xfers[BIG].buf = big_buf;
+    w.xfers[BIG].room = BIG_BYTES;
+    w.xfers[BIG].packets = big_packets;
     in = (struct input){ data, size, 0 };
     shape_controller();
     shape_devices();
@@ -1334,7 +1539,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         tendril_hc_remove(w.hc);
         w.hc = NULL;
     }
-    for (size_t i = 0; i < XFERS; i++) {
+    for (size_t i = 0; i < SLOTS; i++) {
         if (w.xfers[i].busy) {
             fail("a transfer never completed");
         }
