@@ -2610,6 +2610,14 @@ static void alt_work(struct tendril_work *work) {
     int st = op->async.status;
 
     if (dev->gone) {
+        // The interface keeps the endpoints the controller has open, which the
+        // device's teardown closes, and the others go.
+        if (op->step == ALT_CONFIGURE && st == TENDRIL_OK) {
+            op->old_alt = intf->cur_alt;
+            alt_swap(op, op->alt);
+        } else if (op->step == ALT_RESTORE && st == TENDRIL_OK) {
+            alt_swap_back(op);
+        }
         alt_finish(op, TENDRIL_ERR_NO_DEVICE);
         return;
     }

@@ -274,6 +274,33 @@ static void alt_changing(void) {
     fake_hc_remove(hc);
 }
 
+// The device goes as the controller sets the new setting's endpoints up: the
+// interface lists the endpoints the controller has open, for the teardown to
+// close.
+static void alt_gone(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_interface *intf = interface0(hc);
+    struct tendril_device *dev = device(hc);
+    struct op op = { false, 0 };
+    if (intf == NULL || dev == NULL) {
+        return;
+    }
+    CHECK(finish(hc, &op, tendril_interface_set_alt(intf, 1, op_done, &op)) == TENDRIL_OK);
+    tendril_device_ref(dev);
+    CHECK(tendril_interface_set_alt(intf, 1, op_done, &op) == TENDRIL_OK);
+    tendril_device_disconnect(dev);
+    CHECK(finish(hc, &op, TENDRIL_OK) == TENDRIL_ERR_NO_DEVICE);
+    size_t n = tendril_interface_num_endpoints(intf);
+    CHECK(n == 3);
+    for (size_t i = 0; i < n; i++) {
+        CHECK(tendril_interface_endpoint(intf, i)->open);
+    }
+    fake_hc_plug(hc, 1, NULL);
+    fake_hc_run(hc, 100);
+    tendril_device_unref(dev);
+    fake_hc_remove(hc);
+}
+
 // SET_INTERFACE refused: by a device of one setting, which may; by one of
 // more, which keeps its old setting, the controller going back to it and the
 // device's toggles reset, each clear going on past one that fails; or as the
@@ -793,6 +820,7 @@ static void string_reads(void) {
 static const struct check_case cases[] = {
     { "alt_refusals", alt_refusals },
     { "alt_changing", alt_changing },
+    { "alt_gone", alt_gone },
     { "alt_restores", alt_restores },
     { "halts", halts },
     { "halt_waits", halt_waits },
