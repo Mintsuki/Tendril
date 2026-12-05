@@ -1243,6 +1243,12 @@ static bool xhci_seeds(const char *dir) {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 12, 3, 0, 6, 0, 0, 0, 9,
         0, 0, 4, 10, 9, 64, 0, 4, 0xff, 4, 0xff
     };
+    // A halt cleared while a slow recovery goes on, the reset that waits for
+    // it failing to allocate its command.
+    static const uint8_t reset_wait_nomem[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 13, 16, 3, 0, 5, 0, 0, 0,
+        0, 0, 12, 7, 0, 26, 0, 0xf4, 1, 6, 0, 0, 4, 0, 0, 0, 2, 4, 4, 9, 0, 5, 0, 16, 2, 1, 4, 100
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1275,6 +1281,7 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "hub-defer", hub_defer, sizeof(hub_defer));
     ok &= write_file(dir, "reset-held", reset_held, sizeof(reset_held));
     ok &= write_file(dir, "reconfig-held", reconfig_held, sizeof(reconfig_held));
+    ok &= write_file(dir, "reset-wait-nomem", reset_wait_nomem, sizeof(reset_wait_nomem));
     return ok;
 }
 
