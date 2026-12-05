@@ -59,6 +59,7 @@ static void identity(void) {
     uint64_t at;
     CHECK(tendril_glue_dma_map(NULL, buf, sizeof(buf), TENDRIL_DMA_TO_DEVICE, &at) == 300);
     CHECK(at == (uint64_t)(uintptr_t)buf && reaches(buf, at, 300));
+    CHECK(glue_outstanding() == 2);
     tendril_glue_dma_unmap(NULL, buf, sizeof(buf), TENDRIL_DMA_TO_DEVICE, at);
     tendril_glue_dma_free(NULL, p, 100);
     CHECK(glue_outstanding() == 0 && glue_dma_host(dma, 1) == NULL);
@@ -161,6 +162,7 @@ static void iommu_maps(void) {
     glue_iommu(GLUE_IOMMU_HIGH);
     CHECK(tendril_glue_dma_map(NULL, buf, 8192, TENDRIL_DMA_TO_DEVICE, &at[0]) == 8192);
     CHECK(!below_4g(at[0], 8192) && reaches(buf, at[0], 8192));
+    CHECK(glue_outstanding() == 1);
     tendril_glue_dma_unmap(NULL, buf, 8192, TENDRIL_DMA_TO_DEVICE, at[0]);
     CHECK(glue_outstanding() == 0);
 }

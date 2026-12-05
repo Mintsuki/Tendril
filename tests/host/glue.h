@@ -64,7 +64,8 @@ void glue_set_now(uint64_t ns);
 // replaying it must see the same times.
 uint64_t glue_time(void);
 
-// Allocations through the glue not yet freed.
+// Allocations through the glue not yet freed, and DMA mappings not yet
+// unmapped.
 size_t glue_outstanding(void);
 
 // The `n`th allocation from here, of either kind, fails; 0 for none.

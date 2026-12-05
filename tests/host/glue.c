@@ -54,6 +54,7 @@ static struct entry *table;
 static size_t table_size;
 static size_t table_used;
 static size_t outstanding;
+static size_t mapped;
 
 static uint64_t now;
 static size_t fail_in;
@@ -282,6 +283,7 @@ void glue_reset(void) {
     table_size = 0;
     table_used = 0;
     outstanding = 0;
+    mapped = 0;
     free(reaches);
     reaches = NULL;
     reach_count = 0;
@@ -325,7 +327,7 @@ void glue_set_now(uint64_t ns) {
 }
 
 size_t glue_outstanding(void) {
-    return outstanding;
+    return outstanding + mapped;
 }
 
 void glue_fail_alloc(size_t n) {
@@ -510,6 +512,7 @@ size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t
         struct reach r = { .bus = *dma, .host = (uintptr_t)ptr, .map = true, .dir = dir };
         r.size = given < size ? given : size;
         reach_add(r);
+        mapped++;
     }
     return given;
 }
@@ -525,6 +528,7 @@ void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t
         die("unmap with another size or direction", (uintptr_t)ptr, size);
     }
     reach_remove(r);
+    mapped--;
 }
 
 void tendril_glue_dma_barrier(void) {}
