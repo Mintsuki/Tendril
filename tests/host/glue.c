@@ -401,12 +401,13 @@ size_t tendril_glue_dma_map(void *ctx, void *ptr, size_t size, int dir, uint64_t
         size_t room = split - (size_t)((uintptr_t)ptr % split);
         n = room < size ? room : size;
     }
-    if (n != 0) {
-        reach_add(*dma, ptr, n);
-    }
     // Beyond what the interface allows, to see the library hold to the size it
-    // asked for.
-    return map_overrun ? n + 1 : n;
+    // asked for, which then reaches as far as it was told, within the buffer.
+    size_t given = map_overrun ? n + 1 : n;
+    if (n != 0) {
+        reach_add(*dma, ptr, given < size ? given : size);
+    }
+    return given;
 }
 
 void tendril_glue_dma_unmap(void *ctx, void *ptr, size_t size, int dir, uint64_t dma) {
