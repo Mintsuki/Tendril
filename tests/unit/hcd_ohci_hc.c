@@ -213,9 +213,13 @@ static void start_failures(void) {
         CHECK(tendril_hc_num_ports(emu.hc) == 2);
     }
     stop();
-    // So is one too short for a frame's overhead, which would leave
-    // FSLargestDataPacket negative; a longer one is kept.
-    static const uint32_t intervals[][2] = { { 100, 11999 }, { 210, 11999 }, { 12002, 12002 } };
+    // So is one too short for a frame to hold a packet of 1023 bytes, which
+    // would leave FSLargestDataPacket negative, 0, or short of it; a longer
+    // one is kept.
+    static const uint32_t intervals[][2] = {
+        { 100, 11999 }, { 210, 11999 }, { 211, 11999 }, { 9757, 11999 }, { 9758, 9758 },
+        { 12002, 12002 }
+    };
     for (size_t i = 0; i < sizeof(intervals) / sizeof(intervals[0]); i++) {
         setup(EMU_OHCI_HCFS_RESET);
         emu.boot_fm_interval = intervals[i][0];

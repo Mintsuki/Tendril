@@ -156,6 +156,9 @@
 // OHCI 1.0a, 5.4: bit times of transaction and EOF overhead, taken off before
 // the 6/7 for bit stuffing.
 #define MAX_OVERHEAD ((uint32_t)210)
+// The shortest FrameInterval whose FSLargestDataPacket, worked out from it so,
+// holds the largest full-speed packet, of 1023 bytes (USB 2.0 5.6.3).
+#define MIN_FI (MAX_OVERHEAD + (uint32_t)1023 * 8 * 7 / 6)
 
 #define RHA_NDP_MASK ((uint32_t)0xff)
 #define RHA_PSM ((uint32_t)1 << 8)
@@ -2041,10 +2044,10 @@ static int ohci_start(struct tendril_hc *hc) {
     }
 
     take_ownership(hc);
-    // FrameInterval as firmware left it, unless too short for the overhead, as
-    // 0 is.
+    // FrameInterval as firmware left it, unless too short for a frame to hold
+    // the largest packet, as 0 is.
     uint32_t fi = reg_read(hc, REG_FM_INTERVAL) & FI_MASK;
-    if (fi <= MAX_OVERHEAD) {
+    if (fi < MIN_FI) {
         fi = FI_DEFAULT;
     }
     reg_write(hc, REG_COMMAND_STATUS, CMD_HCR);
