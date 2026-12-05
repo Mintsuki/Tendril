@@ -42,6 +42,7 @@
 #include <host/hid_inputs.h>
 #include <host/model.h>
 #include <host/model_hid.h>
+#include <host/model_loop.h>
 #include <host/model_msc.h>
 #include <host/model_net.h>
 #include <host/model_serial.h>
@@ -560,6 +561,106 @@ static bool ohci_seeds(const char *dir) {
     return ok;
 }
 
+// An input for fuzz_hcd_uhci: its head, the count of its operations of six
+// bytes each, then a device for the stream, if any.
+static bool uhci_seed(
+    const char *dir,
+    const char *name,
+    const uint8_t *ops,
+    size_t size,
+    const uint8_t *device,
+    size_t device_size
+) {
+    // On PCI, interrupts taken, two ports, LEGSUP routing them, and the
+    // default SOFMOD, IDs of an Intel 82371AB PIIX4.
+    static const uint8_t head[] = {
+        0x03, 0x01, 0x00, 0x20, 0x40, 0x00, 0x00, 0x86, 0x80, 0x12, 0x71, 0x01, 0x00, 0x00
+    };
+    size_t n = sizeof(head);
+    memcpy(seed, head, n);
+    seed[n++] = (uint8_t)(size / 6);
+    memcpy(seed + n, ops, size);
+    n += size;
+    if (device_size != 0) {
+        memcpy(seed + n, device, device_size);
+        n += device_size;
+    }
+    return write_file(dir, name, seed, n);
+}
+
+// Operations for fuzz_hcd_uhci (see its step()).
+static bool uhci_seeds(const char *dir) {
+    // The loopback device: bulk and interrupt transfers, control requests to
+    // it, one cancelled, then unplugged.
+    static const uint8_t loop[] = {
+        1, 0, 0, 0, 0, 0, 0, 255, 1, 0, 0, 0, 0, 255, 0, 0, 0, 0, 8, 0, 4, 1, 0, 0,
+        0, 100, 0, 0, 0, 0, 3, 0, 0, 2, 64, 0, 3, 1, 0, 1, 128, 8, 0, 50, 0, 0, 0, 0,
+        3, 2, 0, 3, 8, 128, 3, 3, 48, 0, 64, 0, 3, 4, 64, 0, 64, 0, 0, 100, 0, 0, 0, 0,
+        3, 5, 0, 1, 64, 16, 4, 5, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+        0, 200, 0, 0, 0, 0
+    };
+    // A hub with both loopback devices behind it, one suspended and woken, an
+    // over-current, and the low-speed one unplugged.
+    static const uint8_t hub[] = {
+        1, 4, 0, 0, 0, 0, 0, 255, 2, 0, 0, 0, 1, 1, 128, 0, 0, 0, 1, 0, 129, 0, 0, 0,
+        0, 255, 3, 0, 0, 0, 3, 0, 17, 0, 18, 0, 8, 1, 0, 1, 0, 0, 0, 100, 0, 0, 0, 0,
+        11, 1, 0, 0, 0, 0, 0, 200, 0, 0, 0, 0, 11, 128, 1, 0, 0, 0, 0, 200, 0, 0, 0, 0,
+        11, 128, 0, 0, 0, 0, 0, 255, 1, 0, 0, 0, 2, 0, 128, 0, 0, 0, 0, 200, 0, 0, 0, 0
+    };
+    // Isochronous transfers in and out, as soon as possible and at a frame
+    // given, one cancelled, then in the alternate setting with the largest
+    // packets.
+    static const uint8_t iso[] = {
+        1, 2, 1, 0, 0, 0, 0, 255, 2, 0, 0, 0, 3, 0, 128, 51, 0, 3, 3, 1, 128, 52, 0, 3,
+        0, 20, 0, 0, 0, 0, 3, 2, 5, 36, 0, 2, 4, 2, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0,
+        8, 0, 4, 1, 0, 0, 0, 100, 0, 0, 0, 0, 3, 3, 128, 17, 255, 7, 0, 100, 0, 0, 0, 0,
+        2, 0, 1, 0, 0, 0, 0, 100, 0, 0, 0, 0
+    };
+    // The controller writing back an ActLen and status bits of its own,
+    // passing TDs over, completing them without a transaction, and leaving a
+    // queue's element pointer behind, then raising status bits, and failing.
+    static const uint8_t faults[] = {
+        1, 0, 0, 0, 0, 0, 0, 255, 2, 0, 0, 0, 8, 0, 4, 1, 0, 0, 0, 100, 0, 0, 0, 0,
+        5, 6, 128, 33, 8, 32, 3, 0, 0, 2, 64, 0, 3, 1, 0, 1, 64, 0, 0, 50, 0, 0, 0, 0,
+        5, 7, 128, 33, 8, 96, 3, 0, 0, 2, 64, 0, 3, 1, 0, 1, 64, 0, 0, 50, 0, 0, 0, 0,
+        8, 0, 5, 1, 0, 0, 5, 8, 128, 33, 16, 0, 5, 9, 128, 66, 8, 5, 5, 10, 128, 33, 8, 0,
+        3, 0, 0, 2, 128, 0, 3, 1, 0, 1, 128, 0, 0, 200, 0, 0, 0, 0, 6, 0, 7, 0, 0, 0,
+        6, 5, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 6, 1, 1, 0, 0, 0, 0, 255, 3, 0, 0, 0
+    };
+    // The loopback device suspended and woken through system sleep, then the
+    // controller losing power in it.
+    static const uint8_t sleep[] = {
+        1, 0, 0, 0, 0, 0, 0, 255, 2, 0, 0, 0, 8, 0, 0, 1, 0, 0, 0, 100, 0, 0, 0, 0,
+        9, 1, 2, 0, 0, 0, 0, 255, 0, 0, 0, 0, 9, 0, 1, 0, 0, 0, 0, 255, 3, 0, 0, 0,
+        7, 0, 1, 0, 0, 0, 0, 100, 0, 0, 0, 0
+    };
+    // A device of the stream's, made from the loopback device's descriptors,
+    // asked for a vendor request and data, with a few answers on its tape.
+    static const uint8_t device_ops[] = {
+        1, 3, 0, 0, 0, 0, 0, 255, 3, 0, 0, 0, 3, 0, 96, 0, 16, 128, 3, 1, 0, 1, 64, 16,
+        0, 255, 0, 0, 0, 0
+    };
+    static struct model_loop loop_model;
+    static uint8_t device[1024];
+    model_loop_init(&loop_model, TENDRIL_SPEED_FULL);
+    size_t size = model_stream_head(
+        device, sizeof(device), TENDRIL_SPEED_FULL, loop_model.device_desc, loop_model.config1
+    );
+    static const uint8_t tape[] = {
+        MODEL_TAPE_DATA, 4, 1, 2, 3, 4, MODEL_TAPE_STALL, MODEL_TAPE_PENDING | MODEL_TAPE_LONG,
+        20, MODEL_TAPE_DATA, 8, 1, 2, 3, 4, 5, 6, 7, 8, MODEL_TAPE_IO
+    };
+    memcpy(device + size, tape, sizeof(tape));
+    size += sizeof(tape);
+    bool ok = uhci_seed(dir, "loop", loop, sizeof(loop), NULL, 0);
+    ok &= uhci_seed(dir, "hub", hub, sizeof(hub), NULL, 0);
+    ok &= uhci_seed(dir, "iso", iso, sizeof(iso), NULL, 0);
+    ok &= uhci_seed(dir, "faults", faults, sizeof(faults), NULL, 0);
+    ok &= uhci_seed(dir, "sleep", sleep, sizeof(sleep), NULL, 0);
+    ok &= uhci_seed(dir, "stream", device_ops, sizeof(device_ops), device, size);
+    return ok;
+}
+
 // Writes each fuzzer's seeds into the directory of its name under the one
 // given.
 int main(int argc, char **argv) {
@@ -585,5 +686,7 @@ int main(int argc, char **argv) {
     ok &= msc_fuzz_seeds(dir);
     snprintf(dir, sizeof(dir), "%s/fuzz_hcd_ohci", argv[1]);
     ok &= ohci_seeds(dir);
+    snprintf(dir, sizeof(dir), "%s/fuzz_hcd_uhci", argv[1]);
+    ok &= uhci_seeds(dir);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

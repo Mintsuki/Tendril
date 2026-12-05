@@ -797,15 +797,51 @@ static int run_td(struct emu_uhci *emu, uint32_t td, bool queued, size_t *budget
     }
 
     struct emu_uhci_fault fault;
-    bool faulted = meet_fault(emu, &t, &fault);
-    if (faulted && fault.kind != EMU_UHCI_FAULT_ACTLEN) {
-        t.result = fault.kind;
-    } else {
-        transact(emu, &t);
+    int kind = meet_fault(emu, &t, &fault) ? fault.kind : RESULT_OK;
+    switch (kind) {
+        case EMU_UHCI_FAULT_SKIP: {
+            return RUN_HELD;
+        }
+        case EMU_UHCI_FAULT_SPURIOUS: {
+            write32(td + 4, (status & ~(TD_RESULT | TD_ACTIVE)) | (fault.value & NO_LENGTH));
+            if ((status & TD_IOC) != 0) {
+                emu->frame_sts |= EMU_UHCI_STS_USBINT;
+                emu->frame_ioc = true;
+            }
+            return RUN_NEXT;
+        }
+        case RESULT_OK:
+        case EMU_UHCI_FAULT_ACTLEN:
+        case EMU_UHCI_FAULT_STATUS:
+        case EMU_UHCI_FAULT_STAY: {
+            transact(emu, &t);
+            break;
+        }
+        default: {
+            t.result = kind;
+            break;
+        }
     }
     int run = complete_td(emu, td, status, &t, queued);
-    if (faulted && fault.kind == EMU_UHCI_FAULT_ACTLEN) {
-        write32(td + 4, (read32(td + 4) & ~NO_LENGTH) | (fault.value & NO_LENGTH));
+    switch (kind) {
+        case EMU_UHCI_FAULT_ACTLEN: {
+            write32(td + 4, (read32(td + 4) & ~NO_LENGTH) | (fault.value & NO_LENGTH));
+            break;
+        }
+        case EMU_UHCI_FAULT_STATUS: {
+            write32(td + 4, read32(td + 4) ^ (uint32_t)fault.value << 16);
+            break;
+        }
+        case EMU_UHCI_FAULT_STAY: {
+            // The element pointer stays where the queue would have gone on.
+            if (run == RUN_NEXT) {
+                run = RUN_HELD;
+            }
+            break;
+        }
+        default: {
+            break;
+        }
     }
     return run;
 }
@@ -1035,7 +1071,7 @@ static uint16_t port_read(struct emu_uhci *emu, size_t i) {
             v |= PORT_LINE_DP;
         }
     }
-    return v;
+    return (uint16_t)((v | p->read_set) & ~p->read_clear);
 }
 
 static void end_port_reset(struct emu_uhci *emu, struct emu_uhci_port *p) {
@@ -1210,11 +1246,14 @@ static void io_write(struct glue_device *glue, uint32_t offset, uint32_t value, 
         }
         default: {
             size_t i = (offset - REG_PORTSC) / 2;
-            if (offset < REG_PORTSC || (offset & 1) != 0 || i >= emu->num_ports) {
+            if (offset < REG_PORTSC || (offset & 1) != 0) {
                 emu->bad_accesses++;
-                break;
+            } else if (i < emu->num_ports) {
+                port_write(emu, i, (uint16_t)value);
+            } else if ((emu->past_ports & EMU_UHCI_PORT_ALWAYS_ONE) == 0) {
+                // Past the ports, where the driver cannot have counted one.
+                emu->bad_accesses++;
             }
-            port_write(emu, i, (uint16_t)value);
             break;
         }
     }
@@ -1468,6 +1507,17 @@ void emu_uhci_fail(struct emu_uhci *emu, uint16_t status) {
     halt_now(emu);
 }
 
+void emu_uhci_raise(struct emu_uhci *emu, uint16_t status) {
+    emu_uhci_sync(emu);
+    emu->sts |= status & STS_EVENTS;
+    if ((status & EMU_UHCI_STS_USBINT) != 0) {
+        emu->cause_ioc = true;
+    }
+    if ((status & EMU_UHCI_STS_HALTED) != 0 && emu->running) {
+        halt_now(emu);
+    }
+}
+
 void emu_uhci_vanish(struct emu_uhci *emu) {
     emu_uhci_sync(emu);
     emu->gone = true;
@@ -1494,7 +1544,8 @@ void emu_uhci_power_loss(struct emu_uhci *emu) {
 
 bool emu_uhci_irq_line(struct emu_uhci *emu) {
     emu_uhci_sync(emu);
-    if (emu->gone || (emu->pci && (emu->legsup & EMU_UHCI_LEGSUP_PIRQ) == 0)) {
+    if (emu->gone || emu->irq_lost
+     || (emu->pci && (emu->legsup & EMU_UHCI_LEGSUP_PIRQ) == 0)) {
         return false;
     }
     return raising(emu);

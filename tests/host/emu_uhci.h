@@ -97,7 +97,12 @@
 // What a fault does to the transactions it matches, which never reach the
 // device: a STALL, a NAK, no answer, a bit stuffing error, babble, or a data
 // buffer error. EMU_UHCI_FAULT_ACTLEN lets the transaction go as it would, but
-// writes `value` as its ActLen.
+// writes `value` as its ActLen. The rest are a controller's own: STATUS lets
+// the transaction go, then flips the bits `value` gives of the status word's
+// upper half as it writes it back; SKIP passes the TD over, leaving it as it
+// is; SPURIOUS writes it back done, with `value` as its ActLen, and moves on
+// without the transaction; and STAY lets the transaction go, but leaves the
+// queue's element pointer on the TD.
 #define EMU_UHCI_FAULT_STALL 1
 #define EMU_UHCI_FAULT_NAK 2
 #define EMU_UHCI_FAULT_TIMEOUT 3
@@ -105,6 +110,10 @@
 #define EMU_UHCI_FAULT_BABBLE 5
 #define EMU_UHCI_FAULT_BUFFER 6
 #define EMU_UHCI_FAULT_ACTLEN 7
+#define EMU_UHCI_FAULT_STATUS 8
+#define EMU_UHCI_FAULT_SKIP 9
+#define EMU_UHCI_FAULT_SPURIOUS 10
+#define EMU_UHCI_FAULT_STAY 11
 
 #define EMU_UHCI_ANY (-1)
 
@@ -135,10 +144,13 @@ struct emu_uhci_port {
     uint64_t rd_end;
     uint64_t reset_start;
     // Misbehaviour: writes of PE ignored before one takes, the end of a reset
-    // raising CSC and PEC, and a reset that never ends.
+    // raising CSC and PEC, a reset that never ends, and bits that reads show
+    // set, or clear, whatever the port holds.
     size_t enable_ignores;
     bool reset_changes;
     bool pr_stuck;
+    uint16_t read_set;
+    uint16_t read_clear;
     // Resets, those shorter than USB 2.0 7.1.7.5 allows a root port, writes of
     // PE that set it, and reads of PORTSC.
     size_t resets;
@@ -186,12 +198,13 @@ struct emu_uhci {
 
     // Misbehaviour: the controller does not halt, does not run, or never ends
     // a reset; Resume Detect never clears; it is gone, its registers reading
-    // as all ones.
+    // as all ones; its interrupt never reaches the line.
     bool never_halt;
     bool never_run;
     bool never_reset;
     bool rd_stuck;
     bool gone;
+    bool irq_lost;
 
     // Registers and PCI configuration space.
     uint16_t cmd;
@@ -273,6 +286,10 @@ void emu_uhci_clear_faults(struct emu_uhci *emu);
 // The controller stops on a host system error or a process error, the USBSTS
 // bit given.
 void emu_uhci_fail(struct emu_uhci *emu, uint16_t status);
+// It raises the USBSTS bits given of its own accord, as one that misbehaves
+// might: interrupt, error, and resume events with nothing behind them, or a
+// halt with no error.
+void emu_uhci_raise(struct emu_uhci *emu, uint16_t status);
 // It is taken away: everything reads as all ones from then on.
 void emu_uhci_vanish(struct emu_uhci *emu);
 // It loses power, as in system sleep: registers and PCI configuration go back
