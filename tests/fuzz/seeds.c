@@ -1219,6 +1219,18 @@ static bool xhci_seeds(const char *dir) {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 18, 3, 0, 0, 8, 0, 0xa5,
         16, 0x80, 6, 0, 0, 4, 0, 0, 0, 2, 8, 0, 4, 0, 4, 100
     };
+    // A hub with a TT for each port, a full-speed device behind it.
+    static const uint8_t hub_mtt[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xb4, 0x80, 0, 4, 0, 4, 0xff, 4, 0xff, 2, 3, 0, 4,
+        0xff, 4, 0xff
+    };
+    // A change of a hub's alternate setting as it sets up, its hub descriptor
+    // held back: the controller's hub setup waits for the change's slow
+    // Configure Endpoint.
+    static const uint8_t hub_defer[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 3, 1, 26, 0, 0xe8, 3, 0xb4, 64, 0, 4, 0, 4,
+        0xff, 9, 0, 1, 4, 0, 0xb4, 0, 4, 0xff, 4, 0xff
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1247,6 +1259,8 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "ring-full", ring_full, sizeof(ring_full));
     ok &= write_file(dir, "too-large", too_large, sizeof(too_large));
     ok &= write_file(dir, "cmd-wrap", cmd_wrap, sizeof(cmd_wrap));
+    ok &= write_file(dir, "hub-mtt", hub_mtt, sizeof(hub_mtt));
+    ok &= write_file(dir, "hub-defer", hub_defer, sizeof(hub_defer));
     return ok;
 }
 

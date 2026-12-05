@@ -26,16 +26,17 @@
 
 // The xHCI driver over its emulated controller, which gives the driver what
 // the fuzzer chooses: the controller's PCI identity, capability registers, and
-// extended capabilities, then, as a sequence of operations, devices plugged in
-// and out with transfers and streams in flight, more transfers at once than
-// their rings hold and larger ones than fit in them, operations repeated until
-// the rings go round, commands and transfers that end with any code, events of
-// any kind, port changes, registers that read as anything, output contexts
-// too, and controllers that halt, fail, go, or stop without a word. Everything
-// is unplugged at the end and the controller removed, which must complete
-// every transfer and operation and give everything back; and where the
-// controller kept to the specification throughout, the emulator must have
-// seen the driver break none of its rules.
+// extended capabilities, then, as a sequence of operations, devices and hubs
+// (of one TT or one for each port, and slow to answer) plugged in and out with
+// transfers and streams in flight, more transfers at once than their rings
+// hold and larger ones than fit in them, operations repeated until the rings
+// go round, commands and transfers that end with any code, events of any kind,
+// port changes, registers that read as anything, output contexts too, and
+// controllers that halt, fail, go, or stop without a word. Everything is
+// unplugged at the end and the controller removed, which must complete every
+// transfer and operation and give everything back; and where the controller
+// kept to the specification throughout, the emulator must have seen the driver
+// break none of its rules.
 
 #include <stdalign.h>
 #include <stdbool.h>
@@ -77,9 +78,11 @@
 // add to an input's work: a step repeated takes 1, and a transfer 1 for each
 // 64 KiB it moves and 1 more.
 #define WORK 4096
-// The operations of more() take an operation byte of their own, one that no
-// input of the corpus held, so that its inputs keep their meaning.
+// The operations of more() and hub_op() take operation bytes of their own,
+// ones that no input of the corpus held, so that its inputs keep their
+// meaning.
 #define OP_MORE 0xa5
+#define OP_HUB 0xb4
 #define PENDING 16
 #define HOOKS 4
 // The fake time an input may run for, in ms.
@@ -144,6 +147,7 @@ struct world {
     uint64_t ran_ms;
     size_t work;
     bool repeating;
+    bool hub_holds;
     // Nothing the controller did went outside the specification.
     bool pristine;
 };
@@ -327,6 +331,45 @@ static void unplug_hub(uint8_t arg) {
         }
     }
     model_hub_plug(hub_of(h), q, NULL);
+}
+
+// A configuration of a USB 2.0 hub whose TTs, one to a port, its alternate
+// setting 1 switches on (USB 2.0 11.23.1).
+static const uint8_t mtt_config[] = {
+    9, TENDRIL_DT_CONFIGURATION, 41, 0, 1, 1, 0, 0xe0, 0,
+    9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HUB, 0, 1, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 2, 0, 12,
+    9, TENDRIL_DT_INTERFACE, 0, 1, 1, TENDRIL_CLASS_HUB, 0, 2, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_INT, 2, 0, 12
+};
+
+// The USB 2.0 hub leaves its class requests unanswered, or answers them again;
+// and while unplugged, it takes a TT for each port, or one for all.
+static void hub_op(uint8_t arg) {
+    w.hub_holds = (arg & 0x40) != 0;
+    if (w.where[HUB_HS] != NOWHERE) {
+        return;
+    }
+    bool multi = (arg & 0x80) != 0;
+    w.hub.device_desc[6] = multi ? 2 : 1;
+    w.hub.configs[0] = multi ? mtt_config : w.hub.config;
+}
+
+static int hub_intercept(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)model;
+    (void)data;
+    (void)length;
+    (void)actual;
+    if (w.hub_holds && (setup->request_type & TENDRIL_TYPE_MASK) == TENDRIL_TYPE_CLASS) {
+        return MODEL_PENDING;
+    }
+    return MODEL_PASS;
 }
 
 // Transfers
@@ -1136,6 +1179,10 @@ static void step(void) {
         more(arg);
         return;
     }
+    if (op == OP_HUB) {
+        hub_op(arg);
+        return;
+    }
     switch (op % 20) {
         case 0: {
             plug_root(arg, next8());
@@ -1310,6 +1357,7 @@ static void shape_devices(void) {
     }
     model_loop_init(&w.loop, speeds[next8() & 7]);
     model_hub_init(&w.hub, HUB_PORTS, TENDRIL_SPEED_HIGH);
+    w.hub.device.intercept = hub_intercept;
     emu_xhci_ss_hub_init(&w.ss_hub, HUB_PORTS);
     w.models[DEVS] = &w.loop.device;
     w.models[HUB_HS] = &w.hub.device;
