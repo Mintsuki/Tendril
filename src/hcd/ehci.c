@@ -1261,8 +1261,10 @@ static void sweep_qh(struct tendril_hc *hc, struct ehci_qh *qh) {
         qh->next = le(lo32(next->dma));
         qh->alt_next = le(LINK_T);
         qh->token = le(le(qh->token) & TOK_DT);
-    } else if (head != NULL && le(qh->alt_next) != LINK_T) {
-        // The transfer in flight may name a freed qTD as its alternate.
+    } else if (head != NULL && head->endpoint->type != TENDRIL_ENDPOINT_XFER_CONTROL
+            && (le(qh->alt_next) & LINK_T) == 0) {
+        // A bulk or interrupt transfer in flight may name a freed qTD as its
+        // alternate, where a control transfer names its own status stage.
         qh->alt_next = le(lo32(xfer_last(head)->sw_next->dma));
     }
     dma_barrier();

@@ -298,6 +298,65 @@ static void control_zero_packet(void) {
     finish(hc);
 }
 
+static bool short_data;
+
+// Holds the controller up for 200 ms once a control transfer's data stage came
+// back short, before its status stage.
+static void hold_after_data(struct emu_ehci *e, int kind, uint32_t *desc, size_t index) {
+    (void)index;
+    uint32_t token = desc[6];
+    if (kind == EMU_EHCI_WROTE_QH && ((token >> 8) & 3) == 1 && (token >> 16) != 0) {
+        short_data = true;
+        e->stall = 8 * 200;
+        e->write_hook = NULL;
+    }
+}
+
+static bool data_short(void *ctx) {
+    (void)ctx;
+    return short_data;
+}
+
+static void control_submit(
+    struct box *b,
+    struct tendril_device *d,
+    uint8_t request,
+    void *buf,
+    size_t n
+) {
+    tendril_transfer_init(&b->xfer, tendril_device_ep0(d));
+    b->xfer.setup.request_type = VENDOR_IN;
+    b->xfer.setup.request = request;
+    b->xfer.setup.length = tendril_le16((uint16_t)n);
+    b->xfer.buffer = buf;
+    b->xfer.length = n;
+    b->xfer.callback = box_done;
+    b->xfer.context = b;
+    b->done = false;
+    CHECK(tendril_transfer_submit(&b->xfer) == TENDRIL_OK);
+}
+
+// A transfer queued behind a control transfer is cancelled between the
+// latter's short data stage and its status stage, which it still gets.
+static void control_cancel_behind(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_device *d = hc != NULL ? tendril_hc_port_device(hc, 1) : NULL;
+    if (d != NULL) {
+        static struct box a;
+        static struct box b;
+        dev.ctrl_size = 8;
+        short_data = false;
+        emu.write_hook = hold_after_data;
+        control_submit(&a, d, EMU_EHCI_DEV_GIVE, big[0], 64);
+        control_submit(&b, d, EMU_EHCI_DEV_NEVER, big[1], 8);
+        CHECK(emu_ehci_run_until(&emu, hc, data_short, NULL, 1000));
+        tendril_transfer_cancel(&b.xfer);
+        CHECK(wait_box(hc, &b, 1000) == TENDRIL_ERR_CANCELLED);
+        CHECK(wait_box(hc, &a, 1000) == TENDRIL_OK && a.xfer.actual == 8);
+    }
+    finish(hc);
+}
+
 static void control_errors(void) {
     struct tendril_hc *hc = start();
     struct tendril_device *d = hc != NULL ? tendril_hc_port_device(hc, 1) : NULL;
@@ -1046,6 +1105,7 @@ static const struct check_case cases[] = {
     { "control_transfers", control_transfers },
     { "control_zero_packet", control_zero_packet },
     { "control_errors", control_errors },
+    { "control_cancel_behind", control_cancel_behind },
     { "bulk_transfers", bulk_transfers },
     { "bulk_transfers_64bit", bulk_transfers_64bit },
     { "bulk_queue", bulk_queue },
