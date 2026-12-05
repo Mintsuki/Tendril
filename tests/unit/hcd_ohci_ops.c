@@ -26,8 +26,8 @@
 
 // The OHCI driver's operations called as the core never calls them: port
 // features it does not use, endpoints not open, a descriptor closed while a
-// cancel waits on it, and a poll of a dead controller. The driver is to take
-// these as well.
+// cancel waits on it, a poll of a dead controller, and a second endpoint reset
+// while one waits. The driver is to take these as well.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -73,6 +73,27 @@ static void async_work(struct tendril_work *work) {
 static bool async_finished(void *ctx) {
     (void)ctx;
     return async_done;
+}
+
+// An asynchronous operation of the driver's, and whether it completed.
+struct waiter {
+    struct tendril_async async;
+    bool done;
+};
+
+static void waiter_work(struct tendril_work *work) {
+    struct waiter *w = CONTAINER_OF(work, struct waiter, async.work);
+    w->done = true;
+}
+
+static void waiter_init(struct waiter *w) {
+    tendril_async_init(&w->async, waiter_work);
+    w->done = false;
+}
+
+static bool waiter_finished(void *ctx) {
+    const struct waiter *w = ctx;
+    return w->done;
 }
 
 static bool xfer_finished(void *ctx) {
@@ -381,6 +402,26 @@ static void low_speed_iso(void) {
     stop();
 }
 
+// A second reset of a bulk endpoint's toggle while the first waits for its
+// frames, which the core never asks for, is refused, and the first finishes.
+static void reset_twice(void) {
+    struct tendril_device *dev = start(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, (uint32_t)3 << 17);
+    if (dev != NULL) {
+        struct tendril_endpoint *in = endpoint(dev, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        static struct waiter first;
+        static struct waiter second;
+        waiter_init(&first);
+        waiter_init(&second);
+        hc_lock(emu.hc);
+        CHECK(tendril_ohci_ops.endpoint_reset(emu.hc, in, &first.async) == TENDRIL_OK);
+        CHECK(tendril_ohci_ops.endpoint_reset(emu.hc, in, &second.async) == TENDRIL_ERR_BUSY);
+        hc_unlock(emu.hc);
+        CHECK(emu_ohci_run_until(&emu, waiter_finished, &first, 1000));
+        CHECK(first.async.status == TENDRIL_OK && !second.done);
+    }
+    stop();
+}
+
 static const struct check_case cases[] = {
     { "port_features", port_features },
     { "endpoints_not_open", endpoints_not_open },
@@ -388,7 +429,8 @@ static const struct check_case cases[] = {
     { "poll_dead", poll_dead },
     { "cancel_dead", cancel_dead },
     { "poll_while_dead", poll_while_dead },
-    { "low_speed_iso", low_speed_iso }
+    { "low_speed_iso", low_speed_iso },
+    { "reset_twice", reset_twice }
 };
 
 int main(int argc, char **argv) {

@@ -1581,9 +1581,16 @@ static int ohci_endpoint_reset(
     struct tendril_async *async
 ) {
     struct ohci_ed *ed = ep->hcd;
-    if (ed == NULL || ed->kind == KIND_ISO || !list_empty(&ep->transfers)) {
+    // Isochronous TDs have no toggle, and control TDs carry their own: the
+    // carry is only bulk and interrupt descriptors'.
+    if (ed == NULL || ed->kind == KIND_ISO || ed->kind == KIND_CONTROL
+     || !list_empty(&ep->transfers)) {
         tendril_async_complete(hc, async, TENDRIL_OK);
         return TENDRIL_OK;
+    }
+    // One waits for its frames at a time.
+    if (ed->reset != NULL) {
+        return TENDRIL_ERR_BUSY;
     }
     // OHCI 1.0a, 5.2.7.1.3: HeadP is the controller's while the descriptor is
     // on its list, neither halted nor skipped, so the carry goes back to DATA0

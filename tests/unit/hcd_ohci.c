@@ -649,6 +649,26 @@ static void toggle_reset_in_use(void) {
     stop();
 }
 
+// Two clears of endpoint 0's halt in a row, whose requests end in the same
+// frame, so that the second toggle reset comes while the first would wait:
+// both finish.
+static void ep0_clears(void) {
+    struct tendril_device *dev = start(TENDRIL_SPEED_FULL);
+    if (dev != NULL) {
+        struct tendril_endpoint *ep0 = tendril_device_ep0(dev);
+        struct op ops[] = { { false, 0 }, { false, 0 } };
+        for (size_t i = 0; i < sizeof(ops) / sizeof(struct op); i++) {
+            CHECK(tendril_endpoint_clear_halt(ep0, op_done, &ops[i]) == TENDRIL_OK);
+        }
+        for (size_t i = 0; i < sizeof(ops) / sizeof(struct op); i++) {
+            CHECK(finish(&ops[i], TENDRIL_OK) == TENDRIL_OK);
+        }
+        uint8_t desc[18];
+        CHECK(get_descriptor(dev, TENDRIL_DT_DEVICE, desc, sizeof(desc), NULL) == TENDRIL_OK);
+    }
+    stop();
+}
+
 static const uint16_t bulk_eps[][4] = {
     { 0x81, TENDRIL_ENDPOINT_XFER_BULK, 64, 0 },
     { 0x02, TENDRIL_ENDPOINT_XFER_BULK, 64, 0 },
@@ -1270,6 +1290,7 @@ static const struct check_case cases[] = {
     { "condition_codes", condition_codes },
     { "halt_queue", halt_queue },
     { "toggle_reset_in_use", toggle_reset_in_use },
+    { "ep0_clears", ep0_clears },
     { "cancels", cancels },
     { "cancel_part_way_actual", cancel_part_way_actual },
     { "interrupt_levels", interrupt_levels },
