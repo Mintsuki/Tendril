@@ -121,7 +121,6 @@ struct tree {
     size_t num_devices;
     uint64_t ran_ms;
     bool slept;
-    bool shifted;
     bool cancels_hang;
     // References kept to devices, released once the controller is removed.
     struct tendril_device *held[TREE_HELD];
@@ -1024,11 +1023,7 @@ static void glue(void) {
             break;
         }
         case 2: {
-            // The glue keeps one shifted mapping apart from the others.
-            if (!t.shifted) {
-                t.shifted = true;
-                glue_map_shift(value);
-            }
+            glue_map_shift(value);
             break;
         }
         case 3: {
