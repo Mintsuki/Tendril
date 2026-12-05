@@ -1077,6 +1077,9 @@ static void iso_layouts(void) {
     static const size_t fills_page[] = { 64, 64 };
     static const size_t zeros[] = { 0, 0, 0, 0 };
     static const size_t two_pages[] = { 1000, 24, 1000, 1000, 1000, 1000, 96, 0 };
+    // Mapped a page at a time, the buffers keep their offsets in their pages
+    // on the bus, which the layouts below are about.
+    glue_map_split(4096);
     uint8_t *mem = low_memory();
     gadget_init(&gadget, TENDRIL_SPEED_FULL, iso_eps, 3);
     struct tendril_device *dev = start_with(&gadget.device);
