@@ -1839,12 +1839,7 @@ static void device_reset(struct tendril_msc *msc) {
 }
 
 static void reset_timer_work(struct tendril_work *work) {
-    struct tendril_msc *msc = CONTAINER_OF(work, struct tendril_msc, reset_timer.work);
-    if (msc->stopped) {
-        device_reset_finish(msc, TENDRIL_ERR_NO_DEVICE);
-        return;
-    }
-    device_reset(msc);
+    device_reset(CONTAINER_OF(work, struct tendril_msc, reset_timer.work));
 }
 
 // Reset recovery whose requests failed leaves the device in a state it may
@@ -1965,9 +1960,6 @@ static void cbi_check_status(struct tendril_msc *msc) {
 static void transport_step(struct tendril_msc *msc, int st) {
     struct msc_cmd *cmd = msc->active;
 
-    if (cmd == NULL) {
-        return;
-    }
     if (st == TENDRIL_ERR_NO_DEVICE) {
         msc->stopped = true;
         transport_finish(msc, st);
@@ -2122,9 +2114,6 @@ static void transport_step(struct tendril_msc *msc, int st) {
                 break;
             }
             transport_finish(msc, msc->recover_status);
-            break;
-        }
-        default: {
             break;
         }
     }
@@ -2409,7 +2398,7 @@ static void uas_kick(struct tendril_msc *msc) {
         }
         // Without streams the status pipe is shared, so commands go one at a
         // time.
-        if (!msc->streams && (msc->in_flight != 0 || msc->tm_busy)) {
+        if (!msc->streams && msc->in_flight != 0) {
             break;
         }
         size_t tag = uas_alloc_tag(msc);
@@ -2531,9 +2520,6 @@ static void uas_tm_done(struct tendril_transfer *xfer) {
 static void uas_tm_kick(struct tendril_msc *msc) {
     if (msc->tm_busy || (msc->abort_mask == 0 && !msc->lun_reset) || msc->stopped || msc->broken
      || msc->unhalting != 0) {
-        return;
-    }
-    if (!msc->streams && msc->in_flight != 0) {
         return;
     }
     // A LOGICAL UNIT RESET due comes first, the ABORT TASKs of other units
@@ -2659,8 +2645,8 @@ static int judge(const struct msc_cmd *cmd, int *st) {
         *st = TENDRIL_ERR_IO;
         return V_RETRY;
     }
+    // NO SENSE never comes here, as the transports take it for GOOD status.
     switch (key) {
-        case SENSE_NO_SENSE:
         case SENSE_RECOVERED: {
             *st = TENDRIL_OK;
             return V_OK;
@@ -3183,9 +3169,6 @@ static void probe_result(struct tendril_msc_lun *lun, int v, int st) {
             probe_done(lun, true);
             return;
         }
-        default: {
-            return;
-        }
     }
 }
 
@@ -3337,8 +3320,7 @@ static bool io_overlaps(struct tendril_msc_lun *lun, uint64_t lba, size_t count,
     return false;
 }
 
-// False where the blocks wait for the commands under way, or the request ended
-// instead.
+// False where the blocks wait for the commands under way.
 static bool io_prepare(
     struct tendril_msc_lun *lun,
     struct tendril_msc_request *req,
@@ -3360,21 +3342,15 @@ static bool io_prepare(
         uint32_t n = (uint32_t)MIN(left, msc->max_bytes / lun->block_size);
         uint64_t lba = req->lba + req->internal.issued;
         size_t len;
-        if (n == 0) {
-            n = 1;
-        }
-        if (lba + n > (uint64_t)0x100000000 && msc->cmdset == CMDSET_SCSI
-         && !msc->pad12) {
+        // Only READ CAPACITY (16), which only SCSI units that take 16-byte
+        // commands are asked, gives blocks past 2^32.
+        if (lba + n > (uint64_t)0x100000000) {
             cdb[0] = write ? SCSI_WRITE16 : SCSI_READ16;
             put_be64(cdb + 2, lba);
             put_be32(cdb + 10, n);
             len = 16;
         } else {
             n = MIN(n, (uint32_t)0xffff);
-            if (lba + n > (uint64_t)0x100000000) {
-                io_end(req, TENDRIL_ERR_INVALID);
-                return false;
-            }
             cdb[0] = write ? SCSI_WRITE10 : SCSI_READ10;
             put_be32(cdb + 2, (uint32_t)lba);
             put_be16(cdb + 7, (uint16_t)n);
@@ -3430,11 +3406,7 @@ static void io_kick(struct tendril_msc_lun *lun) {
                 return;
             }
             if (!io_prepare(lun, req, io)) {
-                if (!req->internal.ended) {
-                    return;
-                }
-                io_complete(lun);
-                continue;
+                return;
             }
         }
         io->state = IO_RUNNING;
@@ -3911,9 +3883,7 @@ static bool pre_start(struct tendril_msc *msc) {
 
 static void pre_timer_work(struct tendril_work *work) {
     struct tendril_msc *msc = CONTAINER_OF(work, struct tendril_msc, pre_timer.work);
-    if (!msc->stopped) {
-        pre_issue(msc, PRE_CDROM, pre_inquiry_cdb, msc->pre_buf, sizeof(msc->pre_buf));
-    }
+    pre_issue(msc, PRE_CDROM, pre_inquiry_cdb, msc->pre_buf, sizeof(msc->pre_buf));
 }
 
 // Moves on to configuration index 1, as usb_alloc_device() does past an
@@ -3987,9 +3957,6 @@ static void pre_done(struct msc_cmd *cmd) {
                     tendril_status_str(st)
                 );
             }
-            return;
-        }
-        default: {
             return;
         }
     }
@@ -4135,9 +4102,6 @@ static void uas_ready(struct tendril_msc *msc) {
 static void setup_step(struct tendril_msc *msc, int st) {
     struct tendril_interface *intf = msc->intf;
 
-    if (msc->stopped) {
-        return;
-    }
     if (st == TENDRIL_ERR_NO_DEVICE || intf->dev->gone) {
         msc->stopped = true;
         return;
@@ -4204,9 +4168,6 @@ static void setup_step(struct tendril_msc *msc, int st) {
                        ? msc->ctrl_buf[0]
                        : 0;
             create_numbered_luns(msc, max < MAX_LUNS ? max + 1 : 1);
-            break;
-        }
-        default: {
             break;
         }
     }
@@ -4340,9 +4301,6 @@ static bool msc_probe(struct tendril_interface *intf) {
 
 static void msc_disconnect(struct tendril_interface *intf) {
     struct tendril_msc *msc = tendril_interface_data(intf);
-    if (msc == NULL) {
-        return;
-    }
     msc->stopped = true;
     hc_lock(msc->hc);
     tendril_timer_cancel(msc->hc, &msc->pre_timer);
@@ -4418,7 +4376,7 @@ static bool msc_idle(struct tendril_msc *msc) {
 // ready included, or freed.
 static bool msc_busy(struct tendril_interface *intf) {
     struct tendril_msc *msc = tendril_interface_data(intf);
-    if (msc == NULL || msc->stopped || msc->broken) {
+    if (msc->stopped || msc->broken) {
         return false;
     }
     if (msc->num_luns == 0) {
@@ -4434,7 +4392,7 @@ static bool msc_busy(struct tendril_interface *intf) {
 
 static bool msc_suspend(struct tendril_interface *intf) {
     struct tendril_msc *msc = tendril_interface_data(intf);
-    if (msc == NULL || msc->stopped || msc->broken) {
+    if (msc->stopped || msc->broken) {
         return true;
     }
     hc_lock(msc->hc);
@@ -4449,11 +4407,9 @@ static bool msc_suspend(struct tendril_interface *intf) {
 
 static void msc_resume(struct tendril_interface *intf) {
     struct tendril_msc *msc = tendril_interface_data(intf);
-    if (msc != NULL) {
-        // A medium swapped meanwhile shows up as a unit attention on the next
-        // command.
-        msc->suspended = false;
-    }
+    // A medium swapped meanwhile shows up as a unit attention on the next
+    // command.
+    msc->suspended = false;
 }
 
 // The transports keep no state of the device's that a reset undoes, and the
@@ -4462,7 +4418,7 @@ static void msc_resume(struct tendril_interface *intf) {
 // vendor request of MQ_SHUTTLE_INIT before use is set up anew instead.
 static bool msc_reset(struct tendril_interface *intf) {
     struct tendril_msc *msc = tendril_interface_data(intf);
-    return msc == NULL || (msc->quirks & MQ_SHUTTLE_INIT) == 0;
+    return (msc->quirks & MQ_SHUTTLE_INIT) == 0;
 }
 
 static struct tendril_driver msc_driver = {
