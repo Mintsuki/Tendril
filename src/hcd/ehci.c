@@ -685,12 +685,12 @@ static void set_ep_fields(struct tendril_hc *hc, struct ehci_qh *qh, struct tend
     qh->ep_cap = le(cap);
 }
 
-// BEGIN FreeBSD sys/dev/usb/usb_hub.c Periodic bandwidth, spread over
-// microframes as FreeBSD's sys/dev/usb/usb_hub.c (BSD-2-Clause,
-// usb_hs_bandwidth_alloc) spreads it: high-speed endpoints take the least used
-// microframes of the bus, and split interrupt transfers the least used of the
-// six microframes a start-split may take on their TT, which leaves the later
-// ones room for complete-splits.
+// BEGIN FreeBSD sys/dev/usb/usb_hub.c
+// Periodic bandwidth, spread over microframes as FreeBSD's
+// sys/dev/usb/usb_hub.c (BSD-2-Clause, usb_hs_bandwidth_alloc) spreads it:
+// high-speed endpoints take the least used microframes of the bus, and split
+// interrupt transfers the least used of the six microframes a start-split may
+// take on their TT, which leaves the later ones room for complete-splits.
 
 // The least used start from `start` to before `end` for `mask`, the latest of
 // equals.
