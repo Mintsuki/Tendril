@@ -80,11 +80,12 @@
 
 // A full-speed device whose interface 0 holds isochronous IN 0x81 and OUT
 // 0x02, interrupt IN 0x83, and bulk IN 0x84, with an alternate setting 1 whose
-// isochronous IN 0x81 carries the most a packet can.
+// isochronous IN 0x81 carries the most a packet can, and a setting 2 whose
+// isochronous IN 0x81 carries nothing (USB 2.0 5.6.3).
 struct gadget {
     struct model_device device;
     uint8_t device_desc[18];
-    uint8_t config[62];
+    uint8_t config[78];
     const uint8_t *configs[1];
     size_t given;
 };
@@ -190,14 +191,16 @@ static void gadget_init(struct gadget *g) {
         0, 0, 1
     };
     static const uint8_t config[] = {
-        9, TENDRIL_DT_CONFIGURATION, 62, 0, 1, 1, 0, 0xa0, 50,
+        9, TENDRIL_DT_CONFIGURATION, 78, 0, 1, 1, 0, 0xa0, 50,
         9, TENDRIL_DT_INTERFACE, 0, 0, 4, TENDRIL_CLASS_VENDOR, 0, 0, 0,
         7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 192, 0, 1,
         7, TENDRIL_DT_ENDPOINT, 0x02, TENDRIL_ENDPOINT_XFER_ISOC, 192, 0, 1,
         7, TENDRIL_DT_ENDPOINT, 0x83, TENDRIL_ENDPOINT_XFER_INT, 8, 0, 4,
         7, TENDRIL_DT_ENDPOINT, 0x84, TENDRIL_ENDPOINT_XFER_BULK, 64, 0, 0,
         9, TENDRIL_DT_INTERFACE, 0, 1, 1, TENDRIL_CLASS_VENDOR, 0, 0, 0,
-        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 0xff, 0x03, 1
+        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 0xff, 0x03, 1,
+        9, TENDRIL_DT_INTERFACE, 0, 2, 1, TENDRIL_CLASS_VENDOR, 0, 0, 0,
+        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 0, 0, 1
     };
     memset(g, 0, sizeof(struct gadget));
     memcpy(g->device_desc, device, sizeof(device));
@@ -618,7 +621,7 @@ static void device_op(uint8_t a, uint8_t b, uint8_t c) {
             alt_done = false;
             int st = TENDRIL_ERR_INVALID;
             if (intf != NULL) {
-                st = tendril_interface_set_alt(intf, (uint8_t)(c & 1), note_done, &alt_done);
+                st = tendril_interface_set_alt(intf, (uint8_t)(c % 3), note_done, &alt_done);
             }
             if (st == TENDRIL_OK) {
                 (void)emu_uhci_run_until(&emu, noted, &alt_done, time_left);

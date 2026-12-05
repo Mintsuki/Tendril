@@ -634,6 +634,18 @@ static bool uhci_seeds(const char *dir) {
         9, 1, 2, 0, 0, 0, 0, 255, 0, 0, 0, 0, 9, 0, 1, 0, 0, 0, 0, 255, 3, 0, 0, 0,
         7, 0, 1, 0, 0, 0, 0, 100, 0, 0, 0, 0
     };
+    // Buffers mapped a page at a time: bulk and isochronous transfers across a
+    // page boundary, their packets across it or not, a setting changed with a
+    // transfer still being cancelled, and an isochronous transfer on an
+    // endpoint that carries nothing, both of which the core turns down.
+    static const uint8_t edges[] = {
+        1, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 255, 2, 0, 0, 0, 0, 255, 2, 0, 0, 0,
+        8, 0, 4, 1, 0, 0, 10, 0, 192, 0, 0, 0, 3, 200, 0, 2, 208, 15, 3, 65, 0, 1, 208, 15,
+        0, 49, 0, 0, 0, 0, 3, 202, 129, 116, 0, 14, 0, 49, 0, 0, 0, 0, 3, 3, 0, 1, 64, 8,
+        0, 9, 0, 0, 0, 0, 4, 3, 0, 0, 0, 0, 8, 0, 4, 0, 0, 0, 8, 1, 4, 2, 0, 0,
+        3, 4, 129, 1, 0, 0, 0, 99, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0,
+        0, 99, 0, 0, 0, 0
+    };
     // A device of the stream's, made from the loopback device's descriptors,
     // asked for a vendor request and data, with a few answers on its tape.
     static const uint8_t device_ops[] = {
@@ -657,6 +669,7 @@ static bool uhci_seeds(const char *dir) {
     ok &= uhci_seed(dir, "iso", iso, sizeof(iso), NULL, 0);
     ok &= uhci_seed(dir, "faults", faults, sizeof(faults), NULL, 0);
     ok &= uhci_seed(dir, "sleep", sleep, sizeof(sleep), NULL, 0);
+    ok &= uhci_seed(dir, "edges", edges, sizeof(edges), NULL, 0);
     ok &= uhci_seed(dir, "stream", device_ops, sizeof(device_ops), device, size);
     return ok;
 }
