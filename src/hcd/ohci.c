@@ -244,6 +244,9 @@
 // OHCI 1.0a, 5.1.1.3.3 gives no time: SMM gets as long as the EHCI and xHCI
 // handoffs give firmware.
 #define SMM_WAIT_MS 5000
+// How long the frame number may stand still while descriptors wait for frames
+// to pass, a hundred frames, before the controller is taken to have stopped.
+#define FRAME_STALL_MS 100
 
 struct ohci_hcca {
     uint32_t intr_table[32];
@@ -350,8 +353,11 @@ struct ohci {
     // Every endpoint descriptor in use, for scanning.
     struct tendril_list eds;
     // Descriptors waiting for frames to pass: closing ones off the lists,
-    // paused ones skipped.
+    // paused ones skipped. While some do, the frame number last seen, and when
+    // it was first seen.
     struct tendril_list waiting;
+    uint32_t stall_frame;
+    uint64_t stall_since;
     // List enables held off while control or bulk descriptors are removed.
     size_t control_removals;
     size_t bulk_removals;
@@ -636,6 +642,10 @@ static void wait_frames(struct tendril_hc *hc, struct ohci_ed *ed) {
     struct ohci *o = ohci_of(hc);
     ed->waiting = true;
     ed->wait_frame = current_frame(hc);
+    if (list_empty(&o->waiting)) {
+        o->stall_frame = ed->wait_frame;
+        o->stall_since = tendril_now();
+    }
     list_add_tail(&o->waiting, &ed->wait_node);
     tendril_timer_arm(hc, &o->timer, NS_PER_MS);
 }
@@ -1324,6 +1334,8 @@ static void finish_wait(struct tendril_hc *hc, struct ohci_ed *ed) {
     }
 }
 
+static void controller_died(struct tendril_hc *hc, const char *why);
+
 static void process_waiting(struct tendril_hc *hc) {
     struct ohci *o = ohci_of(hc);
     struct tendril_list *it;
@@ -1332,6 +1344,15 @@ static void process_waiting(struct tendril_hc *hc) {
     bool control = false;
     bool bulk = false;
 
+    // A frame number that stands still is a controller that stopped, as on an
+    // error it never raised, and that would finish no wait.
+    if (frame != o->stall_frame) {
+        o->stall_frame = frame;
+        o->stall_since = tendril_now();
+    } else if (!hc->suspended && tendril_now() - o->stall_since >= FRAME_STALL_MS * NS_PER_MS) {
+        controller_died(hc, "frame number stopped");
+        return;
+    }
     LIST_FOR_EACH(it, &o->waiting) {
         struct ohci_ed *ed = CONTAINER_OF(it, struct ohci_ed, wait_node);
         if (ed->closing && (hc->dead || frame - ed->wait_frame >= 2)) {
@@ -1869,6 +1890,9 @@ static void ohci_poll(struct tendril_hc *hc) {
     scan_all(hc);
     if (!list_empty(&o->waiting)) {
         process_waiting(hc);
+        if (hc->dead) {
+            return;
+        }
     }
     if ((sts & INT_RHSC) != 0) {
         tendril_roothub_changed(hc, 0);
@@ -2158,6 +2182,8 @@ static int ohci_resume(struct tendril_hc *hc) {
     reg_write(hc, REG_CONTROL, (o->control & ~CTL_HCFS_MASK) | CTL_HCFS_RESUME);
     tendril_delay_us(RESUME_MS * 1000);
     set_list_enables(hc);
+    // The frames stood still while it slept.
+    o->stall_since = tendril_now();
     for (size_t p = 1; p <= o->num_ports; p++) {
         uint32_t ps = reg_read(hc, REG_RH_PORT(p));
         if ((o->sleep_suspended & (uint32_t)1 << p) != 0 && (ps & PS_CCS) != 0) {

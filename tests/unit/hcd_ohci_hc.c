@@ -352,6 +352,28 @@ static void fail_while_cancelling(void) {
     stop();
 }
 
+// The controller stops, as on an unrecoverable error that it never raises,
+// while a cancel waits for frames to pass: the frame number standing still
+// gives it away, and it is started again.
+static void silent_stop(void) {
+    setup(EMU_OHCI_HCFS_RESET);
+    struct tendril_device *dev = add();
+    if (dev != NULL) {
+        static uint8_t buf[64];
+        struct tendril_transfer xfer;
+        CHECK(bulk_in(dev, &xfer, buf));
+        emu_ohci_run(&emu, 10);
+        emu.status_drop = EMU_OHCI_UE;
+        emu_ohci_fail(&emu);
+        tendril_transfer_cancel(&xfer);
+        CHECK(wait_xfer(&xfer) == TENDRIL_ERR_CANCELLED);
+        CHECK(glue_logged("frame number stopped"));
+        CHECK(emu_ohci_settle(&emu, 10000));
+        CHECK(tendril_hc_port_device(emu.hc, 1) != NULL);
+    }
+    stop();
+}
+
 // Removed with transfers queued and one being cancelled.
 static void remove_busy(void) {
     setup(EMU_OHCI_HCFS_RESET);
@@ -498,6 +520,7 @@ static const struct check_case cases[] = {
     { "vanish", vanish },
     { "reset_under", reset_under },
     { "fail_while_cancelling", fail_while_cancelling },
+    { "silent_stop", silent_stop },
     { "remove_busy", remove_busy },
     { "system_sleep", system_sleep },
     { "sleep_stops_controller", sleep_stops_controller },
