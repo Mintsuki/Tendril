@@ -84,6 +84,9 @@ that the standard handling leaves to the device. Each driver that attaches to
 it is put through its asynchronous calls, and when the controller is removed,
 everything must have been given back.
 
+`fuzz_hid_parse` also reads fields past their elements and their reports'
+ends, and parses its input again with one of the parse's allocations failing.
+
 `fuzz_ops` puts a controller with a hub, HID devices, and loopback devices
 through a sequence of operations that its input picks: plugging devices in
 and out of the root ports and the hub, suspending, waking, resetting, and

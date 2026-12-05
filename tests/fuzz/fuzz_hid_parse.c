@@ -25,7 +25,8 @@
 // POSSIBILITY OF SUCH DAMAGE.
 
 // The HID report descriptor parser, then its fields read from and written to a
-// report made of the same input.
+// report made of the same input, at their elements and past them, in reports
+// cut short, and the same parse with one of its allocations failing.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -38,18 +39,21 @@
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
-int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-    static uint8_t report[4096];
-    glue_reset();
-    struct tendril_hid_report_desc *rd = NULL;
-    if (tendril_hid_parse(data, size, &rd) != TENDRIL_OK) {
-        if (glue_outstanding() != 0) {
-            abort();
-        }
-        return 0;
+static void check_freed(void) {
+    if (glue_outstanding() != 0) {
+        fprintf(stderr, "fuzz_hid_parse: %zu allocations left\n", glue_outstanding());
+        abort();
     }
-    size_t n = size < sizeof(report) ? size : sizeof(report);
-    memcpy(report, data, n);
+}
+
+// The calls on each field, in a report of `n` bytes, and with the arguments
+// that `odd` picks, past the field's elements and its report's end.
+static void use_fields(
+    const struct tendril_hid_report_desc *rd,
+    uint8_t *report,
+    size_t n,
+    uint8_t odd
+) {
     for (size_t i = 0; i < rd->num_fields; i++) {
         const struct tendril_hid_field *f = &rd->fields[i];
         size_t bytes = tendril_hid_report_size(rd, f->type, f->report_id);
@@ -61,15 +65,46 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             (void)tendril_hid_field_usage(f, e);
             tendril_hid_field_set(f, report, bytes, e, v);
         }
+        size_t past = f->count + odd;
+        size_t cut = bytes * odd / 256;
+        int32_t v = tendril_hid_field_get(f, report, cut, past);
+        tendril_hid_field_set(f, report, cut, SIZE_MAX - odd, v);
+        (void)tendril_hid_field_usage(f, past);
+        (void)tendril_hid_array_usage(f, (int32_t)((uint32_t)odd * 0x01010101));
         size_t index = 0;
         uint32_t usage = tendril_hid_field_usage(f, 0);
         (void)tendril_hid_find(rd, f->type, usage, &index);
+        (void)tendril_hid_find(rd, (int)(odd % 4), usage + odd, NULL);
         (void)tendril_hid_array_usage(f, (int32_t)usage);
+        (void)tendril_hid_report_size(rd, (int)(odd % 4), (uint8_t)(f->report_id + odd));
     }
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    static uint8_t report[4096];
+    glue_reset();
+    struct tendril_hid_report_desc *rd = NULL;
+    if (tendril_hid_parse(data, size, &rd) != TENDRIL_OK) {
+        check_freed();
+        return 0;
+    }
+    size_t allocations = glue_allocations();
+    size_t n = size < sizeof(report) ? size : sizeof(report);
+    memcpy(report, data, n);
+    uint8_t odd = size != 0 ? data[size - 1] : 0;
+    use_fields(rd, report, n, odd);
     tendril_hid_free(rd);
-    if (glue_outstanding() != 0) {
-        fprintf(stderr, "fuzz_hid_parse: %zu allocations left\n", glue_outstanding());
+    check_freed();
+
+    // The same parse fails for want of memory, and gives everything back.
+    glue_fail_alloc(1 + odd % allocations);
+    rd = NULL;
+    int st = tendril_hid_parse(data, size, &rd);
+    glue_fail_alloc(0);
+    if (st != TENDRIL_ERR_NO_MEMORY) {
+        fprintf(stderr, "fuzz_hid_parse: an allocation failed, and the parse gave %d\n", st);
         abort();
     }
+    check_freed();
     return 0;
 }
