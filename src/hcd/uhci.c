@@ -1579,10 +1579,21 @@ static void fail_everything(struct tendril_hc *hc) {
     }
 }
 
-static void halt(struct tendril_hc *hc) {
+static bool halt(struct tendril_hc *hc) {
     reg_write16(hc, REG_USBCMD, 0);
     if (!tendril_hc_wait16(hc, REG_USBSTS, STS_HALTED, STS_HALTED, 2000)) {
         LOG_WARN("UHCI: controller did not halt");
+        return false;
+    }
+    return true;
+}
+
+// Stops the controller before its schedule is freed: one that does not halt is
+// reset, so that it reads none of that memory.
+static void stop_running(struct tendril_hc *hc) {
+    if (!halt(hc)) {
+        reg_write16(hc, REG_USBCMD, CMD_HCRESET);
+        (void)tendril_hc_wait16(hc, REG_USBCMD, CMD_HCRESET, 0, 10000);
     }
 }
 
@@ -1721,7 +1732,7 @@ static int uhci_start(struct tendril_hc *hc) {
         // datasheet 290562, 6.1.12).
         tendril_glue_pci_write16(hc->ctx, PCI_LEGSUP, LEGSUP_CLEAR);
     }
-    halt(hc);
+    (void)halt(hc);
     // The resets set the SOF timing back to its default, as does a loss of
     // power, losing the value firmware calibrated.
     if (!hc->sofmod_kept) {
@@ -1808,7 +1819,7 @@ static int uhci_start(struct tendril_hc *hc) {
 
     int st = tendril_roothub_init(hc, u->num_ports);
     if (st != TENDRIL_OK) {
-        halt(hc);
+        stop_running(hc);
         free_structures(hc);
         return st;
     }
@@ -1823,7 +1834,7 @@ static void uhci_stop(struct tendril_hc *hc) {
     }
     hc->dead = true;
     reg_write16(hc, REG_USBINTR, 0);
-    halt(hc);
+    stop_running(hc);
     tendril_timer_cancel(hc, &uhci_of(hc)->timer);
     tendril_timer_cancel(hc, &uhci_of(hc)->port_timer);
     fail_everything(hc);

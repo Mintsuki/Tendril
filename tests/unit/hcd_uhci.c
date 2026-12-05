@@ -308,7 +308,7 @@ static void start_failures(void) {
         CHECK(responds(device(1)));
     }
     stop();
-    CHECK(glue_warnings() >= 2);
+    CHECK(glue_warnings() >= 2 && !emu.running && emu.hc_resets == 2);
     // It is gone.
     setup(2);
     emu.gone = true;
