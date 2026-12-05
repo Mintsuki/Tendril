@@ -156,14 +156,30 @@ static bool hid_seeds(const char *dir) {
     return ok;
 }
 
+static int unanswered(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)model;
+    (void)setup;
+    (void)data;
+    (void)length;
+    (void)actual;
+    return TENDRIL_ERR_IO;
+}
+
+// A hub with a device on its port 2, which answers nothing, as no device does
+// behind the stream that replays the hub alone.
 static bool hub_seed(const char *dir) {
     static struct model_hub hub;
-    static struct model_hid kbd;
+    static struct model_loop absent;
     model_hub_init(&hub, 4, TENDRIL_SPEED_HIGH);
-    model_hid_init(
-        &kbd, model_hid_keyboard_desc, model_hid_keyboard_desc_size, 1, TENDRIL_SPEED_FULL
-    );
-    model_hub_plug(&hub, 2, &kbd.device);
+    model_loop_init(&absent, TENDRIL_SPEED_FULL);
+    absent.device.intercept = unanswered;
+    model_hub_plug(&hub, 2, &absent.device);
     return record(dir, "hub", &hub.device);
 }
 
