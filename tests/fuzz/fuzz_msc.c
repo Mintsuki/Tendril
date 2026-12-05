@@ -72,8 +72,8 @@ static uint16_t next16(struct input *in) {
 // Operations run from within callbacks, one inside another.
 #define MAX_DEPTH 2
 
-// What the units do from within the driver's callbacks: run the next
-// operation.
+// What the units do from within the driver's callbacks: run as many of the
+// next operations as the next byte says, up to 3.
 #define REACT_ATTACH 0x01
 #define REACT_REQUEST 0x02
 #define REACT_COMMAND 0x04
@@ -836,7 +836,9 @@ static void react(uint8_t when) {
         return;
     }
     depth++;
-    run_op();
+    for (size_t n = next(&script) % 4; n != 0; n--) {
+        run_op();
+    }
     depth--;
 }
 

@@ -380,6 +380,21 @@ static bool msc_fuzz_seeds(const char *dir) {
             dir, name, 0x04, (uint32_t)1 << q, NULL, 0, script, sizeof(script), 0, false
         );
     }
+    // As unit 0 of two attaches: transfers fail at once, then the command sent
+    // and, with an allocation failing, the device reset it ends in, so that
+    // unit 1's probe ends during the call.
+    static const uint8_t breaking[] = {
+        0, 255, 3, 18, 12, 0x18, 17, 1, 5, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255
+    };
+    static const uint8_t two_units[] = {
+        0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05, 0x80, 36, 18, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01
+    };
+    uint8_t in[64];
+    memcpy(in, two_units, sizeof(two_units));
+    in[sizeof(two_units)] = sizeof(breaking);
+    in[sizeof(two_units) + 1] = 0;
+    memcpy(in + sizeof(two_units) + 2, breaking, sizeof(breaking));
+    ok &= write_file(dir, "attach-in-call", in, sizeof(two_units) + 2 + sizeof(breaking));
     static const struct {
         const char *name;
         uint8_t device;
