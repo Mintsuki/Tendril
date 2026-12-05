@@ -51,6 +51,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <tendril/glue.h>
 #include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/emu_ohci.h>
@@ -106,6 +107,8 @@ struct gadget {
 struct slot {
     struct tendril_transfer xfer;
     struct tendril_iso_packet packets[ISO_PACKETS];
+    // Bytes of the buffer the caller mapped itself.
+    size_t mapped;
     bool busy;
 };
 
@@ -377,12 +380,42 @@ static struct tendril_endpoint *endpoint(struct tendril_device *dev, uint8_t pic
 
 // Transfers
 
+static void unmap_own(struct slot *s) {
+    if (s->mapped != 0) {
+        tendril_glue_dma_unmap(
+            NULL, s->xfer.buffer, s->mapped, TENDRIL_DMA_BIDIRECTIONAL, s->xfer.dma
+        );
+        s->mapped = 0;
+    }
+}
+
+// A buffer the caller mapped itself, where the glue maps it whole.
+static void map_own(struct slot *s) {
+    struct tendril_transfer *x = &s->xfer;
+    size_t length = x->length;
+    if (tendril_endpoint_type(x->endpoint) == TENDRIL_ENDPOINT_XFER_CONTROL) {
+        length = tendril_le16(x->setup.length);
+    }
+    x->dma = (uint64_t)(uintptr_t)x->buffer;
+    size_t got = 0;
+    if (length != 0) {
+        got = tendril_glue_dma_map(NULL, x->buffer, length, TENDRIL_DMA_BIDIRECTIONAL, &x->dma);
+        s->mapped = got < length ? got : length;
+    }
+    if (got >= length) {
+        x->flags |= TENDRIL_XFER_DMA;
+    } else {
+        unmap_own(s);
+    }
+}
+
 static void slot_done(struct tendril_transfer *xfer) {
     struct slot *s = xfer->context;
     if (!s->busy) {
         fail("a transfer completed twice");
     }
     s->busy = false;
+    unmap_own(s);
     if (tracing) {
         fprintf(
             stderr, "slot %zu: %s, %zu bytes\n",
@@ -525,10 +558,6 @@ static void submit(struct input *in) {
     tendril_transfer_init(&s->xfer, ep);
     s->xfer.buffer = buf + start;
     s->xfer.flags = flags & (TENDRIL_XFER_SHORT_NOT_OK | TENDRIL_XFER_ZERO_PACKET);
-    if ((flags & 0x04) != 0 && (flags & 0x08) == 0) {
-        s->xfer.flags |= TENDRIL_XFER_DMA;
-        s->xfer.dma = (uint64_t)(uintptr_t)s->xfer.buffer;
-    }
     static const uint32_t timeouts[] = { 0, 20, 100, 1000 };
     s->xfer.timeout_ms = timeouts[(flags >> 5) & 3];
     s->xfer.callback = slot_done;
@@ -566,10 +595,14 @@ static void submit(struct input *in) {
         // The buffer the controller writes shows what it wrote where.
         memset(buf + start, 0x5a, s->xfer.length < room ? s->xfer.length : room);
     }
+    if ((flags & 0x04) != 0 && (flags & 0x08) == 0) {
+        map_own(s);
+    }
     s->busy = true;
     int st = tendril_transfer_submit(&s->xfer);
     if (st != TENDRIL_OK) {
         s->busy = false;
+        unmap_own(s);
     }
     if (tracing) {
         fprintf(

@@ -42,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tendril/glue.h>
 #include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/emu_ehci.h>
@@ -119,6 +120,8 @@ struct slot {
     struct tendril_transfer xfer;
     struct tendril_iso_packet packets[PACKETS];
     uint8_t *memory;
+    // Bytes of the buffer the caller mapped itself.
+    size_t mapped;
     size_t want;
     bool pending;
 };
@@ -572,6 +575,15 @@ static struct tendril_endpoint *endpoint(struct tendril_device *d, uint8_t pick)
 
 // Transfers
 
+static void unmap(struct slot *s) {
+    if (s->mapped != 0) {
+        tendril_glue_dma_unmap(
+            NULL, s->xfer.buffer, s->mapped, TENDRIL_DMA_BIDIRECTIONAL, s->xfer.dma
+        );
+        s->mapped = 0;
+    }
+}
+
 static void transfer_done(struct tendril_transfer *xfer) {
     struct slot *s = xfer->context;
     if (!s->pending) {
@@ -599,6 +611,7 @@ static void transfer_done(struct tendril_transfer *xfer) {
         );
     }
     // The controller must be done with the memory, which goes at once.
+    unmap(s);
     free(s->memory);
     s->memory = NULL;
     s->pending = false;
@@ -679,8 +692,20 @@ static void submit(struct input *in) {
     xfer->buffer = s->memory + offset;
     xfer->length = length;
     if ((flags & 8) != 0 && type != TENDRIL_ENDPOINT_XFER_CONTROL) {
-        xfer->flags |= TENDRIL_XFER_DMA;
+        // A buffer the caller mapped itself, where the glue maps it whole.
         xfer->dma = (uint64_t)(uintptr_t)xfer->buffer;
+        size_t got = 0;
+        if (length != 0) {
+            got = tendril_glue_dma_map(
+                NULL, xfer->buffer, length, TENDRIL_DMA_BIDIRECTIONAL, &xfer->dma
+            );
+            s->mapped = got < length ? got : length;
+        }
+        if (got >= length) {
+            xfer->flags |= TENDRIL_XFER_DMA;
+        } else {
+            unmap(s);
+        }
     }
     s->want = length;
     s->pending = true;
@@ -693,6 +718,7 @@ static void submit(struct input *in) {
     }
     if (st != TENDRIL_OK) {
         s->pending = false;
+        unmap(s);
         free(s->memory);
         s->memory = NULL;
     }
