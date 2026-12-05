@@ -479,6 +479,13 @@ static void free_device(struct tendril_device *dev) {
         dev->held = next;
         dev->num_held = count;
     }
+    while (dev->held_eps != NULL) {
+        struct tendril_endpoint *next = dev->held_eps[0].held_next;
+        size_t count = dev->held_eps[0].held_count;
+        tendril_free(dev->held_eps, dev->num_held_eps * sizeof(struct tendril_endpoint));
+        dev->held_eps = next;
+        dev->num_held_eps = count;
+    }
     for (size_t i = 0; i < dev->num_configs; i++) {
         tendril_free(dev->configs[i], dev->config_sizes[i]);
     }
@@ -2350,6 +2357,9 @@ struct dev_op {
     struct tendril_endpoint *old_eps;
     size_t num_old_eps;
     size_t old_alt;
+    // A change the controller took failed, which may leave it holding the
+    // endpoints it was given.
+    bool unsure;
     size_t next_ep;
     struct tendril_endpoint *ep;
     // A reset: the streams `ep` had, which it is given again.
@@ -2520,10 +2530,24 @@ static void idle_release_calls(struct tendril_device *dev, int status) {
 #define ALT_CLEAR_HALT 3
 #define ALT_DROP 4
 
+// Endpoints the interface no longer has go, but where the controller may still
+// hold them, which then stay with the device until it is freed.
+static void alt_release(struct dev_op *op, struct tendril_endpoint *eps, size_t count) {
+    struct tendril_device *dev = op->dev;
+    if (!op->unsure || count == 0) {
+        tendril_free(eps, count * sizeof(struct tendril_endpoint));
+        return;
+    }
+    eps[0].held_next = dev->held_eps;
+    eps[0].held_count = dev->num_held_eps;
+    dev->held_eps = eps;
+    dev->num_held_eps = count;
+}
+
 static void alt_finish(struct dev_op *op, int status) {
     op->intf->changing = false;
-    tendril_free(op->new_eps, op->num_new_eps * sizeof(struct tendril_endpoint));
-    tendril_free(op->old_eps, op->num_old_eps * sizeof(struct tendril_endpoint));
+    alt_release(op, op->new_eps, op->num_new_eps);
+    alt_release(op, op->old_eps, op->num_old_eps);
     op_finish(op, status);
 }
 
@@ -2636,9 +2660,15 @@ static void alt_work(struct tendril_work *work) {
     struct tendril_device *dev = op->dev;
     int st = op->async.status;
 
+    // A change of the controller's that fails once taken, as its stop() fails
+    // what it has under way, may have been made in part.
+    if (st != TENDRIL_OK
+     && (op->step == ALT_CONFIGURE || op->step == ALT_RESTORE || op->step == ALT_DROP)) {
+        op->unsure = true;
+    }
     if (dev->gone) {
         // The interface keeps the endpoints the controller has open, which the
-        // device's teardown closes, and the others go.
+        // device's teardown closes, and the others are released.
         if (op->step == ALT_CONFIGURE && st == TENDRIL_OK) {
             op->old_alt = intf->cur_alt;
             alt_swap(op, op->alt);

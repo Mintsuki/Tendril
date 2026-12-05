@@ -89,8 +89,8 @@ struct fake {
     void *status_ctx;
     uint8_t next_address;
     uint16_t pci_command;
-    // The endpoints the controller has open, which it reads as it frees their
-    // device, as a controller driver does.
+    // The endpoints the controller has open, which it reads as it stops and as
+    // it frees their device, as a controller driver does.
     struct tendril_endpoint *held[MAX_HELD];
     size_t num_held;
 };
@@ -296,9 +296,27 @@ static void fail_all(struct tendril_hc *hc, int status) {
     }
 }
 
+static bool known_device(struct tendril_hc *hc, const struct tendril_device *dev) {
+    struct tendril_list *it;
+    LIST_FOR_EACH(it, &hc->devices) {
+        if (CONTAINER_OF(it, struct tendril_device, node) == dev) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Stopping, the controller reads the endpoints it holds, as a driver does,
+// each of a device not yet freed, and fails what it had under way, changes of
+// configuration it had already made among them: it keeps their endpoints until
+// it frees their devices.
 static void fake_stop(struct tendril_hc *hc) {
-    // A controller stopped frees its devices without reading their endpoints.
-    fake.num_held = 0;
+    for (size_t i = 0; i < fake.num_held; i++) {
+        if (!known_device(hc, fake.held[i]->dev)) {
+            fprintf(stderr, "fake_hc: an endpoint held of a device freed\n");
+            abort();
+        }
+    }
     fail_all(hc, TENDRIL_ERR_NO_DEVICE);
     for (size_t i = 0; i < fake.num_asyncs; i++) {
         tendril_async_complete(hc, fake.asyncs[i], TENDRIL_ERR_NO_DEVICE);
@@ -307,6 +325,10 @@ static void fake_stop(struct tendril_hc *hc) {
 }
 
 static void fake_destroy(struct tendril_hc *hc) {
+    if (fake.num_held != 0) {
+        fprintf(stderr, "fake_hc: endpoints held past their devices\n");
+        abort();
+    }
     hc->hcd = NULL;
 }
 

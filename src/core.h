@@ -399,6 +399,10 @@ struct tendril_endpoint {
     // once the transfers queued behind the halt are retired.
     bool clearing;
     struct tendril_work *halt_wait;
+    // For the first of an array of endpoints the device holds on to (see
+    // tendril_device's held_eps): the array held before it, and its length.
+    struct tendril_endpoint *held_next;
+    size_t held_count;
 };
 
 // Whether a transfer failing with `status` halts its pipe (USB 2.0 5.3.2): a
@@ -486,6 +490,10 @@ struct tendril_device {
     // still holds, until it frees the device.
     struct tendril_interface *held;
     size_t num_held;
+    // Endpoints of a change of setting that the controller took and then
+    // failed, which it may still hold, until it frees the device.
+    struct tendril_endpoint *held_eps;
+    size_t num_held_eps;
     struct tendril_endpoint ep0;
     struct tendril_endpoint_descriptor ep0_desc;
     struct tendril_hub *hub;

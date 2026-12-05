@@ -311,6 +311,30 @@ static void alt_gone(void) {
     }
 }
 
+// The controller is removed as it sets the new setting's endpoints up, or the
+// old one's again after SET_INTERFACE failed: its stop() fails the change it
+// had already made, and it still holds those endpoints as it frees the device.
+static void alt_stopped(void) {
+    for (size_t back = 0; back < 2; back++) {
+        struct tendril_hc *hc = start();
+        struct tendril_interface *intf = interface0(hc);
+        struct op op = { false, 0 };
+        if (intf == NULL) {
+            return;
+        }
+        struct model_rule *r = rule(&loop.device, INTF_OUT, TENDRIL_REQ_SET_INTERFACE, 1, 1, 0);
+        r->status = TENDRIL_ERR_STALL;
+        CHECK(tendril_interface_set_alt(intf, 1, op_done, &op) == TENDRIL_OK);
+        if (back != 0) {
+            CHECK(fake_hc_run_until(hc, rule_seen, r, 1000));
+        }
+        fake_hc_remove(hc);
+        CHECK(op.done && op.status == TENDRIL_ERR_NO_DEVICE);
+        model_rules_clear();
+        loop.device.intercept = NULL;
+    }
+}
+
 // The controller fails to drop the endpoints of a configuration that goes, at
 // once or later, as the configuration changes or as one that failed to be set
 // is undone: it still holds them as it frees the device, so they stay.
@@ -873,6 +897,7 @@ static const struct check_case cases[] = {
     { "alt_refusals", alt_refusals },
     { "alt_changing", alt_changing },
     { "alt_gone", alt_gone },
+    { "alt_stopped", alt_stopped },
     { "drop_refused", drop_refused },
     { "alt_restores", alt_restores },
     { "halts", halts },
