@@ -1086,9 +1086,6 @@ static void contact_value(
             flag = TENDRIL_HID_CONTACT_INVERT;
             break;
         }
-        default: {
-            break;
-        }
     }
     if (v != 0) {
         c->flags |= flag;
@@ -1393,10 +1390,8 @@ static void release_all(struct tendril_hid *hid) {
         digitiser_event(hid, hid->dig->held[hid->dig->num_held - 1], NULL, 0, 0);
     }
     while (hid->num_controls != 0) {
-        uint32_t usage = hid->controls[--hid->num_controls];
-        if (hid_callbacks->control != NULL) {
-            hid_callbacks->control(hid, usage, false);
-        }
+        // Only a control callback has controls held.
+        hid_callbacks->control(hid, hid->controls[--hid->num_controls], false);
     }
     hid->mouse_buttons = 0;
     if (hid->pointer.buttons != 0) {
@@ -1474,16 +1469,14 @@ static void deliver(struct tendril_hid *hid, uint8_t id, const uint8_t *data, si
 static void in_done(struct tendril_transfer *xfer) {
     struct tendril_hid *hid = xfer->context;
 
-    if (hid->stopped) {
-        return;
-    }
     switch (xfer->status) {
         case TENDRIL_OK: {
             hid->errors = 0;
             const uint8_t *data = hid->in_buf;
             size_t size = xfer->actual;
             uint8_t id = 0;
-            if (hid->rd->numbered && !hid->boot) {
+            // The boot protocol's report descriptors are not numbered.
+            if (hid->rd->numbered) {
                 // Reports with the reserved ID 0 (HID 1.11 6.2.2.7), or an ID
                 // that no input report of the descriptor has, are dropped
                 // (clean-room specification).
@@ -1514,14 +1507,14 @@ static void in_done(struct tendril_transfer *xfer) {
             return;
         }
     }
-    if (!hid->stopped && !hid->suspended) {
+    if (!hid->suspended) {
         in_submit(hid);
     }
 }
 
 static void retry_work(struct tendril_work *work) {
     struct tendril_hid *hid = CONTAINER_OF(work, struct tendril_hid, retry.work);
-    if (!hid->stopped && !hid->suspended) {
+    if (!hid->suspended) {
         in_submit(hid);
     }
 }
@@ -1791,15 +1784,11 @@ static void hid_ready(struct tendril_hid *hid) {
             return;
         }
     }
-    if (!hid->stopped) {
-        in_submit(hid);
-    }
+    in_submit(hid);
 }
 
 static void hid_fail(struct tendril_hid *hid, int st, const char *what) {
-    if (st != TENDRIL_ERR_NO_DEVICE) {
-        LOG_WARN("HID: %s failed: %s", what, tendril_status_str(st));
-    }
+    LOG_WARN("HID: %s failed: %s", what, tendril_status_str(st));
     hid->stopped = true;
 }
 
@@ -2017,7 +2006,7 @@ static void init_step(struct tendril_work *work) {
     struct tendril_hid *hid = CONTAINER_OF(work, struct tendril_hid, async.work);
     int st = hid->async.status;
 
-    if (hid->stopped || hid->dev->gone || st == TENDRIL_ERR_NO_DEVICE) {
+    if (hid->dev->gone || st == TENDRIL_ERR_NO_DEVICE) {
         hid->stopped = true;
         return;
     }
@@ -2105,9 +2094,6 @@ static void init_step(struct tendril_work *work) {
             tendril_free(hid->mode_buf, hid->mode_len);
             hid->mode_buf = NULL;
             next_mode(hid);
-            return;
-        }
-        default: {
             return;
         }
     }
@@ -2219,9 +2205,6 @@ static bool hid_probe(struct tendril_interface *intf) {
 static void hid_disconnect(struct tendril_interface *intf) {
     struct tendril_hid *hid = tendril_interface_data(intf);
     struct tendril_hc *hc = intf->dev->hc;
-    if (hid == NULL) {
-        return;
-    }
     bool attached = hid->step == STEP_RUNNING;
     hid->stopped = true;
     hc_lock(hc);
@@ -2241,13 +2224,13 @@ static void hid_disconnect(struct tendril_interface *intf) {
 
 static bool hid_busy(struct tendril_interface *intf) {
     struct tendril_hid *hid = tendril_interface_data(intf);
-    return hid != NULL && hid->step != STEP_RUNNING && !hid->stopped;
+    return hid->step != STEP_RUNNING && !hid->stopped;
 }
 
 static bool hid_suspend(struct tendril_interface *intf) {
     struct tendril_hid *hid = tendril_interface_data(intf);
     struct tendril_hc *hc = intf->dev->hc;
-    if (hid == NULL || hid->stopped) {
+    if (hid->stopped) {
         return true;
     }
     if (hid->step != STEP_RUNNING) {
@@ -2263,14 +2246,11 @@ static bool hid_suspend(struct tendril_interface *intf) {
 
 static void hid_resume(struct tendril_interface *intf) {
     struct tendril_hid *hid = tendril_interface_data(intf);
-    if (hid == NULL || !hid->suspended) {
+    if (!hid->suspended) {
         return;
     }
     hid->suspended = false;
     hid->errors = 0;
-    if (hid->stopped) {
-        return;
-    }
     // A suspend that failed after this hook leaves the input transfer in
     // flight, and its completion submits it again, as the attach callback's
     // caller and the input transfer's completion do once a callback of theirs
@@ -2544,9 +2524,6 @@ static void led_done(void *ctx, int status) {
         hid->led_dirty = true;
     }
     hid->led_busy = false;
-    if (hid->stopped) {
-        return;
-    }
     if (hid->suspended) {
         // The update is sent whole once the device resumes.
         hid->led_dirty = true;
@@ -2565,7 +2542,7 @@ static void led_done(void *ctx, int status) {
 // several.
 int tendril_hid_set_leds(struct tendril_hid *hid, uint8_t leds) {
     hid->leds = leds;
-    if (hid->rd == NULL || hid->stopped) {
+    if (hid->stopped) {
         return TENDRIL_ERR_NO_DEVICE;
     }
     if (hid->led_busy || hid->suspended) {
