@@ -1317,6 +1317,14 @@ static bool xhci_seeds(const char *dir) {
         0, 0, 0, 0xf0, 38, 2, 19, 0, 2, 40, 0, 0, 0, 0xf0, 57, 2, 19, 0, 2, 59, 0, 0, 0, 0xf0, 76,
         2, 19, 0, 2, 78, 0, 0, 0, 0xf0, 0, 0, 0, 0, 0, 0, 4, 10
     };
+    // A change of setting whose Configure Endpoint is slow, and meanwhile a
+    // transfer, a clear of a halt, a change of configuration, a reset, and
+    // another change of setting; then the device unplugged during its changes.
+    static const uint8_t change_overlap[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 12, 3, 0, 26, 0, 0xf4, 1,
+        9, 0, 1, 6, 0, 0, 4, 0, 0, 0, 2, 9, 0, 5, 0, 9, 64, 0, 9, 0, 2, 9, 0, 1, 4, 100, 12, 3, 0,
+        26, 0, 0xf4, 1, 9, 0, 1, 9, 64, 0, 4, 0, 1, 0, 4, 100
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1361,6 +1369,7 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "caps-proto-edge", caps_proto_edge, sizeof(caps_proto_edge));
     ok &= write_file(dir, "caps-psi-edge", caps_psi_edge, sizeof(caps_psi_edge));
     ok &= write_file(dir, "caps-psi-many", caps_psi_many, sizeof(caps_psi_many));
+    ok &= write_file(dir, "change-overlap", change_overlap, sizeof(change_overlap));
     return ok;
 }
 

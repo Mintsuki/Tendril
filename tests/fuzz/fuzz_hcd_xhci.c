@@ -108,8 +108,6 @@ struct xfer_slot {
 
 struct pending {
     bool busy;
-    // A change of configuration or alternate setting.
-    bool change;
     char text[64];
 };
 
@@ -132,12 +130,6 @@ struct world {
     struct xfer_slot xfers[SLOTS];
     struct pending pending[PENDING];
     struct hook hooks[HOOKS];
-    // A change of configuration or alternate setting is under way, which no
-    // other operation or transfer may overlap: the core lets two changes run
-    // on one interface at once, the second dropping endpoints that the first
-    // frees as it ends, and takes transfers and operations on the endpoints
-    // that a change frees.
-    bool changing;
     size_t streams;
     size_t start_fails;
     uint64_t ran_ms;
@@ -196,9 +188,6 @@ static void pending_done(void *ctx, int status) {
         fail("an operation completed with an unknown status");
     }
     p->busy = false;
-    if (p->change) {
-        w.changing = false;
-    }
 }
 
 static struct pending *pending_take(void) {
@@ -216,9 +205,6 @@ static struct pending *pending_take(void) {
 static void pending_started(struct pending *p, int st) {
     if (st != TENDRIL_OK) {
         p->busy = false;
-        if (p->change) {
-            w.changing = false;
-        }
     }
 }
 
@@ -552,7 +538,7 @@ static void start(struct xfer_slot *s, bool map) {
 static void submit(uint8_t arg) {
     struct tendril_device *dev = pick_device(arg);
     struct xfer_slot *s = free_slot(arg >> 4);
-    if (dev == NULL || s == NULL || w.changing) {
+    if (dev == NULL || s == NULL) {
         return;
     }
     bool map = describe(s, dev, false);
@@ -615,7 +601,7 @@ static void flood(void) {
             chosen[n++] = &w.xfers[i];
         }
     }
-    if (dev == NULL || n == 0 || w.changing) {
+    if (dev == NULL || n == 0) {
         return;
     }
     bool map = describe(chosen[0], dev, false);
@@ -641,7 +627,7 @@ static void cancel_flood(void) {
 static void big(void) {
     struct tendril_device *dev = pick_device(next8());
     struct xfer_slot *s = &w.xfers[BIG];
-    if (dev == NULL || s->busy || w.changing) {
+    if (dev == NULL || s->busy) {
         return;
     }
     bool map = describe(s, dev, true);
@@ -654,13 +640,10 @@ static void big(void) {
 
 static void device_op(uint8_t op, uint8_t arg) {
     struct tendril_device *dev = pick_device(arg);
-    bool change = op % 8 <= 1;
-    struct pending *p = dev == NULL || w.changing ? NULL : pending_take();
+    struct pending *p = dev == NULL ? NULL : pending_take();
     if (p == NULL) {
         return;
     }
-    p->change = change;
-    w.changing |= change;
     int st;
     switch (op % 8) {
         case 0: {
