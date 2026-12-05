@@ -880,9 +880,14 @@ with a single setting counts as success (USB 2.0, section 9.4.10).
 
 - **Returns** `TENDRIL_OK`; `TENDRIL_ERR_INVALID` if there is no such setting;
   `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`; `TENDRIL_ERR_NO_MEMORY`;
-  `TENDRIL_ERR_BUSY` if transfers are pending on the interface, a halt on one
-  of its endpoints is being cleared, or a configuration change, power
-  operation, or reset is under way; or an error from the controller.
+  `TENDRIL_ERR_BUSY` if transfers are pending on the interface, those waiting
+  for the device included, a halt on one of its endpoints is being cleared,
+  the device is still being enumerated, or a change of the interface's
+  setting, a configuration change, power operation, or reset is under way; or
+  an error from the controller.
+- While the change is under way, the interface's endpoints, the old setting's
+  and the new's, refuse transfers, clears of their halts, and streams with
+  `TENDRIL_ERR_BUSY`.
 - `done` receives the outcome, including errors from the controller such as
   `TENDRIL_ERR_BANDWIDTH`.
 - The interface's endpoint structures are replaced: look endpoints up again
@@ -921,8 +926,10 @@ behind the halt to complete with `TENDRIL_ERR_HALTED`.
 - **Returns** `TENDRIL_OK`, `TENDRIL_ERR_NO_DEVICE`, `TENDRIL_ERR_NO_MEMORY`,
   `TENDRIL_ERR_BUSY` while a clear of the endpoint's halt is under way, if
   transfers are queued on an endpoint that is not halted, outside a stream, as
-  its data toggle could not be reset under them, or while a configuration
-  change or reset is under way, or an error from submitting the request.
+  its data toggle could not be reset under them, while a configuration
+  change, a change of its interface's setting, or a reset is under way, or
+  while the device is still being enumerated, or an error from submitting the
+  request.
   `done` receives the outcome: `TENDRIL_ERR_RESET` where a reset of the device
   overtakes the clear, which then sends nothing, as the reset clears the halt.
 
@@ -936,8 +943,9 @@ to `*streams`. Only xHCI does streams.
   endpoint is not open, or one is given twice; `TENDRIL_ERR_UNSUPPORTED` if the
   controller has no streams, or the endpoints are not all bulk endpoints of one
   device with streams; `TENDRIL_ERR_NO_DEVICE`; `TENDRIL_ERR_SUSPENDED`;
-  `TENDRIL_ERR_BUSY` if a configuration change, power operation, or reset is
-  under way; `TENDRIL_ERR_NO_MEMORY`; or an error from the controller.
+  `TENDRIL_ERR_BUSY` if a configuration change, a change of an endpoint's
+  interface's setting, a power operation, or a reset is under way;
+  `TENDRIL_ERR_NO_MEMORY`; or an error from the controller.
 
 ## Transfers
 
@@ -968,8 +976,9 @@ The results are `status` and `actual`, the number of bytes transferred.
   a `dma` address the controller cannot reach, or an endpoint not open (not in
   the current alternate setting);
   `TENDRIL_ERR_BUSY` if this transfer is in flight already, or the device's
-  configuration is changing (a transfer submitted while the device is reset
-  waits for the reset instead); `TENDRIL_ERR_NO_DEVICE`;
+  configuration, or the setting of the endpoint's interface, is changing (a
+  transfer submitted while the device is reset waits for the reset instead);
+  `TENDRIL_ERR_NO_DEVICE`;
   `TENDRIL_ERR_SUSPENDED`, but for a device the idle policy suspended, which
   the transfer resumes and waits for;
   `TENDRIL_ERR_NO_MEMORY` if a bounce buffer could not be had; or an error from
