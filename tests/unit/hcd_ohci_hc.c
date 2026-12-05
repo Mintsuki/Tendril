@@ -372,11 +372,20 @@ static void system_sleep(void) {
         dev = tendril_hc_port_device(emu.hc, 1);
         CHECK(dev != NULL);
 
-        CHECK(tendril_hc_suspend(emu.hc, false) == TENDRIL_OK);
-        emu.control = (emu.control & ~EMU_OHCI_HCFS_MASK) | EMU_OHCI_HCFS_SUSPEND;
-        CHECK(tendril_hc_resume(emu.hc) == TENDRIL_OK);
-        CHECK(emu_ohci_settle(&emu, 10000));
-        CHECK(tendril_hc_port_device(emu.hc, 1) != NULL);
+        // Left suspended, or resuming, as a remote wakeup leaves it, it kept
+        // its state; running or in reset, though its HCCA reads back, it lost
+        // it.
+        static const uint32_t states[] = {
+            EMU_OHCI_HCFS_SUSPEND, EMU_OHCI_HCFS_RESUME, EMU_OHCI_HCFS_OPERATIONAL,
+            EMU_OHCI_HCFS_RESET
+        };
+        for (size_t i = 0; i < sizeof(states) / sizeof(uint32_t); i++) {
+            CHECK(tendril_hc_suspend(emu.hc, false) == TENDRIL_OK);
+            emu.control = (emu.control & ~EMU_OHCI_HCFS_MASK) | states[i];
+            CHECK(tendril_hc_resume(emu.hc) == TENDRIL_OK);
+            CHECK(emu_ohci_settle(&emu, 10000));
+            CHECK(tendril_hc_port_device(emu.hc, 1) != NULL);
+        }
 
         CHECK(tendril_hc_suspend(emu.hc, false) == TENDRIL_OK);
         emu.gone = true;

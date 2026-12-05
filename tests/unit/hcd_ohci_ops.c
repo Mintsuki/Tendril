@@ -26,17 +26,23 @@
 
 // The OHCI driver's operations called as the core never calls them: port
 // features it does not use, endpoints not open, a descriptor closed while a
-// cancel waits on it, a poll of a dead controller, and a second endpoint reset
-// while one waits. The driver is to take these as well.
+// cancel waits on it, a poll of a dead controller, buffers laid out as the
+// core never lays them out, and endpoint resets amid other work. The driver is
+// to take these as well.
+
+// For mmap()'s MAP_ANONYMOUS and MAP_32BIT.
+#define _GNU_SOURCE
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/mman.h>
 #include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/check.h>
 #include <host/emu_ohci.h>
 #include <host/glue.h>
+#include <host/model.h>
 #include <host/model_loop.h>
 #include <host/model_stream.h>
 
@@ -96,6 +102,21 @@ static bool waiter_finished(void *ctx) {
     return w->done;
 }
 
+// Memory below 4 GiB, where the tests lay segments out.
+#define LOW_SIZE ((size_t)0x10000)
+
+static uint8_t *low;
+
+static uint8_t *low_memory(void) {
+    if (low == NULL) {
+        void *p = mmap(
+            NULL, LOW_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0
+        );
+        low = p == MAP_FAILED ? NULL : p;
+    }
+    return low;
+}
+
 static bool xfer_finished(void *ctx) {
     return tendril_transfer_done(ctx);
 }
@@ -132,6 +153,23 @@ static void stop(void) {
     emu_ohci_remove(&emu);
     CHECK(emu.faults == 0);
     CHECK(emu.toggle_errors == 0);
+}
+
+// A device with an isochronous IN endpoint of 192 bytes, from the stream.
+static struct model_device *iso_model(void) {
+    static const uint8_t device[] = {
+        18, TENDRIL_DT_DEVICE, 0x10, 0x01, 0, 0, 0, 64, 0x34, 0x12, 0x00, 0x03, 0x00, 0x01, 0, 0,
+        0, 1
+    };
+    static const uint8_t config[] = {
+        9, TENDRIL_DT_CONFIGURATION, 25, 0, 1, 1, 0, 0xc0, 0,
+        9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_VENDOR, 0, 0, 0,
+        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 192, 0, 1
+    };
+    static uint8_t input[64];
+    size_t size = model_stream_head(input, sizeof(input), TENDRIL_SPEED_FULL, device, config);
+    model_stream_init(&stream, input, size);
+    return &stream.device;
 }
 
 static struct tendril_endpoint *endpoint(struct tendril_device *dev, int type, int dir) {
@@ -277,20 +315,8 @@ static void poll_dead(void) {
 // a bulk and of an isochronous transfer: the transfers end at once. The
 // controller is stopped first, as dead ones are.
 static void cancel_dead(void) {
-    static const uint8_t device[] = {
-        18, TENDRIL_DT_DEVICE, 0x10, 0x01, 0, 0, 0, 64, 0x34, 0x12, 0x00, 0x03, 0x00, 0x01, 0, 0,
-        0, 1
-    };
-    static const uint8_t config[] = {
-        9, TENDRIL_DT_CONFIGURATION, 25, 0, 1, 1, 0, 0xc0, 0,
-        9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_VENDOR, 0, 0, 0,
-        7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_ISOC, 192, 0, 1
-    };
-    static uint8_t input[64];
-    size_t size = model_stream_head(input, sizeof(input), TENDRIL_SPEED_FULL, device, config);
-    model_stream_init(&stream, input, size);
     struct tendril_device *dev = start(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, (uint32_t)3 << 17);
-    emu_ohci_plug(&emu, 2, &stream.device);
+    emu_ohci_plug(&emu, 2, iso_model());
     CHECK(emu_ohci_settle(&emu, 10000));
     struct tendril_device *iso_dev = tendril_hc_port_device(emu.hc, 2);
     if (dev != NULL && iso_dev != NULL) {
@@ -422,6 +448,159 @@ static void reset_twice(void) {
     stop();
 }
 
+// Submits `xfer` on its own, its buffer in the segments given: what the driver
+// answers.
+static int submit_segments(
+    struct tendril_transfer *xfer,
+    struct tendril_dma_segment *segs,
+    size_t count
+) {
+    xfer->internal.segments = segs;
+    xfer->internal.num_segments = count;
+    hc_lock(emu.hc);
+    int st = tendril_ohci_ops.submit(emu.hc, xfer);
+    hc_unlock(emu.hc);
+    return st;
+}
+
+// Segments that the core, whose segments after the first start a page and
+// those before the last end one, never gives: an empty one, too few bytes, one
+// ending inside a page with more to come, and one not starting a page after
+// one that ends one. A TD cannot describe them, so the driver asks for a
+// bounce, of a bulk, a control, and an isochronous transfer alike.
+static void segments_never_given(void) {
+    uint8_t *mem = low_memory();
+    struct tendril_device *dev = start(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, (uint32_t)3 << 17);
+    emu_ohci_plug(&emu, 2, iso_model());
+    CHECK(emu_ohci_settle(&emu, 10000));
+    struct tendril_device *iso_dev = tendril_hc_port_device(emu.hc, 2);
+    if (mem != NULL && dev != NULL && iso_dev != NULL) {
+        uint64_t base = (uint64_t)(uintptr_t)mem;
+        struct tendril_dma_segment none[] = {
+            { base, 0 }
+        };
+        struct tendril_dma_segment short_first[] = {
+            { base, 0 }, { base + 0x100, 16 }, { base + 0x2000, 48 }
+        };
+        struct tendril_dma_segment unaligned[] = {
+            { base + 0xff0, 16 }, { base + 0x2100, 48 }
+        };
+
+        struct tendril_dma_segment *layouts[] = { none, short_first, unaligned };
+        size_t counts[] = { 1, 3, 2 };
+        struct tendril_endpoint *in = endpoint(dev, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        size_t before = glue_outstanding();
+        struct tendril_transfer xfer;
+        for (size_t i = 0; i < sizeof(counts) / sizeof(size_t); i++) {
+            tendril_transfer_init(&xfer, in);
+            xfer.length = 64;
+            CHECK(submit_segments(&xfer, layouts[i], counts[i]) == TENDRIL_ERR_BOUNCE);
+            tendril_transfer_init(&xfer, tendril_device_ep0(dev));
+            xfer.setup.request_type = TENDRIL_DIR_IN | TENDRIL_TYPE_VENDOR;
+            xfer.setup.length = tendril_le16(64);
+            xfer.length = 64;
+            CHECK(submit_segments(&xfer, layouts[i], counts[i]) == TENDRIL_ERR_BOUNCE);
+        }
+        static struct tendril_iso_packet packet = { 64, 0, 0 };
+        int isoc = TENDRIL_ENDPOINT_XFER_ISOC;
+        tendril_transfer_init(&xfer, endpoint(iso_dev, isoc, TENDRIL_DIR_IN));
+        xfer.length = 64;
+        xfer.num_iso_packets = 1;
+        xfer.iso_packets = &packet;
+        xfer.flags = TENDRIL_XFER_ISO_ASAP;
+        CHECK(submit_segments(&xfer, short_first + 1, 2) == TENDRIL_ERR_BOUNCE);
+        CHECK(submit_segments(&xfer, unaligned, 2) == TENDRIL_ERR_BOUNCE);
+        CHECK(glue_outstanding() == before);
+        // The endpoint still works.
+        static uint8_t data[64];
+        tendril_transfer_init(&xfer, endpoint(dev, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT));
+        xfer.buffer = data;
+        xfer.length = sizeof(data);
+        CHECK(tendril_transfer_submit(&xfer) == TENDRIL_OK);
+        CHECK(emu_ohci_run_until(&emu, xfer_finished, &xfer, 1000));
+        CHECK(xfer.status == TENDRIL_OK);
+    }
+    stop();
+}
+
+// Resets of a toggle amid other work, which the core never makes: a transfer
+// queued while one waits for its frames runs with the toggle it had, one on a
+// descriptor already waiting for a cancel waits with it, one of a controller
+// taken for dead needs no frames, and one closed before its frames passed
+// finishes with the close.
+static void resets_amid_work(void) {
+    struct tendril_device *dev = start(2 | EMU_OHCI_PSM | EMU_OHCI_OCPM, (uint32_t)3 << 17);
+    if (dev != NULL) {
+        struct tendril_hc *hc = emu.hc;
+        struct tendril_endpoint *in = endpoint(dev, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_IN);
+        struct tendril_endpoint *out = endpoint(dev, TENDRIL_ENDPOINT_XFER_BULK, TENDRIL_DIR_OUT);
+        struct tendril_endpoint *intr = endpoint(dev, TENDRIL_ENDPOINT_XFER_INT, TENDRIL_DIR_IN);
+        static struct waiter reset;
+        static struct waiter closed;
+        static uint8_t bufs[2][64];
+        struct tendril_transfer xfers[2];
+
+        // Data goes out first, for the IN transfer queued meanwhile.
+        tendril_transfer_init(&xfers[0], out);
+        xfers[0].buffer = bufs[0];
+        xfers[0].length = sizeof(bufs[0]);
+        CHECK(tendril_transfer_submit(&xfers[0]) == TENDRIL_OK);
+        CHECK(emu_ohci_run_until(&emu, xfer_finished, &xfers[0], 1000));
+        waiter_init(&reset);
+        hc_lock(hc);
+        CHECK(tendril_ohci_ops.endpoint_reset(hc, in, &reset.async) == TENDRIL_OK);
+        hc_unlock(hc);
+        tendril_transfer_init(&xfers[1], in);
+        xfers[1].buffer = bufs[1];
+        xfers[1].length = sizeof(bufs[1]);
+        CHECK(tendril_transfer_submit(&xfers[1]) == TENDRIL_OK);
+        CHECK(emu_ohci_run_until(&emu, waiter_finished, &reset, 1000));
+        CHECK(emu_ohci_run_until(&emu, xfer_finished, &xfers[1], 1000));
+        CHECK(xfers[1].status == TENDRIL_OK && xfers[1].actual == sizeof(bufs[1]));
+
+        // A halt retires the transfer a cancel waits on, which leaves the
+        // descriptor waiting with nothing queued.
+        uint8_t address = tendril_device_address(dev);
+        emu_ohci_inject(&emu, address, 1, EMU_OHCI_CC_STALL, 0, 1);
+        for (size_t i = 0; i < 2; i++) {
+            tendril_transfer_init(&xfers[i], in);
+            xfers[i].buffer = bufs[i];
+            xfers[i].length = sizeof(bufs[i]);
+            CHECK(tendril_transfer_submit(&xfers[i]) == TENDRIL_OK);
+        }
+        emu_ohci_advance(&emu, 2);
+        tendril_transfer_cancel(&xfers[1]);
+        (void)tendril_hc_poll(hc);
+        CHECK(xfers[0].status == TENDRIL_ERR_STALL && xfers[1].status == TENDRIL_ERR_CANCELLED);
+        waiter_init(&reset);
+        hc_lock(hc);
+        CHECK(tendril_ohci_ops.endpoint_reset(hc, in, &reset.async) == TENDRIL_OK);
+        hc_unlock(hc);
+        CHECK(emu_ohci_run_until(&emu, waiter_finished, &reset, 1000));
+        struct op op = { false, 0 };
+        CHECK(tendril_endpoint_clear_halt(in, op_done, &op) == TENDRIL_OK);
+        CHECK(emu_ohci_run_until(&emu, op_finished, &op, 1000) && op.status == TENDRIL_OK);
+
+        waiter_init(&reset);
+        hc_lock(hc);
+        hc->dead = true;
+        CHECK(tendril_ohci_ops.endpoint_reset(hc, out, &reset.async) == TENDRIL_OK);
+        hc->dead = false;
+        hc_unlock(hc);
+        CHECK(emu_ohci_run_until(&emu, waiter_finished, &reset, 1000));
+
+        waiter_init(&reset);
+        waiter_init(&closed);
+        hc_lock(hc);
+        CHECK(tendril_ohci_ops.endpoint_reset(hc, intr, &reset.async) == TENDRIL_OK);
+        CHECK(tendril_ohci_ops.configure(hc, dev, &intr, 1, NULL, 0, &closed.async) == TENDRIL_OK);
+        hc_unlock(hc);
+        CHECK(emu_ohci_run_until(&emu, waiter_finished, &closed, 1000));
+        CHECK(reset.done && reset.async.status == TENDRIL_OK);
+    }
+    stop();
+}
+
 static const struct check_case cases[] = {
     { "port_features", port_features },
     { "endpoints_not_open", endpoints_not_open },
@@ -430,7 +609,9 @@ static const struct check_case cases[] = {
     { "cancel_dead", cancel_dead },
     { "poll_while_dead", poll_while_dead },
     { "low_speed_iso", low_speed_iso },
-    { "reset_twice", reset_twice }
+    { "reset_twice", reset_twice },
+    { "segments_never_given", segments_never_given },
+    { "resets_amid_work", resets_amid_work }
 };
 
 int main(int argc, char **argv) {
