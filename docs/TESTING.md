@@ -32,8 +32,8 @@ AddressSanitizer and UndefinedBehaviorSanitizer, and `msan`, with
 MemorySanitizer. Any finding stops the test that made it. `VARIANT=<name>` with
 `units`, `run-units`, `fuzzers`, or `replayers` builds or runs one variant,
 also `cov` and `fuzz`, the builds `make coverage` and `make fuzz` use.
-`RUN=<command>` runs every test and fuzzer under a command, such as
-`taskset -c 0-7` to keep them on some cores.
+`taskset -c 0-7 make -j8 check` keeps every build and test on cores 0 to 7, as
+each process inherits make's affinity.
 
 A unit test runs its cases one after another, or those named on its command
 line, as `build/asan-ubsan-clang/bin/core suspend halt`. Two environment

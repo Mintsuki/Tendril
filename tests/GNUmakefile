@@ -10,8 +10,7 @@
 #   make -jN coverage line coverage of src/ from the tests and the corpora
 #
 # VARIANT=<name> with `units`, `run-units`, `fuzzers`, or `replayers` builds
-# or runs one variant. RUN=<command> runs every test and fuzzer under a
-# command, such as `taskset -c 0-7`.
+# or runs one variant.
 
 # Nuke built-in rules.
 .SUFFIXES:
@@ -30,10 +29,6 @@ VARIANT := asan-ubsan-clang
 
 # User controllable time each fuzzer runs for, in seconds.
 FUZZ_SECONDS := 60
-
-# User controllable command that every test and fuzzer runs under. None by
-# default.
-RUN :=
 
 # User controllable C flags, C preprocessor flags, and linker flags, which come
 # after the variant's. None by default.
@@ -64,7 +59,7 @@ override PARALLELISM = $(or $(call JOBS_IN,'$(call SHESCAPE,$(MAKEFLAGS))'),$(ca
 # Runs replayer $(1) over the seeds and the corpus of fuzzer $(2), in the
 # environment $(3), the inputs split over as many processes as make has jobs.
 override REPLAY = find $(BUILD)/seeds/$(2) $(BUILD)/corpus/$(2) -type f 2>/dev/null \
-    | $(3) xargs -P $(PARALLELISM) -n 100 $(RUN) $(1) >/dev/null
+    | $(3) xargs -P $(PARALLELISM) -n 100 $(1) >/dev/null
 
 # Internal compiler and flags of each variant, and the environment its unit
 # tests run in.
@@ -206,7 +201,7 @@ replayers: $(addprefix $(OUT)/replay/,$(FUZZERS))
 seeds:
 	$(MAKE) VARIANT=asan-ubsan-clang $(BUILD)/asan-ubsan-clang/seeds
 	mkdir -p $(addprefix $(BUILD)/seeds/,$(FUZZERS))
-	$(RUN) $(BUILD)/asan-ubsan-clang/seeds $(BUILD)/seeds
+	$(BUILD)/asan-ubsan-clang/seeds $(BUILD)/seeds
 
 # Runs every unit test of a variant, as many at once as make has jobs, and
 # fails if any of them did. Each keeps its output in $(OUT)/logs/ and prints
@@ -228,7 +223,7 @@ run-units: $(addprefix run-unit-,$(UNITS))
 $(addprefix run-unit-,$(UNITS)): run-unit-%: $(OUT)/bin/%
 	@mkdir -p $(OUT)/logs; \
 	rm -f $(OUT)/logs/$*.failed; \
-	if $(UNIT_ENV) $(RUN) $< > $(OUT)/logs/$*.log 2>&1; then \
+	if $(UNIT_ENV) $< > $(OUT)/logs/$*.log 2>&1; then \
 		echo "PASS $(VARIANT) $*"; \
 	else \
 		touch $(OUT)/logs/$*.failed; \
@@ -254,7 +249,7 @@ fuzz: seeds
 		else \
 			procs=; \
 		fi; \
-		(cd $(BUILD)/fuzz-logs/$$f && $(RUN) '$(call SHESCAPE,$(CURDIR))/$(BUILD)/fuzz/fuzz/bin/'$$f \
+		(cd $(BUILD)/fuzz-logs/$$f && '$(call SHESCAPE,$(CURDIR))/$(BUILD)/fuzz/fuzz/bin/'$$f \
 			$$procs -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
 			-artifact_prefix='$(call SHESCAPE,$(CURDIR))/$(BUILD)/crash-'$$f- \
 			'$(call SHESCAPE,$(CURDIR))/$(BUILD)/corpus/'$$f '$(call SHESCAPE,$(CURDIR))/$(BUILD)/seeds/'$$f) \
