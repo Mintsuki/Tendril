@@ -1125,6 +1125,29 @@ static void order_at_unbind(void) {
     finish(hc, &m);
 }
 
+// A configuration change cancels a command, whose reset recovery it refuses,
+// and the device reset that follows, which waits to be tried again until the
+// driver is unbound: the next unit's command, which then starts, meets the
+// same refusals, and its device reset, refused too, is not tried again.
+static void reset_at_unbind(void) {
+    struct model_msc m;
+    struct io ios[2];
+    model_msc_init(&m, MODEL_MSC_BBB, TENDRIL_SPEED_HIGH);
+    model_msc_lun(&m, 1, 0x00, 512, 64);
+    struct tendril_hc *hc = start(&m);
+    CHECK(seen.attaches == 2);
+    size_t port_resets = m.port_resets;
+    CHECK(submit(seen.luns[1], &ios[0], TENDRIL_MSC_READ, 0, 4, buf) == TENDRIL_OK);
+    CHECK(submit(seen.luns[0], &ios[1], TENDRIL_MSC_READ, 0, 4, data) == TENDRIL_OK);
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    CHECK(tendril_device_set_configuration(dev, 1, NULL, NULL) == TENDRIL_OK);
+    fake_hc_run(hc, 1000);
+    CHECK(ios[0].done && ios[0].req.status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(ios[1].done && ios[1].req.status == TENDRIL_ERR_NO_DEVICE);
+    CHECK(seen.detaches == 2 && seen.attaches == 4 && m.port_resets == port_resets);
+    finish(hc, &m);
+}
+
 // Failed commands of requests: retried, and given up on.
 static void request_retries(void) {
     struct model_msc m;
@@ -3859,6 +3882,7 @@ static const struct check_case cases[] = {
     { "capacity_retries", capacity_retries },
     { "request_order", request_order },
     { "order_at_unbind", order_at_unbind },
+    { "reset_at_unbind", reset_at_unbind },
     { "request_retries", request_retries },
     { "request_not_ready", request_not_ready },
     { "medium_changes", medium_changes },
