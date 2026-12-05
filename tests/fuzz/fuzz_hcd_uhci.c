@@ -760,6 +760,11 @@ static void setup(struct input *in) {
     emu.quirks = (flags & 0x08) != 0 ? TENDRIL_HC_QUIRK_NO_HANDOFF : 0;
     emu.quirks |= (flags & 0x10) != 0 ? TENDRIL_HC_QUIRK_NO_PORT_DISABLE : 0;
     emu.never_halt = (flags & 0x20) != 0;
+    // The bus addresses the glue gives (see glue_iommu()).
+    static const int iommus[] = {
+        GLUE_IOMMU_LOW, GLUE_IOMMU_MIXED, GLUE_IOMMU_HIGH, GLUE_IOMMU_OFF
+    };
+    glue_iommu(iommus[flags >> 6]);
     // Fewer ports than the bit that always reads one counts.
     if ((ports & 0x08) != 0) {
         emu.num_ports = (size_t)(ports >> 4) % (EMU_UHCI_PORTS + 1);

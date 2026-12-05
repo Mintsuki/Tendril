@@ -1153,6 +1153,11 @@ static void hardware(struct input *in, struct tendril_hc_config *config) {
         interval += (uint32_t)(fi & 15) - 8;
     }
     emu->boot_fm_interval = interval | (uint32_t)(fi & 0x2000) << 18;
+    // The bus addresses the glue gives (see glue_iommu()).
+    static const int iommus[] = {
+        GLUE_IOMMU_LOW, GLUE_IOMMU_MIXED, GLUE_IOMMU_HIGH, GLUE_IOMMU_OFF
+    };
+    glue_iommu(iommus[(fi >> 10) & 3]);
     emu->boot_powered = (flags & 0x10) != 0;
     emu->nps_reads_off = (flags & 0x20) != 0;
     emu->hcr_stuck = (flags & 0x40) != 0 && (flags & 0x08) != 0;

@@ -998,8 +998,7 @@ static void glue_op(struct input *in) {
         }
         case 3: {
             // Mappings cut at page boundaries, which the controller takes,
-            // where others are bounced. None is moved from where the memory
-            // is, as the emulator reaches memory by its bus address.
+            // where others are bounced.
             glue_map_split(4096 * (1 + (size_t)arg % 4));
             break;
         }
@@ -1167,6 +1166,11 @@ static void set_up(struct input *in) {
     if ((head[9] & 2) != 0) {
         emu.pci[0x4b] |= 0x20;
     }
+    // The bus addresses the glue gives (see glue_iommu()).
+    static const int iommus[] = {
+        GLUE_IOMMU_MIXED, GLUE_IOMMU_LOW, GLUE_IOMMU_HIGH, GLUE_IOMMU_OFF
+    };
+    glue_iommu(iommus[(head[9] >> 5) & 3]);
     // The legacy support capability where the head puts it, with the extended
     // capabilities pointer leading there or elsewhere.
     if (head[10] != 0) {
