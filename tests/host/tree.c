@@ -1129,6 +1129,51 @@ static struct model_hid seed_keyboard;
 static struct model_loop seed_loops[4];
 static struct model_msc seed_disk;
 
+// A SuperSpeed configuration whose bulk endpoints have 16 streams each.
+static const uint8_t stream_config[] = {
+    9, TENDRIL_DT_CONFIGURATION, 44, 0, 1, 1, 0, 0x80, 50,
+    9, TENDRIL_DT_INTERFACE, 0, 0, 2, TENDRIL_CLASS_VENDOR, 0, 0, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x81, TENDRIL_ENDPOINT_XFER_BULK, 0x00, 0x04, 0,
+    6, TENDRIL_DT_SS_ENDPOINT_COMPANION, 0, 4, 0, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x02, TENDRIL_ENDPOINT_XFER_BULK, 0x00, 0x04, 0,
+    6, TENDRIL_DT_SS_ENDPOINT_COMPANION, 0, 4, 0, 0
+};
+
+static const uint8_t *const stream_configs[] = { stream_config };
+
+// The label printer that a request on its HID interface switches to its other
+// mode, which takes any output.
+static const uint8_t dymo_device[] = {
+    18, TENDRIL_DT_DEVICE, 0x00, 0x02, 0, 0, 0, 64, 0x22, 0x09, 0x01, 0x10, 0x00, 0x01, 0, 0,
+    0, 1
+};
+static const uint8_t dymo_config[] = {
+    9, TENDRIL_DT_CONFIGURATION, 25, 0, 1, 1, 0, 0x80, 50,
+    9, TENDRIL_DT_INTERFACE, 0, 0, 1, TENDRIL_CLASS_HID, 0, 0, 0,
+    7, TENDRIL_DT_ENDPOINT, 0x01, TENDRIL_ENDPOINT_XFER_INT, 8, 0, 4
+};
+
+static const uint8_t *const dymo_configs[] = { dymo_config };
+static struct model_device seed_dymo;
+
+static int dymo_transfer(
+    struct model_device *model,
+    uint8_t address,
+    uint16_t stream,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)model;
+    (void)address;
+    (void)stream;
+    (void)data;
+    *actual = length;
+    return TENDRIL_OK;
+}
+
+static const struct model_ops dymo_ops = { NULL, dymo_transfer, NULL };
+
 bool tree_seeds(
     bool (*write)(void *ctx, const char *name, const uint8_t *data, size_t size),
     void *ctx
@@ -1178,13 +1223,18 @@ bool tree_seeds(
         0, 0, 0, 0, 0, 0, 0, 0, 0, 4,
         OP_PLUG, ROOT, OP_RUN, 250, OP_PLUG, BEHIND(0, 1), OP_RUN, 250, OP_PLUG, ROOT,
         OP_RUN, 250, OP_LOOK, 2, 0, 1, 0, OP_CONFIGURE, 2, 2, OP_RUN, 50,
-        OP_SUSPEND, 2, 1, OP_RUN, 50, OP_RESUME, 2, OP_RUN, 100, OP_RESET, 2, OP_RUN, 250,
-        OP_UNPLUG, 0, OP_RUN, 100, OP_END
+        OP_SUSPEND, 2, 1, OP_RUN, 50, OP_RESUME, 2, OP_RUN, 100,
+        OP_STREAMS, 2, 0x00, 2, 8, 0, OP_RUN, 50,
+        OP_SUBMIT, 2, 0x10, 0x20, 0, 2, 100, 3, 0, 0, 0, 0, 0, 0, 0, 0, OP_RUN, 50,
+        OP_RESET, 2, OP_RUN, 250, OP_UNPLUG, 0, OP_RUN, 100, OP_END
     };
     model_hub_init(&seed_ss_hub, 4, TENDRIL_SPEED_SUPER);
     model_loop_init(&seed_loops[1], TENDRIL_SPEED_SUPER);
     seed_loops[1].device_desc[3] = 0x03;
     seed_loops[1].device_desc[7] = 9;
+    seed_loops[1].device_desc[17] = 1;
+    seed_loops[1].device.configs = stream_configs;
+    seed_loops[1].device.num_configs = 1;
     seed_loops[1].device.bos = seed_bos;
     model_loop_init(&seed_loops[2], TENDRIL_SPEED_HIGH);
     seed_loops[2].device_desc[2] = 0x10;
@@ -1197,13 +1247,15 @@ bool tree_seeds(
     // Devices of the quirk tables behind a hub that a quirk has bus-powered,
     // on a controller that a quirk keeps from streams: one whose second
     // configuration is chosen, one whose strings are byte-swapped, one whose
-    // strings are not read, and a label printer switched to its other mode.
+    // strings are not read, and a keyboard, then in its place a label printer
+    // switched to its other mode.
     static const uint8_t quirk_script[] = {
         // A PCI controller, 1b21:1042.
         1, 0x21, 0x1b, 0x42, 0x10, 1, 0, 0, 0, 0,
         OP_PLUG, ROOT, OP_RUN, 250, OP_PLUG, BEHIND(0, 1), OP_PLUG, BEHIND(0, 2),
         OP_PLUG, BEHIND(0, 3), OP_PLUG, BEHIND(0, 4), OP_RUN, 250, OP_RUN, 250,
-        OP_STRING, 2, 1, 128, OP_STREAMS, 1, 0, 1, 4, 0, OP_RUN, 50, OP_END
+        OP_STRING, 2, 1, 128, OP_STREAMS, 1, 0, 1, 4, 0, OP_RUN, 50, OP_UNPLUG, 4,
+        OP_RUN, 100, OP_PLUG, BEHIND(0, 4), OP_RUN, 250, OP_END
     };
     model_hub_init(&seed_hub, 4, TENDRIL_SPEED_HIGH);
     set_ids(seed_hub.device_desc, 0x0711, 0x0100, 0x0102);
@@ -1217,12 +1269,17 @@ bool tree_seeds(
         &seed_keyboard, model_hid_keyboard_desc, model_hid_keyboard_desc_size, 1,
         TENDRIL_SPEED_FULL
     );
-    set_ids(seed_keyboard.device_desc, 0x0922, 0x1001, 0x0100);
+    memset(&seed_dymo, 0, sizeof(struct model_device));
+    seed_dymo.ops = &dymo_ops;
+    seed_dymo.speed = TENDRIL_SPEED_FULL;
+    seed_dymo.device = dymo_device;
+    seed_dymo.configs = dymo_configs;
+    seed_dymo.num_configs = 1;
     struct model_device *quirk_models[] = {
         &seed_hub.device, &seed_loops[0].device, &seed_loops[1].device, &seed_loops[2].device,
-        &seed_keyboard.device
+        &seed_keyboard.device, &seed_dymo
     };
-    ok &= seed(write, ctx, "quirks", quirk_script, sizeof(quirk_script), quirk_models, 5);
+    ok &= seed(write, ctx, "quirks", quirk_script, sizeof(quirk_script), quirk_models, 6);
 
     // A disk behind a hub, through a system sleep, the idle policy, and a
     // controller that fails and is started again.
