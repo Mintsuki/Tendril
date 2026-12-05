@@ -532,11 +532,60 @@ static void idle_calls(void) {
     fake_hc_remove(hc);
 }
 
+// An over-current takes the device away as its suspend is about to reach its
+// port, busy reading the change: the port's request is answered as the device
+// goes, though the port waits out the over-current.
+static struct tendril_hc *oc_hc;
+
+static int over_current_on_arming(
+    struct model_device *model,
+    const struct model_setup *setup,
+    uint8_t *data,
+    size_t length,
+    size_t *actual
+) {
+    (void)model;
+    (void)data;
+    (void)length;
+    (void)actual;
+    if (setup->request == TENDRIL_REQ_SET_FEATURE
+     && setup->value == TENDRIL_FEATURE_DEVICE_REMOTE_WAKEUP) {
+        struct fake_hc_port *p = fake_hc_port(1);
+        p->over_current = true;
+        p->off = true;
+        p->enabled = false;
+        p->change |= TENDRIL_PORT_STAT_C_OVER_CURRENT;
+        // From within the controller's poll, which holds the lock.
+        tendril_roothub_changed(oc_hc, 1);
+    }
+    return MODEL_PASS;
+}
+
+static void suspend_over_current(void) {
+    struct tendril_hc *hc = start();
+    struct tendril_device *dev = tendril_hc_port_device(hc, 1);
+    if (dev != NULL) {
+        struct op op = { false, 0 };
+        oc_hc = hc;
+        loop.device.intercept = over_current_on_arming;
+        int st = tendril_device_suspend(dev, true, op_done, &op);
+        CHECK(finish(hc, &op, st) == TENDRIL_ERR_NO_DEVICE);
+        loop.device.intercept = NULL;
+        fake_hc_port(1)->over_current = false;
+        fake_hc_port(1)->change |= TENDRIL_PORT_STAT_C_OVER_CURRENT;
+        fake_hc_changed(hc, 1);
+        fake_hc_run(hc, 2000);
+        CHECK(fake_hc_settle(hc, 5000) && tendril_hc_port_device(hc, 1) != NULL);
+    }
+    fake_hc_remove(hc);
+}
+
 static const struct check_case cases[] = {
     { "suspend_refusals", suspend_refusals },
     { "driver_refusals", driver_refusals },
     { "suspend_steps", suspend_steps },
     { "hub_wakeup", hub_wakeup },
+    { "suspend_over_current", suspend_over_current },
     { "idle_candidates", idle_candidates },
     { "idle_races", idle_races },
     { "idle_failures", idle_failures },

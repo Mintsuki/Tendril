@@ -607,6 +607,10 @@ static void evaluate(struct tendril_port *port) {
         if (port->device != NULL) {
             disconnect_device(port);
         }
+        // The device layer's request goes with the device, as the port is not
+        // idle again for as long as the over-current lasts.
+        port->pm_request = PORT_PM_NONE;
+        pm_complete(port, TENDRIL_ERR_NO_DEVICE);
         port->attempts = 0;
         port->restarts = 0;
         port->config_failed = false;
