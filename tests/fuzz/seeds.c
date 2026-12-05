@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <tendril/serial.h>
+#include <tendril/spec.h>
 #include <tendril/tendril.h>
 #include <host/comm_script.h>
 #include <host/exercise.h>
@@ -561,23 +562,26 @@ static bool ohci_seeds(const char *dir) {
     return ok;
 }
 
-// An input for fuzz_hcd_uhci: its head, the count of its operations of six
-// bytes each, then a device for the stream, if any.
+// An input for fuzz_hcd_uhci: its head, for a controller of `ports` ports, the
+// count of its operations of six bytes each, then a device for the stream, if
+// any.
 static bool uhci_seed(
     const char *dir,
     const char *name,
+    size_t ports,
     const uint8_t *ops,
     size_t size,
     const uint8_t *device,
     size_t device_size
 ) {
-    // On PCI, interrupts taken, two ports, LEGSUP routing them, and the
-    // default SOFMOD, IDs of an Intel 82371AB PIIX4.
+    // On PCI, interrupts taken, LEGSUP routing them, and the default SOFMOD,
+    // IDs of an Intel 82371AB PIIX4.
     static const uint8_t head[] = {
-        0x03, 0x01, 0x00, 0x20, 0x40, 0x00, 0x00, 0x86, 0x80, 0x12, 0x71, 0x01, 0x00, 0x00
+        0x03, 0x00, 0x00, 0x20, 0x40, 0x00, 0x00, 0x86, 0x80, 0x12, 0x71, 0x01, 0x00, 0x00
     };
     size_t n = sizeof(head);
     memcpy(seed, head, n);
+    seed[1] = (uint8_t)(ports - 1);
     seed[n++] = (uint8_t)(size / 6);
     memcpy(seed + n, ops, size);
     n += size;
@@ -646,6 +650,26 @@ static bool uhci_seeds(const char *dir) {
         3, 4, 129, 1, 0, 0, 0, 99, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0,
         0, 99, 0, 0, 0, 0
     };
+    // The low-speed loopback device's endpoint 0 asked for data it never
+    // gives, its TDs filling the TD pool but for none or one, as a transfer is
+    // queued, a request with no data stage is, or setting 1 opened, with the
+    // pool's next chunk not to be had.
+    static const uint8_t pool[] = {
+        1, 1, 0, 0, 0, 0, 0, 255, 2, 0, 0, 0, 8, 0, 4, 1, 0, 0, 0, 99, 0, 0, 0, 0,
+        3, 0, 80, 0, 200, 1, 0, 9, 0, 0, 0, 0, 10, 1, 0, 0, 0, 0, 3, 1, 0, 1, 8, 8,
+        4, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 3, 3, 80, 0, 192, 1, 0, 9, 0, 0, 0, 0,
+        10, 1, 0, 0, 0, 0, 3, 2, 48, 0, 0, 0, 4, 3, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0,
+        8, 0, 4, 0, 0, 0, 0, 9, 0, 0, 0, 0, 3, 4, 80, 0, 224, 1, 0, 9, 0, 0, 0, 0,
+        10, 4, 0, 0, 0, 0, 8, 0, 4, 1, 0, 0, 4, 4, 0, 0, 0, 0, 0, 99, 0, 0, 0, 0
+    };
+    // Both loopback devices in setting 1, then on a third port a device of the
+    // stream's with 15 interrupt endpoints, plugged in as allocations fail:
+    // past 32 queue heads, their pool cannot grow as its endpoints open.
+    static const uint8_t queues[] = {
+        1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 255, 3, 0, 0, 0, 8, 0, 4, 1, 0, 0,
+        8, 1, 4, 1, 0, 0, 0, 99, 0, 0, 0, 0, 10, 20, 0, 0, 0, 0, 1, 3, 2, 0, 0, 0,
+        0, 255, 3, 0, 0, 0
+    };
     // A device of the stream's, made from the loopback device's descriptors,
     // asked for a vendor request and data, with a few answers on its tape.
     static const uint8_t device_ops[] = {
@@ -664,13 +688,38 @@ static bool uhci_seeds(const char *dir) {
     };
     memcpy(device + size, tape, sizeof(tape));
     size += sizeof(tape);
-    bool ok = uhci_seed(dir, "loop", loop, sizeof(loop), NULL, 0);
-    ok &= uhci_seed(dir, "hub", hub, sizeof(hub), NULL, 0);
-    ok &= uhci_seed(dir, "iso", iso, sizeof(iso), NULL, 0);
-    ok &= uhci_seed(dir, "faults", faults, sizeof(faults), NULL, 0);
-    ok &= uhci_seed(dir, "sleep", sleep, sizeof(sleep), NULL, 0);
-    ok &= uhci_seed(dir, "edges", edges, sizeof(edges), NULL, 0);
-    ok &= uhci_seed(dir, "stream", device_ops, sizeof(device_ops), device, size);
+    bool ok = uhci_seed(dir, "loop", 2, loop, sizeof(loop), NULL, 0);
+    ok &= uhci_seed(dir, "hub", 2, hub, sizeof(hub), NULL, 0);
+    ok &= uhci_seed(dir, "iso", 2, iso, sizeof(iso), NULL, 0);
+    ok &= uhci_seed(dir, "faults", 2, faults, sizeof(faults), NULL, 0);
+    ok &= uhci_seed(dir, "sleep", 2, sleep, sizeof(sleep), NULL, 0);
+    ok &= uhci_seed(dir, "edges", 2, edges, sizeof(edges), NULL, 0);
+    ok &= uhci_seed(dir, "pool", 2, pool, sizeof(pool), NULL, 0);
+    ok &= uhci_seed(dir, "stream", 2, device_ops, sizeof(device_ops), device, size);
+    static const uint8_t queues_device[] = {
+        18, TENDRIL_DT_DEVICE, 0x00, 0x02, 0, 0, 0, 64, 0x34, 0x12, 0x00, 0x04, 0x00, 0x01, 0,
+        0, 0, 1
+    };
+    static uint8_t queues_config[9 + 9 + 15 * 7] = {
+        9, TENDRIL_DT_CONFIGURATION, 9 + 9 + 15 * 7, 0, 1, 1, 0, 0x80, 50,
+        9, TENDRIL_DT_INTERFACE, 0, 0, 15, TENDRIL_CLASS_VENDOR, 0, 0, 0
+    };
+    for (size_t e = 0; e < 15; e++) {
+        uint8_t *d = queues_config + 18 + 7 * e;
+        d[0] = 7;
+        d[1] = TENDRIL_DT_ENDPOINT;
+        d[2] = (uint8_t)(0x81 + e);
+        d[3] = TENDRIL_ENDPOINT_XFER_INT;
+        d[4] = 8;
+        d[6] = 10;
+    }
+    size = model_stream_head(
+        device, sizeof(device), TENDRIL_SPEED_FULL, queues_device, queues_config
+    );
+    // Answers to the requests left to the device, its tape.
+    memset(device + size, MODEL_TAPE_DATA, 8);
+    size += 8;
+    ok &= uhci_seed(dir, "queues", 3, queues, sizeof(queues), device, size);
     return ok;
 }
 
