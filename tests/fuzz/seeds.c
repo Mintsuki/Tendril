@@ -1260,6 +1260,63 @@ static bool xhci_seeds(const char *dir) {
     static const uint8_t caps_endless[] = {
         0, 0, 0xfb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 10
     };
+    // A bulk transfer failing with a Split Transaction Error.
+    static const uint8_t split[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 13, 16, 3, 0, 24, 0, 0,
+        0, 0, 0, 6, 0, 0, 4, 0, 0, 0, 2, 4, 10, 4, 100
+    };
+    // Isochronous events: a Missed Service Error naming a TRB of no TD; a Ring
+    // Underrun while a Stop Endpoint is slow, then while a Reset Endpoint is;
+    // and two Missed Service Errors naming no TRB for a TD cancelled.
+    static const uint8_t iso_events[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 4,
+        0xff, 4, 0xff, 11, 50, 1, 2, 17, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 16, 0, 2,
+        12, 6, 0, 26, 0, 0xf4, 1, 6, 1, 0, 4, 0, 0, 0, 1, 0, 0xc8, 0, 0x80, 8, 0, 4, 1, 11, 0, 1,
+        2, 11, 0, 0, 0, 0, 0, 0, 4, 100, 12, 5, 0, 26, 0, 0xf4, 1, 6, 1, 0, 4, 0, 0, 0, 1, 0, 0xc8,
+        0, 0x80, 4, 1, 11, 70, 1, 2, 5, 0, 0, 0, 0, 0, 0, 11, 0, 1, 2, 11, 0, 0, 0, 0, 0, 0, 4,
+        100, 12, 6, 0, 26, 0, 0xf4, 1, 6, 1, 0, 4, 0, 0, 0, 1, 0, 0xc8, 0, 0x80, 8, 0, 4, 1, 11,
+        70, 1, 2, 17, 0, 0, 0, 0, 0, 0, 11, 70, 1, 2, 17, 0, 0, 0, 0, 0, 0, 4, 100
+    };
+    // Two isochronous TDs, the first cancelled, the second's end reported
+    // while the Stop Endpoint is slow.
+    static const uint8_t iso_older_cancelled[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 4,
+        0xff, 4, 0xff, 16, 0, 2, 12, 6, 0, 26, 0, 0xf4, 1, 6, 1, 0, 4, 0, 0, 0, 1, 0, 0xc8, 0,
+        0x80, 6, 1, 0, 4, 0, 0, 0, 1, 0, 0xc8, 0, 0x80, 8, 0, 4, 1, 11, 20, 1, 2, 0, 0, 0, 0, 0, 1,
+        0, 4, 100
+    };
+    // A USB Transaction Error, then a Data Buffer Error, for a transfer while
+    // its endpoint recovers from a halt that named no TD.
+    static const uint8_t events_recovering[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 18, 3, 0, 0, 8, 0, 12, 5,
+        0, 26, 0, 0xf4, 1, 6, 0, 0, 4, 0, 0, 0, 2, 4, 1, 11, 70, 0, 3, 5, 0, 0, 0, 0, 0, 0, 11, 20,
+        0, 3, 3, 0, 0, 0, 0, 0, 0, 11, 20, 0, 3, 1, 0, 0, 0, 0, 0, 0, 4, 100
+    };
+    // A halt cleared while a cancellation's slow Stop Endpoint goes on, the
+    // transfer having ended meanwhile.
+    static const uint8_t reset_waits_stop[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xff, 4, 0xff, 18, 3, 0, 0, 8, 0, 6, 0,
+        0, 4, 0, 0, 0, 2, 4, 1, 12, 6, 0, 26, 0, 0xf4, 1, 8, 0, 4, 0, 11, 20, 0, 3, 0, 0, 0, 0, 0,
+        0, 0, 4, 0, 9, 0, 5, 0, 4, 100
+    };
+    // Capabilities at the end of the register window: the legacy one, 6 bytes
+    // of it in the window; a protocol, 8 bytes; a protocol's PSI table, 4.
+    static const uint8_t caps_legacy_edge[] = {
+        0, 5, 0, 0, 0, 0, 0x80, 6, 48, 0, 0, 0, 0, 0, 0, 4, 10
+    };
+    static const uint8_t caps_proto_edge[] = {
+        0, 0, 0, 0, 0, 0, 0x80, 8, 48, 0, 0, 0, 0, 0, 0, 4, 10
+    };
+    static const uint8_t caps_psi_edge[] = {
+        0, 0, 0, 0, 0, 0, 0xc0, 0x82, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 20, 48, 0, 0, 0, 0, 0, 0,
+        4, 10
+    };
+    // Five protocols of 15 PSI dwords each, more than the driver keeps.
+    static const uint8_t caps_psi_many[] = {
+        0, 0, 0, 0, 0, 0, 64, 0, 0, 12, 10, 0, 2, 19, 0, 2, 2, 0, 0, 0, 0xf0, 19, 2, 19, 0, 2, 21,
+        0, 0, 0, 0xf0, 38, 2, 19, 0, 2, 40, 0, 0, 0, 0xf0, 57, 2, 19, 0, 2, 59, 0, 0, 0, 0xf0, 76,
+        2, 19, 0, 2, 78, 0, 0, 0, 0xf0, 0, 0, 0, 0, 0, 0, 4, 10
+    };
     bool ok = write_file(dir, "bulk", bulk, sizeof(bulk));
     ok &= write_file(dir, "stop", stop, sizeof(stop));
     ok &= write_file(dir, "stop-asleep", stop_asleep, sizeof(stop_asleep));
@@ -1295,6 +1352,15 @@ static bool xhci_seeds(const char *dir) {
     ok &= write_file(dir, "reset-wait-nomem", reset_wait_nomem, sizeof(reset_wait_nomem));
     ok &= write_file(dir, "event-misaligned", event_misaligned, sizeof(event_misaligned));
     ok &= write_file(dir, "caps-endless", caps_endless, sizeof(caps_endless));
+    ok &= write_file(dir, "split", split, sizeof(split));
+    ok &= write_file(dir, "iso-events", iso_events, sizeof(iso_events));
+    ok &= write_file(dir, "iso-older-cancelled", iso_older_cancelled, sizeof(iso_older_cancelled));
+    ok &= write_file(dir, "events-recovering", events_recovering, sizeof(events_recovering));
+    ok &= write_file(dir, "reset-waits-stop", reset_waits_stop, sizeof(reset_waits_stop));
+    ok &= write_file(dir, "caps-legacy-edge", caps_legacy_edge, sizeof(caps_legacy_edge));
+    ok &= write_file(dir, "caps-proto-edge", caps_proto_edge, sizeof(caps_proto_edge));
+    ok &= write_file(dir, "caps-psi-edge", caps_psi_edge, sizeof(caps_psi_edge));
+    ok &= write_file(dir, "caps-psi-many", caps_psi_many, sizeof(caps_psi_many));
     return ok;
 }
 
