@@ -725,6 +725,25 @@ static void wake_races(void) {
     stop();
 }
 
+// The system sleeps for less than the resume signalling a device's wakeup
+// began, which goes on being timed once the controller is back.
+static void short_sleep(void) {
+    setup(1);
+    if (start(&loop.device)) {
+        struct tendril_device *dev = device(1);
+        struct op op = { false, 0 };
+        CHECK(finish(&op, tendril_device_suspend(dev, true, op_done, &op)) == TENDRIL_OK);
+        CHECK(emu_uhci_wake(&emu, 1));
+        CHECK(run_until_reads(1, 3, 200));
+        CHECK(tendril_hc_suspend(emu.hc, false) == TENDRIL_OK);
+        CHECK(tendril_hc_resume(emu.hc) == TENDRIL_OK);
+        emu_uhci_run(&emu, 300);
+        CHECK((emu.ports[0].sc & (EMU_UHCI_PORT_SUSP | EMU_UHCI_PORT_RD)) == 0);
+        CHECK(!tendril_device_suspended(dev) && woken == 1 && responds(dev));
+    }
+    stop();
+}
+
 // A hub with a full-speed and a low-speed device behind it, and a high-speed
 // one that a UHCI controller cannot drive.
 static void behind_hub(void) {
@@ -865,6 +884,7 @@ static const struct check_case cases[] = {
     { "remote_wakeup", remote_wakeup },
     { "wake_from_sleep", wake_from_sleep },
     { "wake_races", wake_races },
+    { "short_sleep", short_sleep },
     { "behind_hub", behind_hub },
     { "port_operations", port_operations }
 };

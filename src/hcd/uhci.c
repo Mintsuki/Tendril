@@ -1897,6 +1897,8 @@ static int uhci_resume(struct tendril_hc *hc) {
     if (!tendril_hc_wait16(hc, REG_USBSTS, STS_HALTED, 0, 10000)) {
         return TENDRIL_ERR_IO;
     }
+    // Resume signalling that the suspend left under way is timed again.
+    tendril_timer_arm(hc, &u->port_timer, RESUME_SIGNAL_MS * NS_PER_MS);
     return TENDRIL_OK;
 }
 
