@@ -925,8 +925,9 @@ static void process_controls(
         }
     }
 
-    // Releases first, as for keys.
-    for (size_t i = 0; i < hid->num_controls && !hid->stopped; ) {
+    // Releases first, as for keys. A disconnect from a callback releases the
+    // rest itself.
+    for (size_t i = 0; i < hid->num_controls; ) {
         uint32_t usage = hid->controls[i];
         if (control_listed(now, num_now, usage)
          || !control_covered(hid, id, data, size, usage)) {
