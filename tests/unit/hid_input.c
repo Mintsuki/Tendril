@@ -712,6 +712,75 @@ static void many_controls(void) {
     CHECK(seen.num_controls == 0 && seen.control_releases == 31);
 }
 
+// The controller that the callbacks below unplug the device from, polling it,
+// nested, at the first key or control going down, or up, as `unplug_on_press`
+// says.
+static struct tendril_hc *unplug_hc;
+static bool unplug_on_press;
+
+static void unplug_now(bool pressed) {
+    struct tendril_hc *hc = unplug_hc;
+    if (hc == NULL || pressed != unplug_on_press) {
+        return;
+    }
+    unplug_hc = NULL;
+    fake_hc_plug(hc, 1, NULL);
+    for (size_t i = 0; i < 4; i++) {
+        (void)tendril_hc_poll(hc);
+    }
+}
+
+static void on_key_unplug(struct tendril_hid *hid, uint16_t key, bool pressed, uint8_t modifiers) {
+    on_key(hid, key, pressed, modifiers);
+    unplug_now(pressed);
+}
+
+static void on_control_unplug(struct tendril_hid *hid, uint32_t usage, bool pressed) {
+    on_control(hid, usage, pressed);
+    unplug_now(pressed);
+}
+
+static const struct tendril_hid_callbacks unplugging = {
+    .attach = on_attach,
+    .detach = on_detach,
+    .key = on_key_unplug,
+    .control = on_control_unplug
+};
+
+// A device unplugged from within the callback of a key or a control going down
+// or up reports nothing more of the report, and those still held go up as it
+// detaches.
+static void unplug_in_input_callbacks(void) {
+    static const uint8_t two_keys[] = { 0, 0, 0x04, 0x05, 0, 0, 0, 0 };
+    static const uint8_t no_keys[8] = { 0 };
+    static const uint8_t first[] = { 1, 10, 3, 0x03 | 1 << 2 | 5 << 4, 0, 1 };
+    static const uint8_t second[] = { 1, 3, 3, 3 << 2, 0, 1 };
+    for (size_t way = 0; way < 4; way++) {
+        struct model_hid m;
+        struct tendril_hc *hc;
+        unplug_hc = NULL;
+        unplug_on_press = way % 2 == 0;
+        if (way < 2) {
+            hc = keyboard(&m, &unplugging);
+            unplug_hc = way == 0 ? hc : NULL;
+            send(hc, &m, two_keys, sizeof(two_keys));
+            unplug_hc = hc;
+            send(hc, &m, no_keys, sizeof(no_keys));
+            CHECK(seen.presses == way + 1 && seen.releases == way + 1);
+        } else {
+            hc = start_desc(&m, controls_desc, sizeof(controls_desc), &unplugging);
+            unplug_hc = way == 2 ? hc : NULL;
+            send(hc, &m, first, sizeof(first));
+            unplug_hc = hc;
+            send(hc, &m, second, sizeof(second));
+            CHECK(seen.control_presses == (way == 2 ? 1 : 5));
+            CHECK(seen.control_releases == seen.control_presses);
+        }
+        CHECK(seen.detaches == 1);
+        fake_hc_remove(hc);
+    }
+}
+
 // What a HID interface is, from its applications.
 static void classification(void) {
     static const uint8_t desc[] = {
@@ -1493,6 +1562,7 @@ static const struct check_case cases[] = {
     { "button_arrays", button_arrays },
     { "controls", controls },
     { "many_controls", many_controls },
+    { "unplug_in_input_callbacks", unplug_in_input_callbacks },
     { "classification", classification },
     { "pen", pen },
     { "pen_pointer", pen_pointer },

@@ -1516,52 +1516,100 @@ static void poll_until(struct tendril_device *dev, bool suspended) {
     CHECK(tendril_device_suspended(dev) == suspended);
 }
 
-static void suspend_resume_now(struct tendril_hid *hid) {
+static void suspend_nested(struct tendril_hid *hid) {
     report_action = NULL;
     struct tendril_device *dev = tendril_interface_device(tendril_hid_interface(hid));
     CHECK(tendril_device_suspend(dev, false, ignore, NULL) == TENDRIL_OK);
     poll_until(dev, true);
+}
+
+static void suspend_resume_nested(struct tendril_hid *hid) {
+    suspend_nested(hid);
+    struct tendril_device *dev = tendril_interface_device(tendril_hid_interface(hid));
     CHECK(tendril_device_resume(dev, ignore, NULL) == TENDRIL_OK);
     poll_until(dev, false);
 }
 
-static void on_attach_suspend_resume(struct tendril_hid *hid) {
-    on_attach(hid);
-    suspend_resume_now(hid);
+static void unplug_nested(struct tendril_hid *hid) {
+    (void)hid;
+    fake_hc_plug(callback_hc, 1, NULL);
+    for (size_t i = 0; i < 4; i++) {
+        (void)tendril_hc_poll(callback_hc);
+    }
 }
 
-static const struct tendril_hid_callbacks attach_suspend_resume = {
-    .attach = on_attach_suspend_resume,
+// What the attach callback does after it is recorded.
+static void (*attach_action)(struct tendril_hid *hid);
+
+static void on_attach_act(struct tendril_hid *hid) {
+    on_attach(hid);
+    if (attach_action != NULL) {
+        attach_action(hid);
+    }
+}
+
+static const struct tendril_hid_callbacks attach_acts = {
+    .attach = on_attach_act,
     .detach = on_detach,
     .report = on_report,
     .key = on_key
 };
 
+static struct tendril_hc *start_acting(
+    struct model_hid *kbd,
+    void (*act)(struct tendril_hid *hid)
+) {
+    memset(&seen, 0, sizeof(struct seen));
+    report_action = NULL;
+    attach_action = act;
+    tendril_hid_register(&attach_acts, 0);
+    struct tendril_hc *hc = fake_hc_add(1);
+    callback_hc = hc;
+    fake_hc_plug(hc, 1, &kbd->device);
+    CHECK(fake_hc_settle(hc, 5000));
+    return hc;
+}
+
 // A device suspended and resumed while the attach callback, or an input
 // report's, polls the controller, nested, goes on giving input once the
-// callback returns.
+// callback returns, and one only suspended there gives it once resumed.
 static void suspend_resume_in_callback(void) {
-    for (size_t way = 0; way < 2; way++) {
+    for (size_t way = 0; way < 3; way++) {
+        static void (*const acts[])(struct tendril_hid *hid) = {
+            NULL, suspend_resume_nested, suspend_nested
+        };
         struct model_hid kbd;
         keyboard_model(&kbd);
-        memset(&seen, 0, sizeof(struct seen));
-        report_action = NULL;
-        tendril_hid_register(way == 0 ? &callbacks : &attach_suspend_resume, 0);
-        struct tendril_hc *hc = fake_hc_add(1);
-        callback_hc = hc;
-        fake_hc_plug(hc, 1, &kbd.device);
-        CHECK(fake_hc_settle(hc, 5000));
+        struct tendril_hc *hc = start_acting(&kbd, acts[way]);
+        struct tendril_device *dev = tendril_hc_port_device(hc, 1);
         if (way == 0) {
-            report_action = suspend_resume_now;
+            report_action = suspend_resume_nested;
             model_hid_report(&kbd, key_a, sizeof(key_a));
             model_hid_report(&kbd, no_keys, sizeof(no_keys));
             fake_hc_run(hc, 100);
             CHECK(seen.keys_down == 1 && seen.keys_up == 1);
         }
+        if (way == 2) {
+            CHECK(dev != NULL && tendril_device_resume(dev, ignore, NULL) == TENDRIL_OK);
+            fake_hc_run(hc, 100);
+        }
         CHECK(types(hc, &kbd));
         fake_hc_remove(hc);
         CHECK(seen.detaches == 1);
     }
+}
+
+// A device unplugged while the attach callback polls the controller, nested,
+// detaches there, and is asked for no input.
+static void unplug_in_attach(void) {
+    struct model_hid kbd;
+    keyboard_model(&kbd);
+    struct tendril_hc *hc = start_acting(&kbd, unplug_nested);
+    CHECK(seen.attaches == 1 && seen.detaches == 1);
+    model_hid_report(&kbd, key_a, sizeof(key_a));
+    fake_hc_run(hc, 100);
+    CHECK(seen.keys_down == 0 && kbd.queue_count == 1);
+    fake_hc_remove(hc);
 }
 
 // System sleep and wake, with a retry of failed input pending.
@@ -1678,6 +1726,7 @@ static const struct check_case cases[] = {
     { "suspend_in_callback", suspend_in_callback },
     { "unplug_in_callback", unplug_in_callback },
     { "suspend_resume_in_callback", suspend_resume_in_callback },
+    { "unplug_in_attach", unplug_in_attach },
     { "system_sleep", system_sleep },
     { "out_of_memory", out_of_memory }
 };
