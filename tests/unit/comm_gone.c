@@ -308,6 +308,24 @@ static void net_op_done(void) {
     }
 }
 
+// Requests failed one by one once the first finds the device gone, before its
+// disconnect, which the second's done then brings: the third still ends first.
+static void net_ops_failed(void) {
+    model_net_init(&nm, MODEL_NET_ECM, 0, TENDRIL_SPEED_HIGH);
+    start(&nm.device, AT_DONE, false);
+    struct tendril_device *dev = tendril_net_device(net);
+    dones_first = 1;
+    struct model_net_fault gone = {
+        MODEL_NET_ON_REQUEST, MODEL_NET_SET_PACKET_FILTER, 0, MODEL_NET_FAULT_ERROR,
+        (uint32_t)TENDRIL_ERR_NO_DEVICE, 0, 1
+    };
+    model_net_fault(&nm, &gone);
+    CHECK(tendril_net_set_filter(net, TENDRIL_NET_FILTER_DIRECTED, on_done, dev) == TENDRIL_OK);
+    CHECK(tendril_net_set_filter(net, TENDRIL_NET_FILTER_BROADCAST, on_done, dev) == TENDRIL_OK);
+    CHECK(tendril_net_set_filter(net, TENDRIL_NET_FILTER_DIRECTED, on_done, dev) == TENDRIL_OK);
+    finish(3);
+}
+
 // Requests refused at once, as the device changes configuration, finish from
 // the work that reports what finished during a call.
 static void net_deferred_done(void) {
@@ -362,6 +380,7 @@ static const struct check_case cases[] = {
     { "net_attach", net_attach_gone },
     { "net_send_done", net_send_done },
     { "net_op_done", net_op_done },
+    { "net_ops_failed", net_ops_failed },
     { "net_deferred_done", net_deferred_done },
     { "net_receive", net_receive_gone },
     { "net_link", net_link_gone }

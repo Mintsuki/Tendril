@@ -2413,17 +2413,11 @@ static void done_work_fn(struct tendril_work *work) {
     net_release(net);
 }
 
+// Each operation stays queued until it fails: its `done` may poll on to the
+// disconnect, which fails the rest before its detach.
 static void ops_fail(struct tendril_net *net) {
-    struct tendril_list failed;
-
-    list_init(&failed);
     while (!list_empty(&net->ops)) {
-        struct tendril_list *node = net->ops.next;
-        list_del(node);
-        list_add_tail(&failed, node);
-    }
-    while (!list_empty(&failed)) {
-        struct net_op *op = CONTAINER_OF(failed.next, struct net_op, node);
+        struct net_op *op = CONTAINER_OF(net->ops.next, struct net_op, node);
         list_del(&op->node);
         op_finish(net, op, TENDRIL_ERR_NO_DEVICE, NULL, 0);
     }
