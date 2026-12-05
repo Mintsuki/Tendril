@@ -81,6 +81,7 @@ struct fake {
     bool retire_later;
     bool cancel_hangs;
     size_t overreport;
+    uint64_t poll_step_ns;
     struct fake_hc_options options;
     struct fake_op ops[FAKE_HC_OPS];
     void (*status_hook)(uint8_t port, struct tendril_port_status *st, void *ctx);
@@ -461,6 +462,9 @@ static uint64_t next_service(const struct tendril_transfer *xfer) {
 }
 
 static void fake_poll(struct tendril_hc *hc) {
+    if (fake.poll_step_ns != 0) {
+        glue_set_now(glue_time() + fake.poll_step_ns);
+    }
     size_t n = fake.num_asyncs;
     struct tendril_async *asyncs[MAX_ASYNCS];
     int status[MAX_ASYNCS];
@@ -880,6 +884,10 @@ void fake_hc_cancel_hangs(bool hangs) {
 
 void fake_hc_overreport(size_t extra) {
     fake.overreport = extra;
+}
+
+void fake_hc_poll_step(uint64_t ms) {
+    fake.poll_step_ns = ms * 1000000;
 }
 
 bool fake_hc_wake(struct tendril_hc *hc, uint8_t port) {

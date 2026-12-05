@@ -780,11 +780,15 @@ static void sleep_wake(void) {
         return;
     }
     t.slept = true;
+    // These poll until done, as the fake clock moves on a microsecond at a
+    // time, which a device that keeps the core waiting makes too long.
+    fake_hc_poll_step(1);
     int st = tendril_hc_suspend(t.hc, remote);
     check_status(st, "a system suspend");
     if (st == TENDRIL_OK) {
         check_status(tendril_hc_resume(t.hc), "a system resume");
     }
+    fake_hc_poll_step(0);
 }
 
 static void glue(void) {
