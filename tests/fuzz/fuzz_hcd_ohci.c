@@ -143,6 +143,8 @@ struct world {
     size_t plan_count;
     // Whether the controller kept to the specification so far.
     bool lawful;
+    // An HCCA that a sleep left wrong, until the driver gives another.
+    uint32_t wrong_hcca;
     uint64_t deadline;
 };
 
@@ -889,12 +891,11 @@ static void controller_op(uint8_t op, uint8_t arg) {
     }
 }
 
-// Whether the controller runs on an HCCA, which is then the one the driver
-// gave it.
+// Whether the controller, still there, runs on the HCCA the driver gave it.
 static bool controller_runs(void) {
     uint32_t state = w.emu.control & EMU_OHCI_HCFS_MASK;
-    return w.emu.hcca != 0 && w.emu.started && !w.emu.halted && !w.emu.resetting
-        && state == EMU_OHCI_HCFS_OPERATIONAL;
+    return w.emu.hcca != 0 && w.emu.hcca != w.wrong_hcca && !w.emu.gone && w.emu.started
+        && !w.emu.halted && !w.emu.resetting && state == EMU_OHCI_HCFS_OPERATIONAL;
 }
 
 static void sleep_op(uint8_t arg) {
@@ -924,9 +925,11 @@ static void sleep_op(uint8_t arg) {
             break;
         }
         case 3: {
-            if (sane) {
+            uint32_t flip = (uint32_t)(arg & 0xf0) << 4;
+            if (sane && flip != 0) {
                 w.lawful = false;
-                w.emu.hcca ^= (uint32_t)(arg & 0xf0) << 4;
+                w.emu.hcca ^= flip;
+                w.wrong_hcca = w.emu.hcca;
             }
             break;
         }
@@ -1216,6 +1219,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     w.plan_head = 0;
     w.plan_count = 0;
     w.lawful = true;
+    w.wrong_hcca = 0;
     struct tendril_hc_config config = { 0 };
     hardware(&in, &config);
     gadget_init(&w.gadgets[0], TENDRIL_SPEED_FULL, &in);
