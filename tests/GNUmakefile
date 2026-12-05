@@ -166,12 +166,14 @@ $(OUT)/%.o: %.c GNUmakefile
 	$(CC) $(TEST_CFLAGS) $(CPPFLAGS) -c $< -o $@
 
 # Link rules for the unit tests, those of the controller drivers over the
-# emulators, the fuzzers, their replayers, and the seed maker.
-$(OUT)/bin/%: $(OUT)/unit/%.o $(HOST_OBJ) $(LIB_OBJ)
+# emulators first, as GNU make before 3.82 takes the first pattern that matches
+# rather than the most specific, the fuzzers, their replayers, and the seed
+# maker.
+$(OUT)/bin/hcd_%: $(OUT)/unit/hcd_%.o $(HCD_HOST_OBJ) $(FULL_LIB_OBJ)
 	mkdir -p "$(dir $@)"
 	$(CC) $(LDFLAGS) $^ -o $@
 
-$(OUT)/bin/hcd_%: $(OUT)/unit/hcd_%.o $(HCD_HOST_OBJ) $(FULL_LIB_OBJ)
+$(OUT)/bin/%: $(OUT)/unit/%.o $(HOST_OBJ) $(LIB_OBJ)
 	mkdir -p "$(dir $@)"
 	$(CC) $(LDFLAGS) $^ -o $@
 
