@@ -382,8 +382,10 @@ struct xhci_dev {
     bool ctx_busy;
     struct tendril_list ctx_wait;
     // Disable Slot, allocated with the device, so that only a dead controller
-    // keeps it from being sent.
+    // keeps it from being sent; and whether it is queued, which no command for
+    // the slot may follow, as the slot's structures go once it completes.
     struct xhci_cmd *disable_cmd;
+    bool disabling;
     // In the controller's list of slots kept enabled, whose memory stays.
     struct tendril_list kept_node;
 };
@@ -778,7 +780,7 @@ static void cmd_push(struct tendril_hc *hc) {
     }
 }
 
-// False if the controller is dead.
+// False if the controller is dead, or the device's slot is being disabled.
 static bool cmd_queue(
     struct tendril_hc *hc,
     struct xhci_cmd *cmd,
@@ -786,7 +788,8 @@ static bool cmd_queue(
     uint32_t status,
     uint32_t control
 ) {
-    if (hc->dead) {
+    struct xhci_dev *xd = cmd->dev != NULL ? cmd->dev->hcd : NULL;
+    if (hc->dead || (xd != NULL && xd->disabling)) {
         return false;
     }
     cmd->param = param;
@@ -841,7 +844,8 @@ static int cmd_submit(
     return cmd_send(hc, cmd, param, status, control, done, async, dev, xep, arg);
 }
 
-// `cmd` is the endpoint's or its ring's; false if the controller is dead.
+// `cmd` is the endpoint's or its ring's; false if the controller is dead, or
+// the device's slot is being disabled.
 static bool ep_cmd_queue(
     struct tendril_hc *hc,
     struct xhci_cmd *cmd,
@@ -1301,7 +1305,8 @@ static size_t sweep_ring(
     struct xhci_dev *xd = xdev(xep->dev);
     uint32_t control = TRB_TYPE(TRB_SET_TR_DEQUEUE) | TRB_SLOT(xd->slot) | TRB_EP(xep->dci);
     uint32_t arg = (uint32_t)new_index | (uint32_t)stream << 16;
-    // sweep() found the controller alive, and nothing since can kill it.
+    // sweep() found the controller alive, and nothing since can kill it, while
+    // a device whose slot is being disabled has no transfers left to sweep.
     (void)ep_cmd_queue(
         hc, &ring->set_deq, xep, ptr, (uint32_t)stream << 16, control, set_deq_done, arg
     );
@@ -3354,6 +3359,7 @@ static void xhci_device_free(
             hc, cmd, 0, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(xd->slot), disable_slot_done,
             async, dev, NULL, 0
         );
+        xd->disabling = true;
         return;
     }
     if (xd->slot != 0) {

@@ -287,6 +287,36 @@ static void disable_fails(void) {
     done(0);
 }
 
+// A halt reported on endpoint 0 of a device unplugged, its Disable Slot
+// queued: no Reset Endpoint follows that command, after which the slot's
+// structures are gone, whether it disabled the slot or not.
+static void halt_while_disabling(void) {
+    for (size_t i = 0; i < 2; i++) {
+        emu_xhci_init(&emu, 2, 2);
+        if (add()) {
+            model_loop_init(&loop, TENDRIL_SPEED_HIGH);
+            CHECK(store(plug(1, &loop.device)));
+            uint8_t slot = emu_xhci_slot(&emu, &loop.device);
+            uint32_t ev = (uint32_t)EMU_XHCI_TRANSFER_EVENT << 10 | (uint32_t)1 << 16
+                        | (uint32_t)slot << 24;
+            if (i == 1) {
+                emu_xhci_cmd_fail(&emu, EMU_XHCI_DISABLE_SLOT, 0, EMU_XHCI_CC_PARAMETER);
+            }
+            size_t resets = emu.commands[EMU_XHCI_RESET_ENDPOINT];
+            emu.cmd_hold = true;
+            emu_xhci_plug(&emu, 1, NULL);
+            emu_xhci_run(&emu, 100);
+            emu_xhci_post(&emu, 0, (uint32_t)EMU_XHCI_CC_STALL << 24, ev);
+            emu_xhci_run(&emu, 5);
+            emu.cmd_hold = false;
+            emu_xhci_run(&emu, 100);
+            CHECK(emu.commands[EMU_XHCI_RESET_ENDPOINT] == resets);
+            CHECK(glue_logged("left enabled") == (i == 1));
+        }
+        done(0);
+    }
+}
+
 // A device unplugged whose slot the controller lost, and finds not enabled
 // (xHCI 1.2, 4.6.4): its memory goes with it.
 static void disable_not_enabled(void) {
@@ -1190,6 +1220,7 @@ static const struct check_case cases[] = {
     { "configure_fails", configure_fails },
     { "hub_fails", hub_fails },
     { "disable_fails", disable_fails },
+    { "halt_while_disabling", halt_while_disabling },
     { "disable_not_enabled", disable_not_enabled },
     { "disable_slot_dies", disable_slot_dies },
     { "recovery_fails", recovery_fails },
