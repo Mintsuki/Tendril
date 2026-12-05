@@ -400,7 +400,9 @@ static bool connected(const struct emu_ehci *emu, const struct emu_ehci_port *p)
 
 static void port_change(struct emu_ehci *emu, struct emu_ehci_port *p, uint32_t bits) {
     p->sc |= bits;
-    raise_status(emu, EMU_EHCI_PCD);
+    if (!emu->frozen) {
+        raise_status(emu, EMU_EHCI_PCD);
+    }
 }
 
 static uint32_t portsc(const struct emu_ehci *emu, const struct emu_ehci_port *p) {
@@ -552,6 +554,7 @@ static void configflag_write(struct emu_ehci *emu, uint32_t v) {
 // 2.3): every port the companions', and powered off where software switches
 // the power.
 static void reset_registers(struct emu_ehci *emu) {
+    emu->frozen = false;
     emu->cmd = CMD_DEFAULT;
     emu->sts = 0;
     emu->intr = 0;
@@ -1685,7 +1688,7 @@ void emu_ehci_update(struct emu_ehci *emu) {
         emu->pci[emu->legsup + LEGSUP_BIOS] &= (uint8_t)~1;
         emu->bios_release_at = 0;
     }
-    while (!emu->halted && emu->next_uframe <= now) {
+    while (!emu->halted && !emu->frozen && emu->next_uframe <= now) {
         if ((emu->cmd & EMU_EHCI_RS) == 0 && !emu->no_halt) {
             emu->halted = true;
             return;
@@ -1707,7 +1710,8 @@ void emu_ehci_update(struct emu_ehci *emu) {
 // Registers
 
 static void hc_reset(struct emu_ehci *emu) {
-    if (!emu->halted) {
+    // One that stopped without a word cannot halt first.
+    if (!emu->halted && !emu->frozen) {
         violation(emu, "HCRESET while running");
     }
     emu->hc_resets++;
@@ -1731,7 +1735,7 @@ static void cmd_write(struct emu_ehci *emu, uint32_t v) {
     if ((v & EMU_EHCI_IAAD) != 0 && (old & EMU_EHCI_IAAD) == 0) {
         emu->doorbell_head = false;
     }
-    if ((v & EMU_EHCI_RS) != 0 && emu->halted && !emu->no_run) {
+    if ((v & EMU_EHCI_RS) != 0 && emu->halted && !emu->no_run && !emu->frozen) {
         if ((emu->sts & EMU_EHCI_HSE) != 0) {
             violation(emu, "Run/Stop set after a host system error");
         }
@@ -2104,6 +2108,11 @@ void emu_ehci_fail(struct emu_ehci *emu) {
     emu->halted = true;
 }
 
+void emu_ehci_freeze(struct emu_ehci *emu) {
+    emu_ehci_update(emu);
+    emu->frozen = true;
+}
+
 void emu_ehci_raise(struct emu_ehci *emu, uint32_t bits) {
     emu_ehci_update(emu);
     raise_status(emu, bits);
@@ -2152,7 +2161,7 @@ static bool qh_busy(struct emu_ehci *emu, const uint32_t *qh) {
 // periodic work, which a frame at a time serves; or none. The queue heads of
 // the periodic schedule are those frame 0 reaches, as in a tree of intervals.
 static int busy(struct emu_ehci *emu) {
-    if (emu->gone || emu->halted) {
+    if (emu->gone || emu->halted || emu->frozen) {
         return BUSY_NONE;
     }
     if ((emu->cmd & EMU_EHCI_IAAD) != 0) {

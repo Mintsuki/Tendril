@@ -171,13 +171,15 @@ struct emu_ehci {
 
     // Faults of the controller: its registers read as all ones; it does not
     // halt when Run/Stop is cleared, nor run when it is set; HCRESET never
-    // ends; the doorbell is never answered; a port's reset never ends.
+    // ends; the doorbell is never answered; a port's reset never ends; it
+    // stopped without a word (see emu_ehci_freeze()).
     bool gone;
     bool no_halt;
     bool no_run;
     bool stuck_reset;
     bool no_iaa;
     bool stuck_port_reset;
+    bool frozen;
     // A write that ends a resume with Suspend set suspends the port again.
     bool strict_suspend;
     // Queue heads of the asynchronous schedule run in a microframe, the
@@ -269,6 +271,11 @@ void emu_ehci_over_current(struct emu_ehci *emu, size_t port, bool on);
 void emu_ehci_port_error(struct emu_ehci *emu, size_t port);
 // A host system error halts the controller.
 void emu_ehci_fail(struct emu_ehci *emu);
+// It stops without a word, as on an error it never reports: it runs no more
+// microframes, walks no schedule, answers no doorbell, raises no status, and
+// heeds no Run/Stop, while its registers read as they did, HCHalted included.
+// A reset ends it.
+void emu_ehci_freeze(struct emu_ehci *emu);
 // Sets USBSTS bits as the controller does, with a cause or without.
 void emu_ehci_raise(struct emu_ehci *emu, uint32_t bits);
 // The controller loses power, its registers back to their reset values.
