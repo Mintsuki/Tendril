@@ -3732,9 +3732,10 @@ static int submit_isoc(struct tendril_hc *hc, struct xhci_ep *xep, struct tendri
     build_isoc(&tb, xep, xfer);
     size_t need = tb_need(&tb);
     if (need > ring->size - 2) {
-        return xfer->internal.bounce == NULL
-             ? TENDRIL_ERR_BOUNCE
-             : TENDRIL_ERR_INVALID;
+        // A bounce buffer may take a packet in fewer TRBs, but never in none.
+        bool fewer = xfer->internal.bounce == NULL
+                  && xfer->num_iso_packets <= ring->size - 2;
+        return fewer ? TENDRIL_ERR_BOUNCE : TENDRIL_ERR_INVALID;
     }
     if (need > ring_space(ring)) {
         return TENDRIL_ERR_BUSY;

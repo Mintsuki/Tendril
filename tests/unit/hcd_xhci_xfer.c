@@ -940,11 +940,25 @@ static void iso_ring(void) {
         CHECK(emu_xhci_run_until(&emu, xfer_done, &xfers[1], 5000));
         CHECK(xfers[0].status == TENDRIL_OK && xfers[1].status == TENDRIL_OK);
         CHECK(emu.ring_full == 0);
-        // More TRBs than the ring holds, bounced or not.
+        // More packets than the ring holds, with data or without, which no
+        // bounce buffer makes fit.
         static struct tendril_iso_packet many[1100];
         static uint8_t big[1100];
         iso_prepare(&xfers[0], out, big, many, 1100, 1);
         CHECK(tendril_transfer_submit(&xfers[0]) == TENDRIL_ERR_INVALID);
+        iso_prepare(&xfers[0], out, NULL, many, 1100, 0);
+        CHECK(tendril_transfer_submit(&xfers[0]) == TENDRIL_ERR_INVALID);
+        // Packets over 64 KiB boundaries in more TRBs than the ring holds,
+        // bounced or not.
+        static alignas(4096) uint8_t pages[1020 * 1023];
+        iso_prepare(&xfers[0], in, pages, many, 1020, 1023);
+        CHECK(tendril_transfer_submit(&xfers[0]) == TENDRIL_ERR_INVALID);
+        // Packets that a mapping cut at every page puts in more TRBs than the
+        // ring holds, and a bounce buffer in fewer.
+        glue_map_split(4096);
+        iso_prepare(&xfers[0], in, pages, many, 1000, 1023);
+        CHECK(run_xfer(&xfers[0]) == TENDRIL_OK);
+        glue_map_split(0);
     }
     done(0);
 }
