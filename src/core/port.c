@@ -1043,20 +1043,17 @@ static void pm_start(struct tendril_port *port) {
         port_wait(port, RESUME_DELAY_MS);
         return;
     }
-    if (request == PORT_PM_RESET) {
-        if (port->state != PORT_ATTACHED || port->device == NULL) {
-            pm_complete(port, port->device == NULL ? TENDRIL_ERR_NO_DEVICE : TENDRIL_ERR_BUSY);
-            port_idle(port);
-            return;
-        }
-        // The reset waits for the enumeration slot, as the device answers at
-        // the default address once it is over.
-        port->device_reset = true;
-        port->warm = false;
-        enum_request(port);
+    // A reset, the one request left.
+    if (port->state != PORT_ATTACHED || port->device == NULL) {
+        pm_complete(port, port->device == NULL ? TENDRIL_ERR_NO_DEVICE : TENDRIL_ERR_BUSY);
+        port_idle(port);
         return;
     }
-    port_idle(port);
+    // The reset waits for the enumeration slot, as the device answers at the
+    // default address once it is over.
+    port->device_reset = true;
+    port->warm = false;
+    enum_request(port);
 }
 
 static void start_resume(struct tendril_port *port) {

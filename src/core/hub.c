@@ -678,9 +678,6 @@ static void hub_init_step(struct tendril_hub *hub) {
             tendril_device_hub_ready(dev, TENDRIL_OK);
             return;
         }
-        default: {
-            return;
-        }
     }
 }
 
@@ -726,9 +723,6 @@ void tendril_hub_start(struct tendril_device *dev) {
 void tendril_hub_stop(struct tendril_hub *hub) {
     struct tendril_hc *hc = hub->hc;
 
-    if (hub->stopping) {
-        return;
-    }
     hub->stopping = true;
     hc_lock(hc);
     bool init_waiting = tendril_timer_armed(&hub->init_timer);
@@ -885,9 +879,6 @@ void tendril_hub_reset_tt(struct tendril_device *dev) {
 bool tendril_hub_suspend(struct tendril_hub *hub) {
     struct tendril_hc *hc = hub->hc;
 
-    if (hub->init_step != HUB_RUNNING || hub->stopping) {
-        return false;
-    }
     hc_lock(hc);
     bool ready = true;
     for (size_t i = 0; i < hub->num_ports && ready; i++) {

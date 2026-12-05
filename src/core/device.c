@@ -688,10 +688,8 @@ static void enum_fail(struct tendril_device *dev, int status, const char *what) 
         LOG_WARN("%s: %s failed: %s", name, what, tendril_status_str(status));
     }
     dev->step = STEP_NONE;
+    // tendril_enum_done() takes the device away, where it is not gone yet.
     tendril_enum_done(dev->port, dev, status);
-    if (!dev->gone) {
-        tendril_device_disconnect(dev);
-    }
 }
 
 static void get_descriptor(
@@ -869,21 +867,13 @@ static void after_bos(struct tendril_device *dev) {
     get_descriptor(dev, STEP_LANGID, TENDRIL_DT_STRING, 0, 0, 255);
 }
 
+// The manufacturer's, the product's, or the serial number's, for `which` 0 to
+// 2.
 static uint8_t string_index(struct tendril_device *dev, size_t which) {
-    switch (which) {
-        case 0: {
-            return dev->desc.manufacturer_string;
-        }
-        case 1: {
-            return dev->desc.product_string;
-        }
-        case 2: {
-            return dev->desc.serial_string;
-        }
-        default: {
-            return 0;
-        }
-    }
+    const uint8_t indices[] = {
+        dev->desc.manufacturer_string, dev->desc.product_string, dev->desc.serial_string
+    };
+    return indices[which];
 }
 
 static void next_string(struct tendril_device *dev) {
@@ -1969,9 +1959,6 @@ static void dev_step(struct tendril_device *dev) {
             tendril_device_unref(dev);
             break;
         }
-        default: {
-            break;
-        }
     }
 }
 
@@ -2062,9 +2049,6 @@ void tendril_device_disconnect(struct tendril_device *dev) {
 static void start_teardown(struct tendril_device *dev) {
     struct tendril_hc *hc = dev->hc;
 
-    if (dev->step >= STEP_TEARDOWN_FREE) {
-        return;
-    }
     if (dev->step != STEP_NONE && dev->step < STEP_RUNNING) {
         // Enumeration was cut short; report it so the slot is released.
         dev->step = STEP_NONE;
@@ -2677,10 +2661,6 @@ static void alt_work(struct tendril_work *work) {
             alt_finish(op, op->result);
             return;
         }
-        default: {
-            alt_finish(op, TENDRIL_ERR_INVALID);
-            return;
-        }
     }
 }
 
@@ -2929,9 +2909,6 @@ int tendril_endpoint_alloc_streams(
             n = most;
         }
     }
-    if (n == 0) {
-        return TENDRIL_ERR_UNSUPPORTED;
-    }
     if (dev->gone) {
         return TENDRIL_ERR_NO_DEVICE;
     }
@@ -3116,11 +3093,8 @@ static void config_op_step(struct dev_op *op) {
                 op_finish(op, st);
                 return;
             }
+            // Checked as the change was asked for.
             size_t index = find_config(dev, op->value);
-            if (index == SIZE_MAX) {
-                op_finish(op, TENDRIL_ERR_INVALID);
-                return;
-            }
             st = build_interfaces(dev, index);
             for (size_t i = 0; i < dev->num_interfaces && st == TENDRIL_OK; i++) {
                 struct tendril_interface *intf = &dev->interfaces[i];
@@ -3201,10 +3175,6 @@ static void config_op_step(struct dev_op *op) {
             free_interfaces(dev);
             dev->active_config = SIZE_MAX;
             op_finish(op, op->result);
-            return;
-        }
-        default: {
-            op_finish(op, TENDRIL_ERR_INVALID);
             return;
         }
     }
@@ -3721,10 +3691,6 @@ static void reset_step(struct dev_op *op) {
             reset_next_streams(op);
             return;
         }
-        default: {
-            reset_finish(op, TENDRIL_ERR_INVALID);
-            return;
-        }
     }
 }
 
@@ -3785,11 +3751,10 @@ int tendril_device_reset(
 #define PM_SUSPEND_WAKE 1
 #define PM_SUSPEND_HCD 2
 #define PM_SUSPEND_PORT 3
-#define PM_SUSPEND_DONE 4
-#define PM_RESUME_PARENT 5
-#define PM_RESUME_PORT 6
-#define PM_RESUME_CLEAR 7
-#define PM_RESUME_DONE 8
+#define PM_RESUME_PARENT 4
+#define PM_RESUME_PORT 5
+#define PM_RESUME_CLEAR 6
+#define PM_RESUME_DONE 7
 
 static void pm_step(struct dev_op *op);
 
@@ -4106,10 +4071,6 @@ static void pm_step(struct dev_op *op) {
                 tendril_notify_woke(dev);
             }
             pm_finish(op, op->result);
-            return;
-        }
-        default: {
-            pm_finish(op, TENDRIL_ERR_INVALID);
             return;
         }
     }

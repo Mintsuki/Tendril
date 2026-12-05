@@ -356,11 +356,12 @@ bool tendril_port_idle(struct tendril_port *port);
 void tendril_port_powered(struct tendril_port *port, uint64_t extra_ms);
 int tendril_roothub_init(struct tendril_hc *hc, size_t num_ports);
 void tendril_hub_start(struct tendril_device *dev);
+// Once, as the hub's device is disconnected.
 void tendril_hub_stop(struct tendril_hub *hub);
 void tendril_hub_free(struct tendril_hub *hub);
 void tendril_hub_check_status(struct tendril_hub *hub);
-// Stops a hub's own activity for a suspend; false if a port is busy or a child
-// awake.
+// Stops the activity of a hub set up and in use for a suspend; false if a port
+// is busy or a child awake.
 bool tendril_hub_suspend(struct tendril_hub *hub);
 void tendril_hub_resume(struct tendril_hub *hub);
 // After a failed transfer to a LS/FS device, frees the TT buffer it may have
