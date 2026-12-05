@@ -460,15 +460,6 @@ static void ignore(void *ctx, int status) {
     (void)status;
 }
 
-static void note_done(void *ctx, int status) {
-    (void)status;
-    *(bool *)ctx = true;
-}
-
-static bool noted(void *ctx) {
-    return *(bool *)ctx;
-}
-
 // Transaction faults, in-spec ones (USB 2.0 8.5) and the controller's own.
 static void fault(uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint8_t e) {
     static const uint8_t pids[] = {
@@ -615,16 +606,8 @@ static void device_op(uint8_t a, uint8_t b, uint8_t c) {
             if (tendril_device_num_ports(dev) == 0) {
                 intf = tendril_device_find_interface(dev, 0);
             }
-            // Waited on: the core frees the new setting's endpoints, which the
-            // controller still has open, where the device goes meanwhile.
-            static bool alt_done;
-            alt_done = false;
-            int st = TENDRIL_ERR_INVALID;
             if (intf != NULL) {
-                st = tendril_interface_set_alt(intf, (uint8_t)(c % 3), note_done, &alt_done);
-            }
-            if (st == TENDRIL_OK) {
-                (void)emu_uhci_run_until(&emu, noted, &alt_done, time_left);
+                (void)tendril_interface_set_alt(intf, (uint8_t)(c % 3), ignore, NULL);
             }
             break;
         }
